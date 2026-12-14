@@ -8121,47 +8121,163 @@ When the list changes, WebSocket pushes `{"type":"inbox"}` (no content; the App 
 Besides answering an invite from inside a Feishu / Lark meeting, the meeting bot joins one meeting the owner picks in
 Persona (#32149): by its number, typed or pasted, or from their Feishu calendar. It joins that meeting only; it never
 joins a meeting because the owner is in it. The apps offer it while hello's features carry `lark_meeting_join` (above).
-The wire shapes are `schema/wire/lark-meeting-join.schema.json` (Go `larkmeetingwire`, web
-`web/src/lib/lark-meeting-join-wire.ts`; samples in `spec/fixtures/lark-meeting-join`). All four routes take the owner's
-own signed-in devices only (no pairing token, extension or answer-only device: `403 forbidden`), and answer
-`409 lark_meeting_join_off` when the bot cannot join meetings here (not paired, Join online meetings off, a member's
-hub). The extension manager answers them (`server/internal/extmgr/bots_meeting_join.go`, the bot's side in
+The extension manager answers the routes (`server/internal/extmgr/bots_meeting_join.go`, the bot's side in
 `server/internal/modules/lark/meetingbot/meeting_join.go`).
 
-| Method | Path | Description |
+**Contract.** The shapes are `schema/wire/lark-meeting-join.schema.json` (samples in `spec/fixtures/lark-meeting-join`),
+generated for Go (`larkmeetingwire`) and the web (`web/src/lib/lark-meeting-join-wire.ts`). Swift, Kotlin and ArkTS are
+not generated yet: the change that adds a client's reader adds its language to the schema's `x-out` (dropping it from
+`x-guard`) and runs `scripts/gen/extension_schema.py`. This section and the schema are everything a client needs; it
+never maps a Feishu code or a reason to an affordance itself.
+
+| Method | Path | Answer |
 | --- | --- | --- |
-| POST | `/api/v1/meetings/lark/join` | `LarkMeetingJoinRequest {meeting_no, password?, event_id?}` → `LarkMeetingJoin {recording_id?, state, reason?, message?, give_up_at?}`. `meeting_no` is the 9 digits (spaces or dashes allowed) or a pasted link whose path ends in `/j/<9 digits>` on a feishu.cn, larksuite.com or larkoffice.com host; anything else is `400 invalid_meeting_no`. `event_id` is an event from `upcoming`: the recording is named after it and the hub waits until it ends. `state` `joined`: the bot is in, `recording_id` is its recording (the same one when it was in that meeting already); `waiting`: the meeting has not started (`reason: not_started`); `failed`: `reason` says why, `message` in the request's language |
-| GET | `/api/v1/meetings/lark/join/{id}` | Where the join `id` (a `recording_id` the join answered) is now, the same shape; `cancelled` once the owner stopped the wait. `404 join_not_found` when this hub does not follow it (never asked, or its state is older than 12 hours or a restart; a joined meeting is then simply its recording) |
-| GET | `/api/v1/meetings/lark/upcoming` | `LarkUpcomingMeetings {calendar, events}`: the owner's Feishu video meetings (`vchat.vc_type` `vc`) going on now or starting in the next 12 hours, those going on first, then by start, at most 5. `calendar` `needs_grant`: the owner has not let the bot's app read their calendar (events empty); `unavailable`: it cannot be asked for here; `502 lark_calendar_failed` when Feishu cannot be read |
-| POST | `/api/v1/meetings/lark/calendar-grant` | `LarkCalendarGrant {link}`: starts (or joins) the owner's one-tap device authorization of `calendar:calendar:readonly` on the bot's app and gives its page; the client opens it and reads `upcoming` again until `calendar` is no longer `needs_grant`. `503 lark_calendar_grant_unavailable` when it is not offered (the app's tokens come from an extension, or the user authorization is not offered) |
+| POST | `/api/v1/meetings/lark/join` | `LarkMeetingJoinRequest {meeting_no, password?, event_id?}` → 200 `LarkMeetingJoin {recording_id?, state, reason?, message?, give_up_at?, retryable?, action?}` |
+| GET | `/api/v1/meetings/lark/join/{id}` | 200 `LarkMeetingJoin`: where the join `id` (a `recording_id` a join answered) is now |
+| GET | `/api/v1/meetings/lark/upcoming` | 200 `LarkUpcomingMeetings {calendar, events, grant_pending?}` |
+| POST | `/api/v1/meetings/lark/calendar-grant` | 200 `LarkCalendarGrant {link}` |
 
-How a join goes:
+**Refusals.** Every refusal is `LarkMeetingJoinError {error, code}`: `error` is the reason in the owner's words, `code`
+one of a closed set (an unknown code reads as a failed request):
 
-- The join is the invite's (the same per-meeting dedup by meeting number and meeting id) without a `call_id`, with the
-  paired owner as the one who asked. Joined at once, its recording id is the meeting's, as for an invite.
-- `bots/join`'s codes are read as this call site means them: `121005` is a wrong or expired number (or another
-  organization's meeting), not the race after an invite, so it is asked once (the invite path still retries it).
-  Reasons: 121003 `no_permission`, 121004 `meeting_unavailable`, 121005 `meeting_not_found`, 121006 `meeting_full`,
-  121007 `bot_busy` (the bot can be in one meeting at a time), 121008 `meeting_locked`, 121009 `password_required`,
-  121010 `password_wrong`, 121011 `password_attempts`, 121012 `rate_limited`, 121013 `not_allowed`, 121014
-  `not_started`, 121015 `security_blocked`, 121016 `agents_not_allowed` (the host must turn on AI Summary and Allow
-  agents to join meetings; its words differ when the owner organizes the event), anything else `join_failed`.
-- A meeting that has not started is waited for under a recording id of its own (the recording does not exist until
-  the bot is in, and keeps that id then): tried again every minute until the event ends, or 2 hours for a typed
-  number (`give_up_at`), then `failed` with `not_started_timeout`. The wait is kept in the manager's settings
-  (`bots.feishu.meeting_joins`, its password sealed) and goes on after a restart. A later refusal ends it as `failed`,
-  and the owner is told in the bot's chat, since nobody may be watching the page that asked. The owner cancels the
-  wait with the recording's stop, `POST /api/v1/recordings/{id}/stop` (it answers `{"state": "ended"}`: the recording
-  module asks the capture kinds for an id that is no recording yet, `recordingwire.Capture.RegisterWaitStopper`).
-- Once in, the bot posts one line in the meeting chat (`POST /open-apis/vc/v1/bots/message`) saying whose assistant it
-  is and how not to be recorded. Without `vc:meeting.message:write` it skips that quietly and tries again an hour later.
-- The calendar is read with the owner's user access token for the bot's app, the grant the daily sync uses, under its
-  one refresh lock (`larksync` `OwnerToken`), never lark-cli's: `POST /open-apis/calendar/v4/calendars/primary`, then
-  `GET …/calendars/{id}/events/instance_view` (repeating events expanded). A grant holding `calendar:calendar:readonly`,
-  `calendar:calendar`, or both `calendar:calendar:read` and `calendar:calendar.event:read` reads it. The meeting number
-  is the last 9 digits of the event's `vchat.meeting_url`, as the open platform defines a meeting number; that a
-  calendar's links always have that shape is to be confirmed against a live calendar.
-- The logs never carry an event's title, a link, a password or a token, and name a meeting number by its last 4 digits.
+- `forbidden` (403, all four routes): the caller is not one of the owner's own signed-in devices (a pairing token, an
+  extension, an answer-only device such as a watch).
+- `lark_meeting_join_off` (409, all four): the bot cannot join meetings on this hub now (not paired, Join online
+  meetings off, a member's hub).
+- `invalid_meeting_no` (400, join): `meeting_no` is not a meeting number or link, the password is longer than 64
+  characters (its own words), or the body is not JSON.
+- `join_not_found` (404, status): the hub does not follow that join (below).
+- `lark_calendar_failed` (502, upcoming): Feishu's calendar could not be read; the number field still works.
+- `lark_calendar_grant_unavailable` (503, calendar-grant): the one-tap authorization is not offered here (the app's
+  tokens come from an extension, or the user authorization is not offered); the client says to type the number.
+
+A client hides the Feishu meeting option on `forbidden` and `lark_meeting_join_off`, and when hello lacks the feature.
+Every `message` and `error` is in the language of the request's `Accept-Language` ([i18n.md](i18n.md)).
+
+**The request.**
+
+- `meeting_no` is authoritative: the 9 digits, spaces or dashes allowed (`123 456 789`), or a pasted link whose path
+  ends in `/j/<9 digits>` on a feishu.cn, larksuite.com or larkoffice.com host. A client may normalize it for display;
+  the hub reads and checks it either way.
+- `password` only for a meeting that asks for one (`action: password`): at most 64 characters, sent as typed (the hub
+  trims spaces). A client never stores it, not even with a waiting join.
+- `event_id` is an event from `upcoming`. The hub uses it only when that event's meeting number is `meeting_no`: to
+  name the recording after the event and to wait until the event ends. Otherwise the request counts as a typed number
+  (the recording is named after the meeting's topic, and a wait lasts 2 hours).
+
+**The answer.**
+
+- `state: joined`: the bot is in the meeting (or was), and `recording_id` is its recording (`GET
+  /api/v1/kb/recordings/{id}`, the existing meeting-bot recording view). Joined at once, the id is the meeting's own, as
+  for an invite. If the bot was in that meeting already, the answer is that recording.
+- `state: waiting`, with `reason: not_started`: the meeting has not started. `recording_id` is the id the recording
+  will have once the bot is in, and `give_up_at` is when the hub stops waiting.
+- `state: failed`: `reason` says why (`LarkMeetingJoinReason`). `retryable` says the same request may be sent again (Try
+  again). `action` is what else to offer:
+  - `password`: ask for the password and send the join again with it;
+  - `enable_permissions`: offer Enable meeting permissions, `POST /api/v1/bots/feishu/meetings/configure`. Its answer's
+    `ok`, `reason` and `apply_url` are as in [bots.md](../extensions/bots.md); `apply_url` is a page the owner opens
+    with a tap;
+  - `none`: nothing besides the message.
+
+  Always offer recording with the device instead. `recording_id` is absent when the join failed at once.
+- `state: cancelled`: the owner stopped the wait.
+- How `bots/join` codes map, read as this call site means them (no invite came first, so 121005 is not the invite race
+  and is asked once; the invite path still retries it):
+
+  | Code | Reason | Retryable | Action |
+  | --- | --- | --- | --- |
+  | 121003 | `no_permission` | yes | `enable_permissions` |
+  | 121004 | `meeting_unavailable` | no | none |
+  | 121005 | `meeting_not_found` (Feishu found no meeting with this number: it is wrong or has expired) | no | none |
+  | 121006 | `meeting_full` | yes | none |
+  | 121007 | `bot_busy` (the bot can be in one meeting at a time) | yes | none |
+  | 121008 | `meeting_locked` | yes | none |
+  | 121009, 121010 | `password_required`, `password_wrong` | yes | `password` |
+  | 121011 | `password_attempts` | no | none |
+  | 121012 | `rate_limited` | yes | none |
+  | 121013 | `not_allowed` | no | none |
+  | 121014 | `not_started` | (waits) | none |
+  | 121015 | `security_blocked` | no | none |
+  | 121016 | `agents_not_allowed` (the host must turn on AI Summary and Allow agents to join meetings; other words when the owner organizes the event) | yes | none |
+  | others | `join_failed` | yes | none |
+
+  A wait that gives up ends `not_started_timeout` (not retryable).
+
+**Sending again.** The same `meeting_no` while its meeting is waited for answers the same wait (the same
+`recording_id`), and a password sent then is used from the next try. Two requests at once for one number (a double tap,
+two devices) share one wait. While the bot is in that meeting, the answer is its recording.
+
+**Waiting.** A meeting that has not started is tried again every minute. Each time Feishu asks to slow down the wait
+doubles, up to 16 minutes. It goes on until the event ends, or for 2 hours for a typed number. It ends `failed` on any
+refusal Feishu names for good, on Feishu's internal error or invalid parameters (121001, 121002), or after 10 tries in a
+row that fail for no named reason. The wait is kept in the manager's settings (`bots.feishu.meeting_joins`, its
+password sealed with the manager's key, which a key rotation re-seals), with the owner who asked, and goes on after a
+restart. It is dropped without a word to anyone:
+
+- when the owner unpairs, or another account pairs;
+- when a restart finds Join online meetings off;
+- when its give-up passed more than an hour before a restart found it.
+
+A wait that ends `failed` in the background is also told to the owner in the bot's chat.
+
+**Polling.** No event pushes a join's state; a client polls.
+
+- `GET …/join/{id}` every 15 seconds while a waiting join is on screen, and once when the app comes back to the
+  foreground.
+- `GET …/upcoming` once when the picker opens. After a `calendar-grant`, every 5 seconds while the page shows, for up to
+  10 minutes, until `calendar` is no longer `needs_grant`. The hub itself polls the authorization for 15 minutes.
+
+**Lost state.** `GET …/join/{id}` answers `join_not_found` (404) for a join this hub does not follow: one never asked
+here, or one whose last state is older than 12 hours or a restart. Then `GET /api/v1/kb/recordings/{id}` says what
+happened:
+
+- 200: the bot joined, so open the recording;
+- 404: the bot never got in (the join failed or was cancelled), so drop the card.
+
+A client may keep a waiting join across a relaunch: its `recording_id`, the meeting's name and `give_up_at`, never
+the password. On launch it reads the status again.
+
+**Cancelling.** `POST /api/v1/recordings/{recording_id}/stop` on a waiting join ends the wait and answers
+`{"state": "ended"}`: the recording module asks the capture kinds about an id that is no recording yet,
+`recordingwire.Capture.RegisterWaitStopper`. The status then says `cancelled`.
+
+- There is nothing to cancel before the first answer arrives (there is no id yet): show the joining state until then.
+- A stop that races a try that got in makes the bot leave again at once. A stop that lands after the bot is in stops
+  its recording like any meeting's, and the recording stays, short, in the meeting list.
+
+**The calendar.** `upcoming` lists the owner's Feishu video meetings (`vchat.vc_type` `vc`) going on now or starting
+in the next 12 hours, those going on first, then by start, at most 5. `calendar` is:
+
+- `needs_grant`: the owner has not let the bot's app read their calendar. `events` is empty, and `grant_pending` is
+  true while an authorization they were asked for is still open (show that Persona waits for them to allow it; asking
+  again gives the same page).
+- `unavailable`: it cannot be asked for here.
+- `ready`: `events` lists the meetings.
+
+`private: true` marks an event private in the owner's calendar. Its title may be shown on the owner's own screens in
+the app, but never in a notification, a lock-screen or widget surface, a Live Activity or anything shared with others.
+
+`calendar-grant` starts, or joins, the owner's one-tap device authorization of `calendar:calendar:readonly` on the
+bot's app, and answers its page. The client opens the link from the owner's tap: a page opened after an await is
+blocked by Safari and iOS, so render it as a link or button.
+
+The calendar is read with the owner's user access token for the bot's app (`POST
+/open-apis/calendar/v4/calendars/primary`, then `GET …/calendars/{id}/events/instance_view`, repeating events
+expanded). This is the grant the daily sync uses, under its one refresh lock (`larksync` `OwnerToken`), never
+lark-cli's. A grant holding `calendar:calendar:readonly`, or `calendar:calendar:read` with
+`calendar:calendar.event:read` or `calendar:calendar`, reads it. An authorization under way is shared only by callers
+whose scope it asks for. A newer one that covers an older one replaces it: the older one's callers wait for the newer
+one, and its page no longer completes anything.
+
+The meeting number is the last 9 digits of the event's `vchat.meeting_url`, as the open platform defines a meeting
+number. That a calendar's links always have that shape is still to be confirmed against a live calendar.
+
+**Once in.** The bot posts one line in the meeting chat (`POST /open-apis/vc/v1/bots/message`) saying whose
+assistant it is and how not to be recorded. Without `vc:meeting.message:write` it skips that quietly and tries again an
+hour later. A meeting with a password keeps it sealed until its recording ends, so a restart joins it again.
+
+The logs never carry an event's title, a link, a password or a token, and name a meeting number by its last 4 digits.
 
 ## Knowledge base API
 
@@ -8222,7 +8338,7 @@ Like the other knowledge base endpoints, the hub forwards them as-is to the mana
 | --- | --- | --- |
 | PUT | `/api/v1/recordings/{id}` | Upload or update a recording (idempotent, see below) |
 | DELETE | `/api/v1/recordings/{id}` | Delete: `200 {"deleted": true\|false}` (false means it did not exist); removes the files and index, leaves a tombstone |
-| GET | `/api/v1/recordings` | Reconciliation: `{"days":14,"audio_days":14,"text_days":0,"recordings":[{"id","revision","complete","started_at","minutes_state"?,"trimmed_at"?,"name"?,"name_source"?}],"deleted":["<id>"]}` (`days` is the legacy form of `recording_audio_days`, said as 365 when it is forever (`0`) or longer for older phones; `audio_days` is the exact audio window and `text_days` the exact text window, `0` meaning forever, #16412; #16444 makes the iPhone read both exact fields and fall back to `days` for an older hub; a trimmed recording is listed with `trimmed_at`, see below; `name` / `name_source` below); one saved into a track is listed with `space`, its tombstone in `deleted`, below) With `?now=1` it answers only `{"now": [{"id","name","device","started_at"}]}` (#21156): the meetings some device records now, as the hub decides it (kind `meeting`, no `ended_at`, not complete, not trimmed, started within 12 hours, and its audio socket open or its last upload under 10 minutes old), newest first, for a computer's Meetings page; an older hub ignores the query and answers the reconciliation list. |
+| GET | `/api/v1/recordings` | Reconciliation: `{"days":14,"audio_days":14,"text_days":0,"recordings":[{"id","revision","complete","started_at","minutes_state"?,"trimmed_at"?,"name"?,"name_source"?}],"deleted":["<id>"]}` (`days` is the legacy form of `recording_audio_days`, said as 365 when it is forever (`0`) or longer for older phones; `audio_days` is the exact audio window and `text_days` the exact text window, `0` meaning forever, #16412; #16444 makes the iPhone read both exact fields and fall back to `days` for an older hub; a trimmed recording is listed with `trimmed_at`, see below; `name` / `name_source` below); one saved into a track is listed with `space`, its tombstone in `deleted`, below) With `?now=1` it answers only `{"now": [{"id","name","device","started_at"}]}` (#21156): the meetings some device records now, as the hub decides it (kind `meeting`, no `ended_at`, not complete, not trimmed, started within 12 hours, and its audio socket open or its last upload under 10 minutes old), newest first, for a computer's Meetings page; an older hub ignores the query and answers the reconciliation list. `device` is the recorder: `phone`, `watch` or `computer`, or `lark` for the Feishu meeting bot taking notes in an online meeting (no device of the owner's: clients name it as Persona's meeting bot, not as a phone, "Joining a Feishu meeting the owner picks"). |
 | PUT | `/api/v1/recordings/{id}/title` | The owner's name from the web, `{"title": "…"}` (`""` clears it); full credentials only (below) |
 | POST | `/api/v1/recordings/{id}/keep` | Keep Recording after a reminder, `{"reason": "quiet" \| "long"}` → `{"kept": bool}` (#22603); full credentials only ([meeting-minutes.md](../assistant/meeting-minutes.md) "Reminders while a meeting records") |
 | POST | `/api/v1/recordings/{id}/stop` | Stop a meeting that is still recording, from any of the owner's devices (#22551): `200 {"state": "stopping"}` (its recorder was told over the audio socket) or `{"state": "ended"}` (over already, or ended by the hub); full credentials only ([meeting-minutes.md](../assistant/meeting-minutes.md) "Stopping a meeting from anywhere") |

@@ -68,6 +68,9 @@ func TestLarkMeetingJoinRoutes(t *testing.T) {
 		if req.MeetingNo == "nope" {
 			return larkmeetingwire.LarkMeetingJoin{}, larkmeetingwire.ErrBadMeetingNo
 		}
+		if req.Password == "too long" {
+			return larkmeetingwire.LarkMeetingJoin{}, larkmeetingwire.ErrBadPassword
+		}
 		return larkmeetingwire.LarkMeetingJoin{RecordingID: "rec-1", State: larkmeetingwire.LarkMeetingJoinStateWaiting,
 			Reason: larkmeetingwire.LarkMeetingJoinReasonNotStarted, Message: "not yet"}, nil
 	}
@@ -92,6 +95,9 @@ func TestLarkMeetingJoinRoutes(t *testing.T) {
 	}
 	if code, out := w.doAsCaller(t, ownApp, "GET", "/api/v1/meetings/lark/upcoming", ""); code != http.StatusConflict || out["code"] != codeLarkMeetingJoinOff {
 		t.Fatalf("meetings off, upcoming: %d %v", code, out)
+	}
+	if code, out := w.doAsCaller(t, ownApp, "GET", "/api/v1/meetings/lark/join/rec-1", ""); code != http.StatusConflict || out["code"] != codeLarkMeetingJoinOff {
+		t.Fatalf("meetings off, status: %d %v", code, out)
 	}
 	if len(asked) != 0 {
 		t.Fatal("the service was asked while meetings are off")
@@ -124,6 +130,9 @@ func TestLarkMeetingJoinRoutes(t *testing.T) {
 	}
 	if code, out := w.doAsCaller(t, ownApp, "POST", "/api/v1/meetings/lark/join", `{"meeting_no":"nope"}`); code != http.StatusBadRequest || out["code"] != codeInvalidMeetingNo {
 		t.Fatalf("bad number: %d %v", code, out)
+	}
+	if code, out := w.doAsCaller(t, ownApp, "POST", "/api/v1/meetings/lark/join", `{"meeting_no":"123456789","password":"too long"}`); code != http.StatusBadRequest || out["code"] != codeInvalidMeetingNo || out["error"] == "" {
+		t.Fatalf("a too long password: %d %v", code, out)
 	}
 	if code, out := w.doAsCaller(t, ownApp, "POST", "/api/v1/meetings/lark/join", `{"meeting_no":`); code != http.StatusBadRequest {
 		t.Fatalf("bad body: %d %v", code, out)
@@ -161,5 +170,92 @@ func TestLarkMeetingHostCalendarToken(t *testing.T) {
 	a := larkMeetingHost{w.h}
 	if tok, ok, err := a.OwnerCalendarToken(context.Background(), ""); ok || tok != "" || err != nil {
 		t.Fatalf("no grant: %q %v %v", tok, ok, err)
+	}
+}
+
+// scopeGrants is an owner's grant holding some scopes (ownerGrants for the calendar's token).
+type scopeGrants struct {
+	held    []string
+	refused []string
+}
+
+func (g *scopeGrants) OwnerToken(_ context.Context, owner, scope, refused string) (string, bool, error) {
+	if refused != "" {
+		g.refused = append(g.refused, refused)
+	}
+	if owner != "ou_owner" || !slices.Contains(g.held, scope) {
+		return "", false, nil
+	}
+	return "u-owner", true, nil
+}
+func (g *scopeGrants) AskOwner(context.Context, string, string, func()) (string, error) {
+	return "", nil
+}
+func (g *scopeGrants) AwaitOwner(context.Context, string, func()) bool   { return false }
+func (g *scopeGrants) CanAskOwner(context.Context) bool                  { return true }
+func (g *scopeGrants) OwnerAskOpen(context.Context, string, string) bool { return false }
+
+// The calendar is read only with a grant that opens both the primary calendar (calendar:calendar:read or :readonly)
+// and its events (calendar:calendar, calendar:calendar.event:read or :readonly).
+func TestOwnerCalendarTokenScopeSets(t *testing.T) {
+	for _, c := range []struct {
+		held []string
+		ok   bool
+	}{
+		{[]string{"calendar:calendar:readonly"}, true},
+		{[]string{"calendar:calendar:read", "calendar:calendar.event:read"}, true},
+		{[]string{"calendar:calendar:read", "calendar:calendar"}, true},
+		{[]string{"calendar:calendar"}, false},             // events, but not the primary calendar
+		{[]string{"calendar:calendar.event:read"}, false},  // events only
+		{[]string{"calendar:calendar:read"}, false},        // the calendar, not its events
+		{[]string{"vc:meeting.bot.realtime:write"}, false}, // the meeting's scope only
+		{nil, false},
+	} {
+		g := &scopeGrants{held: c.held}
+		tok, ok, err := ownerCalendarToken(context.Background(), g, "ou_owner", "u-old")
+		if err != nil || ok != c.ok || (ok && tok != "u-owner") {
+			t.Errorf("held %v: %q %v %v, want ok %v", c.held, tok, ok, err, c.ok)
+		}
+		if len(g.refused) == 0 || g.refused[0] != "u-old" {
+			t.Errorf("held %v: the refused token was not handed to the grant: %v", c.held, g.refused)
+		}
+	}
+	if _, ok, _ := ownerCalendarToken(context.Background(), &scopeGrants{held: []string{"calendar:calendar:readonly"}}, "ou_other", ""); ok {
+		t.Fatal("another account's open id got a token")
+	}
+}
+
+// larkMeetingHost offers what the meeting service asks of a host for the joins the owner picks (meetingbot's
+// joinStoreHost and calendarGrantHost): it finds them by type assertions, so a missing method would quietly keep the
+// joins in memory only or show the calendar as unavailable.
+var _ interface {
+	Setting(ctx context.Context, key string, out any) (bool, error)
+	PutSetting(ctx context.Context, key string, v any) error
+	SealSecret(plain string) (string, error)
+	OpenSecret(sealed string) (string, error)
+	OwnerCalendarToken(ctx context.Context, refused string) (string, bool, error)
+	CanAskOwnerCalendar(ctx context.Context) bool
+	OwnerCalendarGrantOpen(ctx context.Context) bool
+	AskOwnerCalendarGrant(ctx context.Context, done func()) (string, error)
+} = larkMeetingHost{}
+
+// The joins an owner picked end, quietly, when they unpair (or another account pairs): the meeting service is told.
+func TestUnpairingForgetsTheOwnersJoins(t *testing.T) {
+	w := newBotWorld(t)
+	svc := installFakeMeetingService(w.h)
+	w.pair(t)
+	svc.mu.Lock()
+	afterPair := svc.forgotOwner
+	svc.mu.Unlock()
+	if afterPair != 1 {
+		t.Fatalf("ForgetOwner calls after the first pairing = %d, want 1 (no owner before it)", afterPair)
+	}
+	if err := w.h.unpairBot(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	if svc.forgotOwner != 2 {
+		t.Fatalf("ForgetOwner calls after unpairing = %d, want 2", svc.forgotOwner)
 	}
 }

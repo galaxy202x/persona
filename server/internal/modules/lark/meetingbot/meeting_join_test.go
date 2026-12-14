@@ -14,6 +14,18 @@ import (
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/larkmeetingwire"
+	"github.com/nwverse/persona/server/internal/modules/lark/feishubot"
+)
+
+// The fake host and the bot's real client offer what joins the owner picks ask of them, so neither silently stops
+// doing it (a type assertion that fails would turn a pick into an error, or the calendar into unavailable).
+var (
+	_ joinStoreHost        = (*joinHost)(nil)
+	_ calendarGrantHost    = (*joinHost)(nil)
+	_ numberJoinClient     = (*feishubot.Client)(nil)
+	_ meetingMessageClient = (*feishubot.Client)(nil)
+	_ calendarClient       = (*feishubot.Client)(nil)
+	_ userEndpointClient   = (*feishubot.Client)(nil)
 )
 
 // joinHost is the fake host with what joins the owner picks ask of it: settings (the joins that wait), sealing (their
@@ -25,7 +37,12 @@ type joinHost struct {
 	calendarTok string // "" when the owner has not granted the calendar
 	refused     []string
 	canAsk      bool
+	grantOpen   bool
 	askLink     string
+	owner       string        // when set, the paired owner (else fakeHost's), changed under the lock
+	off         bool          // Join online meetings turned off, under the lock
+	putGate     chan struct{} // when set, the next PutSetting waits for it to close (and says so on putEntered)
+	putEntered  chan struct{}
 	asks        int
 }
 
@@ -53,6 +70,14 @@ func (h *joinHost) PutSetting(_ context.Context, key string, v any) error {
 		return err
 	}
 	h.mu.Lock()
+	gate, entered := h.putGate, h.putEntered
+	h.putGate = nil
+	h.mu.Unlock()
+	if gate != nil {
+		close(entered)
+		<-gate
+	}
+	h.mu.Lock()
 	h.settings[key] = raw
 	h.mu.Unlock()
 	return nil
@@ -60,7 +85,45 @@ func (h *joinHost) PutSetting(_ context.Context, key string, v any) error {
 
 func (h *joinHost) SealSecret(plain string) (string, error) { return "sealed:" + plain, nil }
 func (h *joinHost) OpenSecret(sealed string) (string, error) {
+	if !strings.HasPrefix(sealed, "sealed:") {
+		return "", errors.New("cipher: message authentication failed")
+	}
 	return strings.TrimPrefix(sealed, "sealed:"), nil
+}
+
+func (h *joinHost) BotClient() (meetingClient, string, string, string, bool) {
+	client, owner, chat, bot, ok := h.fakeHost.BotClient()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.owner != "" {
+		owner = h.owner
+	}
+	return client, owner, chat, bot, ok
+}
+
+func (h *joinHost) MeetingsEnabled() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.enabled && !h.off
+}
+
+func (h *joinHost) setOwner(owner string) {
+	h.mu.Lock()
+	h.owner = owner
+	h.mu.Unlock()
+}
+
+func (h *joinHost) setOff(off bool) {
+	h.mu.Lock()
+	h.off = off
+	h.mu.Unlock()
+}
+
+func (h *joinHost) keep(t *testing.T, kept []keptJoin) {
+	t.Helper()
+	if err := h.PutSetting(t.Context(), joinsKey, kept); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (h *joinHost) OwnerCalendarToken(_ context.Context, refused string) (string, bool, error) {
@@ -77,6 +140,12 @@ func (h *joinHost) OwnerCalendarToken(_ context.Context, refused string) (string
 
 func (h *joinHost) CanAskOwnerCalendar(context.Context) bool { return h.canAsk }
 
+func (h *joinHost) OwnerCalendarGrantOpen(context.Context) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.grantOpen
+}
+
 func (h *joinHost) AskOwnerCalendarGrant(_ context.Context, _ func()) (string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -87,9 +156,9 @@ func (h *joinHost) AskOwnerCalendarGrant(_ context.Context, _ func()) (string, e
 	return h.askLink, nil
 }
 
-func (h *joinHost) kept(t *testing.T) []waitingJoin {
+func (h *joinHost) kept(t *testing.T) []keptJoin {
 	t.Helper()
-	var kept []waitingJoin
+	var kept []keptJoin
 	if _, err := h.Setting(t.Context(), joinsKey, &kept); err != nil {
 		t.Fatalf("kept joins: %v", err)
 	}
@@ -106,12 +175,13 @@ func (h *joinHost) logText() string {
 // name and their calendar.
 type joinFeishu struct {
 	*fakeFeishuServer
-	mu          sync.Mutex
-	messages    []map[string]any
-	messageCode int
-	authHeaders []string
-	calendar    []map[string]any
-	calendarErr int
+	mu           sync.Mutex
+	messages     []map[string]any
+	messageCode  int
+	authHeaders  []string
+	calendar     []map[string]any
+	calendarErr  int
+	primaryCalls int
 }
 
 func newJoinFeishu(t *testing.T) *joinFeishu {
@@ -136,7 +206,11 @@ func (j *joinFeishu) handle(w http.ResponseWriter, r *http.Request) bool {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"uuid": body["uuid"]}})
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/open-apis/contact/v3/users/"):
-		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"user": map[string]any{"name": "Alex Doe"}}})
+		name := "Alex Doe"
+		if strings.HasSuffix(r.URL.Path, "/ou_new") {
+			name = "Sam Roe"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"user": map[string]any{"name": name}}})
 	case strings.HasPrefix(r.URL.Path, "/open-apis/calendar/v4/"):
 		j.mu.Lock()
 		j.authHeaders = append(j.authHeaders, r.Header.Get("Authorization"))
@@ -148,6 +222,9 @@ func (j *joinFeishu) handle(w http.ResponseWriter, r *http.Request) bool {
 			return true
 		}
 		if r.URL.Path == "/open-apis/calendar/v4/calendars/primary" {
+			j.mu.Lock()
+			j.primaryCalls++
+			j.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{
 				"calendars": []any{map[string]any{"calendar": map[string]any{"calendar_id": "cal_owner"}}}}})
 			return true
@@ -291,6 +368,9 @@ func TestJoinByNumberRefusesWhatItCannotJoin(t *testing.T) {
 			t.Errorf("JoinByNumber(%q) err = %v, want ErrBadMeetingNo", bad, err)
 		}
 	}
+	if _, err := svc.JoinByNumber(t.Context(), larkmeetingwire.LarkMeetingJoinRequest{MeetingNo: "123456789", Password: strings.Repeat("9", 65)}); !errors.Is(err, larkmeetingwire.ErrBadPassword) {
+		t.Errorf("a 65-character password: err = %v, want ErrBadPassword", err)
+	}
 	host.enabled = false
 	if _, err := svc.JoinByNumber(t.Context(), larkmeetingwire.LarkMeetingJoinRequest{MeetingNo: "123456789"}); !errors.Is(err, larkmeetingwire.ErrJoinOff) {
 		t.Fatalf("meetings off: err = %v, want ErrJoinOff", err)
@@ -305,24 +385,29 @@ func TestJoinByNumberRefusesWhatItCannotJoin(t *testing.T) {
 }
 
 func TestJoinByNumberReasonsByCode(t *testing.T) {
+	// The hub decides what a client offers beside the words (S7): Try again only when retryable, the password field
+	// and Enable meeting permissions only by action.
 	cases := []struct {
-		code   int
-		reason larkmeetingwire.LarkMeetingJoinReason
+		code      int
+		reason    larkmeetingwire.LarkMeetingJoinReason
+		retryable bool
+		action    larkmeetingwire.LarkMeetingJoinAction
 	}{
-		{121003, larkmeetingwire.LarkMeetingJoinReasonNoPermission},
-		{121004, larkmeetingwire.LarkMeetingJoinReasonMeetingUnavailable},
-		{121005, larkmeetingwire.LarkMeetingJoinReasonMeetingNotFound},
-		{121006, larkmeetingwire.LarkMeetingJoinReasonMeetingFull},
-		{121007, larkmeetingwire.LarkMeetingJoinReasonBotBusy},
-		{121008, larkmeetingwire.LarkMeetingJoinReasonMeetingLocked},
-		{121009, larkmeetingwire.LarkMeetingJoinReasonPasswordRequired},
-		{121010, larkmeetingwire.LarkMeetingJoinReasonPasswordWrong},
-		{121011, larkmeetingwire.LarkMeetingJoinReasonPasswordAttempts},
-		{121012, larkmeetingwire.LarkMeetingJoinReasonRateLimited},
-		{121013, larkmeetingwire.LarkMeetingJoinReasonNotAllowed},
-		{121015, larkmeetingwire.LarkMeetingJoinReasonSecurityBlocked},
-		{121016, larkmeetingwire.LarkMeetingJoinReasonAgentsNotAllowed},
-		{121001, larkmeetingwire.LarkMeetingJoinReasonJoinFailed},
+		{121003, larkmeetingwire.LarkMeetingJoinReasonNoPermission, true, larkmeetingwire.LarkMeetingJoinActionEnablePermissions},
+		{121004, larkmeetingwire.LarkMeetingJoinReasonMeetingUnavailable, false, larkmeetingwire.LarkMeetingJoinActionNone},
+		{121005, larkmeetingwire.LarkMeetingJoinReasonMeetingNotFound, false, larkmeetingwire.LarkMeetingJoinActionNone},
+		{121006, larkmeetingwire.LarkMeetingJoinReasonMeetingFull, true, larkmeetingwire.LarkMeetingJoinActionNone},
+		{121007, larkmeetingwire.LarkMeetingJoinReasonBotBusy, true, larkmeetingwire.LarkMeetingJoinActionNone},
+		{121008, larkmeetingwire.LarkMeetingJoinReasonMeetingLocked, true, larkmeetingwire.LarkMeetingJoinActionNone},
+		{121009, larkmeetingwire.LarkMeetingJoinReasonPasswordRequired, true, larkmeetingwire.LarkMeetingJoinActionPassword},
+		{121010, larkmeetingwire.LarkMeetingJoinReasonPasswordWrong, true, larkmeetingwire.LarkMeetingJoinActionPassword},
+		{121011, larkmeetingwire.LarkMeetingJoinReasonPasswordAttempts, false, larkmeetingwire.LarkMeetingJoinActionNone},
+		{121012, larkmeetingwire.LarkMeetingJoinReasonRateLimited, true, larkmeetingwire.LarkMeetingJoinActionNone},
+		{121013, larkmeetingwire.LarkMeetingJoinReasonNotAllowed, false, larkmeetingwire.LarkMeetingJoinActionNone},
+		{121015, larkmeetingwire.LarkMeetingJoinReasonSecurityBlocked, false, larkmeetingwire.LarkMeetingJoinActionNone},
+		{121016, larkmeetingwire.LarkMeetingJoinReasonAgentsNotAllowed, true, larkmeetingwire.LarkMeetingJoinActionNone},
+		{121001, larkmeetingwire.LarkMeetingJoinReasonJoinFailed, true, larkmeetingwire.LarkMeetingJoinActionNone},
+		{121002, larkmeetingwire.LarkMeetingJoinReasonJoinFailed, true, larkmeetingwire.LarkMeetingJoinActionNone},
 	}
 	for _, c := range cases {
 		t.Run(fmt.Sprint(c.code), func(t *testing.T) {
@@ -336,8 +421,9 @@ func TestJoinByNumberReasonsByCode(t *testing.T) {
 			if err != nil {
 				t.Fatalf("JoinByNumber: %v", err)
 			}
-			if out.State != larkmeetingwire.LarkMeetingJoinStateFailed || out.Reason != c.reason || out.RecordingID != "" {
-				t.Fatalf("answer = %+v, want failed %s", out, c.reason)
+			if out.State != larkmeetingwire.LarkMeetingJoinStateFailed || out.Reason != c.reason || out.RecordingID != "" ||
+				out.Retryable != c.retryable || out.Action != c.action {
+				t.Fatalf("answer = %+v, want failed %s, retryable %v, action %q", out, c.reason, c.retryable, c.action)
 			}
 			if out.Message != reasonMessage(i18n.ZhHans, c.reason, false) || strings.HasPrefix(out.Message, "hub-meeting_join.") {
 				t.Fatalf("message = %q, want the reason in the request's language", out.Message)

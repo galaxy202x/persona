@@ -6,7 +6,10 @@
       "description": "The owner picks a meeting from their Feishu calendar.",
       "expected": {
         "definition": "LarkMeetingJoinRequest",
-        "value": { "meeting_no": "123456789", "event_id": "a1b2c3d4-0000-4000-8000-000000000001_1765785600" }
+        "value": {
+          "meeting_no": "123456789",
+          "event_id": "a1b2c3d4-0000-4000-8000-000000000001_1765785600"
+        }
       }
     },
     {
@@ -14,7 +17,10 @@
       "description": "The owner pastes a meeting link and its password.",
       "expected": {
         "definition": "LarkMeetingJoinRequest",
-        "value": { "meeting_no": "https://vc.feishu.cn/j/123456789", "password": "2468" }
+        "value": {
+          "meeting_no": "https://vc.feishu.cn/j/123456789",
+          "password": "2468"
+        }
       }
     },
     {
@@ -22,7 +28,10 @@
       "description": "The bot is in the meeting: its recording.",
       "expected": {
         "definition": "LarkMeetingJoin",
-        "value": { "recording_id": "5f0c6d3e-7a91-5b2e-8c44-1f2e3d4c5b6a", "state": "joined" }
+        "value": {
+          "recording_id": "5f0c6d3e-7a91-5b2e-8c44-1f2e3d4c5b6a",
+          "state": "joined"
+        }
       }
     },
     {
@@ -40,6 +49,47 @@
       }
     },
     {
+      "name": "failed_password",
+      "description": "The meeting needs a password: the client asks for it and sends the join again.",
+      "expected": {
+        "definition": "LarkMeetingJoin",
+        "value": {
+          "state": "failed",
+          "reason": "password_required",
+          "message": "This meeting needs a password.",
+          "retryable": true,
+          "action": "password"
+        }
+      }
+    },
+    {
+      "name": "failed_no_permission",
+      "description": "The bot's app lacks the meeting permission: the client offers Enable meeting permissions.",
+      "expected": {
+        "definition": "LarkMeetingJoin",
+        "value": {
+          "state": "failed",
+          "reason": "no_permission",
+          "message": "The Feishu bot doesn't have permission to join meetings yet. Enable meeting permissions in its settings.",
+          "retryable": true,
+          "action": "enable_permissions"
+        }
+      }
+    },
+    {
+      "name": "failed_not_found",
+      "description": "No meeting with this number: nothing to retry as it is.",
+      "expected": {
+        "definition": "LarkMeetingJoin",
+        "value": {
+          "state": "failed",
+          "reason": "meeting_not_found",
+          "message": "Feishu found no meeting with this number. Check that it's right and hasn't expired.",
+          "action": "none"
+        }
+      }
+    },
+    {
       "name": "failed_agents_not_allowed",
       "description": "The host has not let AI assistants in.",
       "expected": {
@@ -47,7 +97,9 @@
         "value": {
           "state": "failed",
           "reason": "agents_not_allowed",
-          "message": "This meeting doesn't allow AI assistants. Ask the host to turn on AI Summary and, in the meeting's Security settings, Allow agents to join meetings."
+          "message": "This meeting doesn't allow AI assistants. Ask the host to turn on AI Summary and, in the meeting's Security settings, Allow agents to join meetings.",
+          "retryable": true,
+          "action": "none"
         }
       }
     },
@@ -56,7 +108,10 @@
       "description": "The owner stopped the wait.",
       "expected": {
         "definition": "LarkMeetingJoin",
-        "value": { "recording_id": "0b7e3c52-9d1a-4f60-8e2b-6c5d4a3b2f10", "state": "cancelled" }
+        "value": {
+          "recording_id": "0b7e3c52-9d1a-4f60-8e2b-6c5d4a3b2f10",
+          "state": "cancelled"
+        }
       }
     },
     {
@@ -95,12 +150,57 @@
     {
       "name": "upcoming_needs_grant",
       "description": "The owner has not let the bot's app read their calendar yet.",
-      "expected": { "definition": "LarkUpcomingMeetings", "value": { "calendar": "needs_grant", "events": [] } }
+      "expected": {
+        "definition": "LarkUpcomingMeetings",
+        "value": {
+          "calendar": "needs_grant",
+          "events": []
+        }
+      }
     },
     {
       "name": "calendar_grant",
       "description": "The page that authorizes reading the calendar in one tap.",
-      "expected": { "definition": "LarkCalendarGrant", "value": { "link": "https://accounts.example.com/oauth/v1/device/verify?user_code=ABCD-EFGH" } }
+      "expected": {
+        "definition": "LarkCalendarGrant",
+        "value": {
+          "link": "https://accounts.example.com/oauth/v1/device/verify?user_code=ABCD-EFGH"
+        }
+      }
+    },
+    {
+      "name": "upcoming_grant_pending",
+      "description": "The owner was asked to authorize the calendar and has not finished yet.",
+      "expected": {
+        "definition": "LarkUpcomingMeetings",
+        "value": {
+          "calendar": "needs_grant",
+          "events": [],
+          "grant_pending": true
+        }
+      }
+    },
+    {
+      "name": "error_off",
+      "description": "The bot cannot join meetings on this hub now: the client hides the option.",
+      "expected": {
+        "definition": "LarkMeetingJoinError",
+        "value": {
+          "error": "Persona can't join Feishu meetings on this server now. Turn on Join online meetings in the Feishu bot's settings.",
+          "code": "lark_meeting_join_off"
+        }
+      }
+    },
+    {
+      "name": "error_invalid_number",
+      "description": "Not a meeting number.",
+      "expected": {
+        "definition": "LarkMeetingJoinError",
+        "value": {
+          "error": "Enter the 9-digit meeting number, or paste the meeting link.",
+          "code": "invalid_meeting_no"
+        }
+      }
     }
   ]
 }

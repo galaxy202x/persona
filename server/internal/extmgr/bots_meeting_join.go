@@ -68,6 +68,8 @@ func writeLarkMeetingJoinErr(w http.ResponseWriter, err error) {
 		writeErrCode(w, http.StatusConflict, codeLarkMeetingJoinOff, i18n.Err("hub-meeting_join.err_off"))
 	case errors.Is(err, larkmeetingwire.ErrBadMeetingNo):
 		writeErrCode(w, http.StatusBadRequest, codeInvalidMeetingNo, i18n.Err("hub-meeting_join.err_meeting_no"))
+	case errors.Is(err, larkmeetingwire.ErrBadPassword):
+		writeErrCode(w, http.StatusBadRequest, codeInvalidMeetingNo, i18n.Err("hub-meeting_join.err_password"))
 	case errors.Is(err, larkmeetingwire.ErrCalendarGrantUnavailable):
 		writeErrCode(w, http.StatusServiceUnavailable, codeLarkCalendarGrantOff, i18n.Err("hub-meeting_join.err_grant_unavailable"))
 	default:
@@ -105,6 +107,10 @@ func (h *Manager) postLarkMeetingJoin(w http.ResponseWriter, r *http.Request) {
 // getLarkMeetingJoin is GET /api/v1/meetings/lark/join/{id}.
 func (h *Manager) getLarkMeetingJoin(w http.ResponseWriter, r *http.Request) {
 	if !larkMeetingCaller(w, r) {
+		return
+	}
+	if !h.larkMeetingJoinOn() {
+		writeLarkMeetingJoinErr(w, larkmeetingwire.ErrJoinOff)
 		return
 	}
 	id := larkmeetingwire.LarkJoinRecordingID(strings.TrimSpace(r.PathValue("id")))

@@ -1,14 +1,17 @@
 // @vitest-environment jsdom
 // The Meetings page's Feishu meeting (docs/web/web.md "Meetings", Feishu meeting; lark-join.ts, LarkJoin.tsx): offered
 // only on a hub that lists lark_meeting_join; the picker's calendar states (loading, the list, the one-tap grant,
-// unavailable, empty, failed) and its number field; the main button; and the card that follows the join: joining,
-// joined (the recording's page opens), waiting (read again every 15 seconds; Cancel stops it), and failed in the hub's
-// words with the action its reason calls for and always a way to record with this device instead.
+// waiting for the owner to allow it, unavailable, empty, failed) and its number field; the main button; and the card
+// that follows the join: joining, joined (the recording's page opens), waiting (read again every 15 seconds; Cancel stops
+// it), and failed in the hub's words with what the hub says to offer (retryable, action), never what the page would read
+// from the reason, and always a way to record with this device instead. Pages outside Persona are links, never a tab
+// opened after an answer.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../../i18n";
 import { ApiError } from "../../../lib/api";
+import { clock } from "../../../lib/format";
 import { getState } from "../../../lib/store";
 import type { LarkMeetingJoin, LarkUpcomingMeetings } from "../../../lib/lark-meeting-join-wire";
 
@@ -49,6 +52,10 @@ const { resetLarkForTest } = await import("./lark-join");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const at = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
+/** A refusal as the hub answers it: its status and {error, code} (LarkMeetingJoinError). */
+const refusal = (status: number, code: string, error = `refused: ${code}`) => new ApiError(status, error, { error, code });
+/** window.open, which nothing here may call: every outside page is a link. */
+const opened = vi.hoisted(() => [] as unknown[][]);
 const UPCOMING: LarkUpcomingMeetings = {
   calendar: "ready",
   events: [
@@ -102,6 +109,8 @@ beforeEach(() => {
   toasts.length = 0;
   started.length = 0;
   answer("GET /meetings/lark/upcoming", UPCOMING);
+  opened.length = 0;
+  vi.stubGlobal("open", (...args: unknown[]) => void opened.push(args));
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -144,11 +153,17 @@ describe("the Feishu meeting source", () => {
     expect(host.textContent).not.toContain(t("recording.meet_hub_privacy"));
   });
 
-  it("goes when the hub answers that its bot can't join meetings (409)", async () => {
-    answer("GET /meetings/lark/upcoming", new ApiError(409, "off", { code: "lark_meeting_join_off" }));
+  it("goes when the hub answers that its bot can't join meetings, or not for this device", async () => {
+    answer("GET /meetings/lark/upcoming", refusal(409, "lark_meeting_join_off"));
     await open();
     expect(q('[data-testid="lark-picker"]')).toBeNull();
     expect(main().textContent).toBe(t("recording.meet_start_meeting"));
+
+    act(() => root.unmount());
+    root = createRoot(host);
+    answer("GET /meetings/lark/upcoming", refusal(403, "forbidden"));
+    await open();
+    expect(q('[data-testid="lark-picker"]')).toBeNull();
   });
 });
 
@@ -162,11 +177,15 @@ describe("the picker", () => {
     expect(qa('[data-testid="lark-event"]')).toHaveLength(2);
   });
 
-  it("lists today's meetings with the one going on, who organizes it and which are private; picking one enables the join", async () => {
+  it("lists the upcoming meetings with their times, the one going on, who organizes it and which are private; picking one enables the join", async () => {
     await open();
+    expect(q('[data-testid="lark-calendar"] h3')?.textContent).toBe(t("recording.meet_lark_upcoming"));
     const rows = qa('[data-testid="lark-event"]');
     expect(rows).toHaveLength(2);
     expect(rows[0].textContent).toContain("Weekly sync");
+    // the app's own clock: a time today, with its date when not today
+    expect(rows[0].textContent).toContain(clock(UPCOMING.events[0].start));
+    expect(rows[1].textContent).toContain(clock(UPCOMING.events[1].end));
     expect(rows[0].querySelector('[data-testid="lark-event-now"]')?.textContent).toBe(t("recording.meet_lark_in_progress"));
     expect(rows[0].textContent).toContain(t("recording.meet_lark_organizer", { name: "Alex Doe" }));
     expect(rows[0].querySelector('[role="img"]')).toBeNull();
@@ -187,19 +206,27 @@ describe("the picker", () => {
     expect(q<HTMLInputElement>('[data-testid="lark-number"]')!.value).toBe("");
   });
 
-  it("offers the one-tap calendar grant, opens Feishu's page and reads the meetings again every 5 seconds until it is allowed", async () => {
+  it("offers the one-tap calendar grant: Allow gets Feishu's page as a link to tap, then the meetings are read every 5 seconds until it is allowed", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const opened: unknown[][] = [];
-    vi.stubGlobal("open", (...args: unknown[]) => void opened.push(args));
     answer("GET /meetings/lark/upcoming", { calendar: "needs_grant", events: [] });
     answer("POST /meetings/lark/calendar-grant", { link: "https://accounts.example.com/authorize?code=ABCD" });
     await open();
     expect(q('[data-testid="lark-calendar"]')?.getAttribute("data-state")).toBe("needs_grant");
     expect(q('[data-testid="lark-grant"]')?.textContent).toContain(t("recording.meet_lark_grant_title"));
+    answer("GET /meetings/lark/upcoming", { calendar: "needs_grant", events: [], grant_pending: true });
     await click('[data-testid="lark-grant-allow"]');
     await flush();
-    expect(opened[0]?.[0]).toBe("https://accounts.example.com/authorize?code=ABCD");
-    expect(q('[data-testid="lark-grant"]')?.textContent).toContain(t("recording.meet_lark_grant_waiting"));
+    // nothing opened behind the owner's back once the answer came: a link they tap
+    expect(opened).toEqual([]);
+    const link = q<HTMLAnchorElement>('a[data-testid="lark-grant-open"]')!;
+    expect(link.getAttribute("href")).toBe("https://accounts.example.com/authorize?code=ABCD");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(link.textContent).toBe(t("recording.meet_lark_grant_open"));
+    expect(q('[data-testid="lark-calendar"]')?.getAttribute("data-state")).toBe("grant_pending");
+    expect(q('[data-testid="lark-grant"]')?.textContent).toContain(t("recording.meet_lark_grant_pending_title"));
+    await act(async () => link.click());
+    expect(q('[data-testid="lark-grant-open"]')?.textContent).toBe(t("recording.meet_lark_grant_open_again"));
     const reads = () => hub.calls.filter((c) => c.path === "/meetings/lark/upcoming").length;
     const before = reads();
     await act(async () => vi.advanceTimersByTime(5_000));
@@ -214,6 +241,19 @@ describe("the picker", () => {
     expect(reads()).toBe(settled);
   });
 
+  it("waits for the owner when the hub says a grant is open (a reload), with the same page again to tap", async () => {
+    answer("GET /meetings/lark/upcoming", { calendar: "needs_grant", events: [], grant_pending: true });
+    answer("POST /meetings/lark/calendar-grant", { link: "https://accounts.example.com/authorize?code=ABCD" });
+    await open();
+    await flush();
+    expect(q('[data-testid="lark-calendar"]')?.getAttribute("data-state")).toBe("grant_pending");
+    expect(q('[data-testid="lark-grant-allow"]')).toBeNull();
+    expect(q('[data-testid="lark-grant"] [role="status"]')?.textContent).toContain(t("recording.meet_lark_grant_pending_title"));
+    expect(hub.calls.filter((c) => c.method === "POST" && c.path === "/meetings/lark/calendar-grant")).toHaveLength(1);
+    expect(q<HTMLAnchorElement>('a[data-testid="lark-grant-open"]')?.getAttribute("href")).toBe("https://accounts.example.com/authorize?code=ABCD");
+    expect(opened).toEqual([]);
+  });
+
   it("asks for the number when the calendar can't be read, and when the hub doesn't offer the grant", async () => {
     answer("GET /meetings/lark/upcoming", { calendar: "unavailable", events: [] });
     await open();
@@ -223,9 +263,8 @@ describe("the picker", () => {
 
     act(() => root.unmount());
     root = createRoot(host);
-    vi.stubGlobal("open", () => {});
     answer("GET /meetings/lark/upcoming", { calendar: "needs_grant", events: [] });
-    answer("POST /meetings/lark/calendar-grant", new ApiError(503, "not offered", { code: "unavailable" }));
+    answer("POST /meetings/lark/calendar-grant", refusal(503, "lark_calendar_grant_unavailable"));
     await open();
     await click('[data-testid="lark-grant-allow"]');
     await flush();
@@ -239,7 +278,7 @@ describe("the picker", () => {
   });
 
   it("says quietly when the meetings couldn't be read, with Retry, and a typed number still works", async () => {
-    answer("GET /meetings/lark/upcoming", new ApiError(502, "bad gateway", { code: "lark_calendar_failed" }));
+    answer("GET /meetings/lark/upcoming", refusal(502, "lark_calendar_failed"));
     await open();
     expect(q('[data-testid="lark-calendar"]')?.getAttribute("data-state")).toBe("failed");
     expect(q('[data-testid="lark-calendar"]')?.textContent).toContain(t("recording.meet_lark_load_failed"));
@@ -295,6 +334,7 @@ describe("joining", () => {
     await open();
     await type('[data-testid="lark-number"]', "123-456-789");
     await click('[data-testid="lark-password-toggle"]');
+    expect(q<HTMLInputElement>('[data-testid="lark-password"]')?.type).toBe("password");
     await type('[data-testid="lark-password"]', " 2468 ");
     await act(async () => main().click());
     expect(hub.calls.find((c) => c.method === "POST")?.body).toEqual({ meeting_no: "123456789", password: "2468" });
@@ -333,7 +373,7 @@ describe("joining", () => {
 
   it("shows a wait kept from before a reload and reads it at once; a 404 means the hub no longer tracks it", async () => {
     localStorage.setItem("persona.meetings.lark_join", JSON.stringify({ request: { meeting_no: "123456789" }, title: "Weekly sync", recording_id: "rec-kept" }));
-    answer("GET /meetings/lark/join/rec-kept", new ApiError(404, "not found", { code: "not_found" }));
+    answer("GET /meetings/lark/join/rec-kept", refusal(404, "join_not_found"));
     Object.assign(getState(), { features: ["lark_meeting_join"] });
     resetLarkForTest();
     await act(async () => root.render(<MeetingsPage />));
@@ -359,7 +399,7 @@ describe("joining", () => {
   });
 
   it("says in the number field when the hub refuses the number", async () => {
-    answer("POST /meetings/lark/join", new ApiError(400, "bad", { code: "invalid_meeting_no" }));
+    answer("POST /meetings/lark/join", refusal(400, "invalid_meeting_no"));
     await open();
     await type('[data-testid="lark-number"]', "123456789");
     await act(async () => main().click());
@@ -370,7 +410,7 @@ describe("joining", () => {
 });
 
 describe("a join that failed", () => {
-  async function fail(join: Partial<LarkMeetingJoin> | Error) {
+  async function fail(join: Partial<LarkMeetingJoin> | Record<string, unknown> | Error) {
     answer("POST /meetings/lark/join", join);
     await open();
     await act(async () => qa('[data-testid="lark-event"]')[0].click());
@@ -379,9 +419,9 @@ describe("a join that failed", () => {
     expect(q('[data-testid="lark-join"]')?.getAttribute("data-phase")).toBe("failed");
   }
 
-  it("shows the hub's words, Try again and a way to record here instead", async () => {
+  it("shows the hub's words, Try again when it says the join may be sent again, and a way to record here instead", async () => {
     const message = "This meeting doesn't allow AI assistants. Ask the host to turn it on.";
-    await fail({ state: "failed", reason: "agents_not_allowed", message });
+    await fail({ state: "failed", reason: "agents_not_allowed", message, retryable: true, action: "none" });
     expect(q('[data-testid="lark-message"]')?.textContent).toBe(message);
     expect(q('[data-testid="lark-retry"]')).not.toBeNull();
     expect(q('[data-testid="lark-record-here"]')?.textContent).toBe(t("recording.meet_lark_record_here"));
@@ -394,8 +434,11 @@ describe("a join that failed", () => {
     expect(hub.calls.filter((c) => c.path === "/meetings/lark/join")).toHaveLength(2);
   });
 
-  it("asks for the password the meeting wants and tries again with it", async () => {
-    await fail({ state: "failed", reason: "password_required", message: "This meeting needs a password." });
+  it("asks for the password when the hub's action says so, in a password field, and tries again with it", async () => {
+    await fail({ state: "failed", reason: "password_required", message: "This meeting needs a password.", retryable: true, action: "password" });
+    const field = q<HTMLInputElement>('[data-testid="lark-retry-password"]')!;
+    expect(field.type).toBe("password");
+    expect(field.getAttribute("autocomplete")).toBe("off");
     expect(q<HTMLButtonElement>('[data-testid="lark-retry"]')?.disabled).toBe(true);
     await type('[data-testid="lark-retry-password"]', "2468");
     answer("POST /meetings/lark/join", { recording_id: "rec-bot", state: "joined" });
@@ -403,33 +446,57 @@ describe("a join that failed", () => {
     expect(hub.calls.filter((c) => c.path === "/meetings/lark/join").at(-1)?.body).toEqual({ meeting_no: "123456789", event_id: "ev-1", password: "2468" });
   });
 
-  it("offers Enable meeting permissions when the bot's app lacks them, opening Feishu's apply page", async () => {
-    const opened: unknown[][] = [];
-    vi.stubGlobal("open", (...args: unknown[]) => void opened.push(args));
-    answer("POST /bots/feishu/meetings/configure", { ok: false, configured: false, published: false, apply_url: "https://open.example.com/apply?scopes=vc" });
-    await fail({ state: "failed", reason: "no_permission", message: "Persona's Feishu app doesn't have meeting permissions." });
+  it("offers what the hub says, not what the reason would suggest", async () => {
+    // a password reason with neither a retry nor the password action: nothing but the words and the ways out
+    await fail({ state: "failed", reason: "password_required", message: "Ask the organizer.", retryable: false, action: "none" });
+    expect(q('[data-testid="lark-retry-password"]')).toBeNull();
+    expect(q('[data-testid="lark-retry"]')).toBeNull();
+    expect(q('[data-testid="lark-back"]')).not.toBeNull();
+    expect(q('[data-testid="lark-record-here"]')).not.toBeNull();
+  });
+
+  it("offers Enable meeting permissions when the hub's action says so, and Feishu's apply page as a link to tap", async () => {
+    answer("POST /bots/feishu/meetings/configure", { ok: false, configured: false, published: false, reason: "Apply for the meeting scopes.", apply_url: "https://open.example.com/apply?scopes=vc" });
+    await fail({ state: "failed", reason: "no_permission", message: "The Feishu bot doesn't have permission to join meetings yet.", retryable: true, action: "enable_permissions" });
     expect(q('[data-testid="lark-permissions"]')?.textContent).toBe(t("settings-feishubot.meetings_configure_button"));
     await click('[data-testid="lark-permissions"]');
     await flush();
     expect(hub.calls.some((c) => c.method === "POST" && c.path === "/bots/feishu/meetings/configure")).toBe(true);
-    expect(opened[0]?.[0]).toBe("https://open.example.com/apply?scopes=vc");
+    expect(opened).toEqual([]);
+    const link = q<HTMLAnchorElement>('a[data-testid="lark-permissions-link"]')!;
+    expect(link.getAttribute("href")).toBe("https://open.example.com/apply?scopes=vc");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(link.textContent).toBe(t("settings-feishubot.meetings_configure_apply"));
+    expect(q('[data-testid="lark-permissions-words"]')?.textContent).toBe("Apply for the meeting scopes.");
     expect(q('[data-testid="lark-retry"]')).not.toBeNull();
   });
 
-  it("offers no second try where it can't help, and survives a reason and a state it doesn't know", async () => {
-    await fail({ state: "failed", reason: "meeting_not_found", message: "No meeting has this number." });
+  it("says it when the permissions were enabled", async () => {
+    answer("POST /bots/feishu/meetings/configure", { ok: true, configured: true, published: true });
+    await fail({ state: "failed", reason: "no_permission", retryable: true, action: "enable_permissions" });
+    await click('[data-testid="lark-permissions"]');
+    await flush();
+    expect(toasts).toEqual([t("settings-feishubot.meetings_configure_ok")]);
+    expect(q('[data-testid="lark-permissions-link"]')).toBeNull();
+  });
+
+  it("offers no second try when the hub says none, and survives a state, a reason and an action it doesn't know", async () => {
+    await fail({ state: "failed", reason: "meeting_not_found", message: "Feishu found no meeting with this number.", action: "none" });
     expect(q('[data-testid="lark-retry"]')).toBeNull();
     expect(q('[data-testid="lark-back"]')).not.toBeNull();
     act(() => root.unmount());
     root = createRoot(host);
-    await fail({ state: "parked" as never, reason: "new_reason" as never });
+    await fail({ state: "parked", reason: "new_reason", action: "dance", retryable: true });
     expect(q('[data-testid="lark-message"]')?.textContent).toBe(t("recording.meet_lark_failed"));
     expect(q('[data-testid="lark-retry"]')).not.toBeNull();
+    expect(q('[data-testid="lark-retry-password"]')).toBeNull();
+    expect(q('[data-testid="lark-permissions"]')).toBeNull();
   });
 
   it("records with this device instead: the microphone, named after the meeting", async () => {
     localStorage.setItem("persona.meetings.consented.hub", "1");
-    await fail({ state: "failed", reason: "agents_not_allowed" });
+    await fail({ state: "failed", reason: "agents_not_allowed", retryable: true, action: "none" });
     await click('[data-testid="lark-record-here"]');
     await flush();
     expect(started).toEqual([["mic", "Weekly sync", "hub"]]);
@@ -439,16 +506,25 @@ describe("a join that failed", () => {
   });
 
   it("goes back to the picker with Choose another meeting", async () => {
-    await fail({ state: "failed", reason: "meeting_unavailable" });
+    await fail({ state: "failed", reason: "meeting_unavailable", action: "none" });
     await click('[data-testid="lark-back"]');
     expect(q('[data-testid="lark-picker"]')).not.toBeNull();
     expect(qa('[data-testid="lark-event"]')[0].getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("says this device may not ask (403) and offers only the way back and recording here", async () => {
-    await fail(new ApiError(403, "forbidden", { code: "forbidden" }));
-    expect(q('[data-testid="lark-message"]')?.textContent).toBe(t("recording.meet_lark_forbidden"));
+  it("says, in the hub's words, that this device may not ask, offers no retry, and the option goes", async () => {
+    await fail(refusal(403, "forbidden", "Only your own signed-in devices can send Persona into a meeting."));
+    expect(q('[data-testid="lark-message"]')?.textContent).toBe("Only your own signed-in devices can send Persona into a meeting.");
     expect(q('[data-testid="lark-retry"]')).toBeNull();
     expect(q('[data-testid="lark-record-here"]')).not.toBeNull();
+    await click('[data-testid="lark-back"]');
+    expect(q('[data-testid="lark-picker"]')).toBeNull();
+    expect(main().textContent).toBe(t("recording.meet_start_meeting"));
+  });
+
+  it("offers to send it again when no answer came at all", async () => {
+    await fail(new Error("network down"));
+    expect(q('[data-testid="lark-message"]')?.textContent).toBe(t("recording.meet_lark_failed"));
+    expect(q('[data-testid="lark-retry"]')).not.toBeNull();
   });
 });

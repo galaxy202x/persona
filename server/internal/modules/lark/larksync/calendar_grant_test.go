@@ -2,7 +2,9 @@ package larksync
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -93,5 +95,172 @@ func TestCanAskOwner(t *testing.T) {
 	}
 	if tok, ok, err := w.svc.OwnerToken(t.Context(), "ou_owner", calendarScope, ""); !ok || tok != "acc" || err != nil {
 		t.Fatalf("the calendar's grant = %q %v %v, want acc", tok, ok, err)
+	}
+}
+
+// twoCodeAuth gives each device authorization a code of its own and completes each only when the test says so, with
+// the scopes that authorization asked for (as Feishu grants them).
+type twoCodeAuth struct {
+	*fakeUserAuth
+	mu     sync.Mutex
+	begun  int
+	scopes map[string][]string
+	done   map[string]bool
+	polls  map[string]int
+}
+
+func (a *twoCodeAuth) DeviceBegin(_ context.Context, _ larksyncwire.App, scopes []string) (larksyncwire.DeviceChallenge, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.begun++
+	code := fmt.Sprintf("device_%d", a.begun)
+	a.scopes[code] = slices.Clone(scopes)
+	return larksyncwire.DeviceChallenge{DeviceCode: code, URL: "https://accounts.example.com/device?code=" + code,
+		UserCode: code, ExpiresIn: 300, Interval: 5}, nil
+}
+
+func (a *twoCodeAuth) DevicePoll(_ context.Context, _ larksyncwire.App, code string) (larksyncwire.DevicePoll, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.polls[code]++
+	if !a.done[code] {
+		return larksyncwire.DevicePoll{Status: larksyncwire.DevicePending}, nil
+	}
+	return larksyncwire.DevicePoll{Status: larksyncwire.DeviceDone, Token: larksyncwire.Token{AccessToken: "acc-" + code,
+		RefreshToken: "ref-" + code, ExpiresAt: time.Now().Add(2 * time.Hour), OpenID: "ou_owner", TenantKey: "t1",
+		Scopes: slices.Clone(a.scopes[code])}}, nil
+}
+
+func (a *twoCodeAuth) complete(code string) {
+	a.mu.Lock()
+	a.done[code] = true
+	a.mu.Unlock()
+}
+
+func (a *twoCodeAuth) asked(code string) []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.scopes[code])
+}
+
+func (a *twoCodeAuth) pollsOf(code string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.polls[code]
+}
+
+func newTwoCodeWorld(t *testing.T) (*serviceWorld, *twoCodeAuth) {
+	t.Helper()
+	w := newServiceWorld(t)
+	a := &twoCodeAuth{fakeUserAuth: w.ua, scopes: map[string][]string{}, done: map[string]bool{}, polls: map[string]int{}}
+	w.svc.userAuth, w.svc.ownerPoll = a, 5*time.Millisecond
+	return w, a
+}
+
+// grantHolds reports whether the owner's grant now holds every scope.
+func grantHolds(t *testing.T, w *serviceWorld, scopes ...string) bool {
+	t.Helper()
+	for _, sc := range scopes {
+		if _, ok, err := w.svc.OwnerToken(t.Context(), "ou_owner", sc, ""); err != nil || !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// S6: a newer authorization that covers an older one replaces it. Asked meeting then calendar, the newer page is
+// completed first and the older one afterwards: the meeting's caller is told by the newer grant, nothing polls the
+// older code any more, and the grant keeps both scopes.
+func TestNewerOwnerAskReplacesTheOlderOneItCovers(t *testing.T) {
+	w, a := newTwoCodeWorld(t)
+	meetingTold, calendarTold := make(chan struct{}, 1), make(chan struct{}, 1)
+	if _, err := w.svc.AskOwner(t.Context(), "ou_owner", MeetingScope, func() { meetingTold <- struct{}{} }); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the meeting's ask to be polled", func() bool { return a.pollsOf("device_1") > 0 })
+	if _, err := w.svc.AskOwner(t.Context(), "ou_owner", calendarScope, func() { calendarTold <- struct{}{} }); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.asked("device_2"); !slices.Contains(got, MeetingScope) || !slices.Contains(got, calendarScope) {
+		t.Fatalf("the calendar's ask = %v, want it to cover the meeting's", got)
+	}
+	stoppedAt := a.pollsOf("device_1")
+	a.complete("device_2")
+	for name, told := range map[string]chan struct{}{"meeting": meetingTold, "calendar": calendarTold} {
+		select {
+		case <-told:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the %s's caller was not told the newer grant came in", name)
+		}
+	}
+	if !grantHolds(t, w, MeetingScope, calendarScope) {
+		t.Fatal("the grant does not hold both scopes after the newer authorization")
+	}
+	a.complete("device_1")              // the owner also completes the older page now
+	<-time.After(50 * time.Millisecond) // ten poll intervals: a poller of the older code would have taken it by now
+	if n := a.pollsOf("device_1"); n > stoppedAt+1 {
+		t.Fatalf("the older code was polled %d more times after it was replaced", n-stoppedAt)
+	}
+	if !grantHolds(t, w, MeetingScope, calendarScope) {
+		t.Fatal("completing the older page narrowed the grant")
+	}
+}
+
+// S6, the other order: asked calendar then meeting, the older page completed first (nobody polls it any more) and the
+// newer one afterwards: both callers are told and both scopes held.
+func TestOlderOwnerAskCompletedFirstChangesNothing(t *testing.T) {
+	w, a := newTwoCodeWorld(t)
+	meetingTold, calendarTold := make(chan struct{}, 1), make(chan struct{}, 1)
+	if _, err := w.svc.AskOwner(t.Context(), "ou_owner", calendarScope, func() { calendarTold <- struct{}{} }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.svc.AskOwner(t.Context(), "ou_owner", MeetingScope, func() { meetingTold <- struct{}{} }); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.asked("device_2"); !slices.Contains(got, MeetingScope) || !slices.Contains(got, calendarScope) {
+		t.Fatalf("the meeting's ask = %v, want it to cover the calendar's", got)
+	}
+	a.complete("device_1")
+	<-time.After(50 * time.Millisecond) // ten poll intervals: the replaced code is not taken
+	if grantHolds(t, w, calendarScope) {
+		t.Fatal("the replaced older authorization was still taken")
+	}
+	a.complete("device_2")
+	for name, told := range map[string]chan struct{}{"meeting": meetingTold, "calendar": calendarTold} {
+		select {
+		case <-told:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the %s's caller was not told", name)
+		}
+	}
+	if !grantHolds(t, w, MeetingScope, calendarScope) {
+		t.Fatal("the grant does not hold both scopes")
+	}
+}
+
+// OwnerAskOpen says an authorization that asks for the scope is open, here or kept for a restart, until it runs out.
+func TestOwnerAskOpen(t *testing.T) {
+	w, _ := newTwoCodeWorld(t)
+	w.svc.ownerPoll = time.Hour
+	if w.svc.OwnerAskOpen(t.Context(), "ou_owner", calendarScope) {
+		t.Fatal("open before any ask")
+	}
+	if _, err := w.svc.AskOwner(t.Context(), "ou_owner", calendarScope, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !w.svc.OwnerAskOpen(t.Context(), "ou_owner", calendarScope) || w.svc.OwnerAskOpen(t.Context(), "ou_other", calendarScope) {
+		t.Fatal("the owner's open ask is not reported, or reported for someone else")
+	}
+	if w.svc.OwnerAskOpen(t.Context(), "ou_owner", "im:message:readonly") {
+		t.Fatal("open for a scope it does not ask for")
+	}
+	again := NewService(w.host)
+	again.userAuth, again.now = w.svc.userAuth, w.now
+	if !again.OwnerAskOpen(t.Context(), "ou_owner", calendarScope) {
+		t.Fatal("a restarted hub does not see the kept ask")
+	}
+	w.advance(6 * time.Minute)
+	if again.OwnerAskOpen(t.Context(), "ou_owner", calendarScope) {
+		t.Fatal("still open after it ran out")
 	}
 }

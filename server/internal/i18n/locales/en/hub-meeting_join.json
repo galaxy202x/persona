@@ -6,7 +6,7 @@
   "err_grant_unavailable": "Reading your Feishu calendar can't be set up on this server. Enter the meeting number instead.",
   "err_not_found": "This server isn't following that meeting join.",
   "reason_not_started": "The meeting hasn't started. Persona will join when it does.",
-  "reason_meeting_not_found": "No meeting has this number right now. Check the number: Persona can only join your organization's Feishu meetings.",
+  "reason_meeting_not_found": "Feishu found no meeting with this number. Check that it's right and hasn't expired.",
   "reason_bot_busy": "Persona is in another meeting, and it can be in only one at a time. Let it leave that meeting first.",
   "reason_meeting_full": "The meeting is full.",
   "reason_meeting_locked": "The meeting is locked. Ask the host to unlock it or let Persona in.",
@@ -25,5 +25,6 @@
   "owner_failed": "Persona couldn't join “{title}”. {reason}",
   "owner_failed_number": "Persona couldn't join the meeting ending in {tail}. {reason}",
   "notice": "Hi, I'm Persona, {owner}'s meeting assistant. I'm taking notes of this meeting for {owner}. If you'd rather not be recorded, tell {owner} or remove me from the meeting.",
-  "notice_unnamed": "Hi, I'm Persona, a meeting assistant taking notes of this meeting for the person who sent me. If you'd rather not be recorded, tell them or remove me from the meeting."
+  "notice_unnamed": "Hi, I'm Persona, a meeting assistant taking notes of this meeting for the person who sent me. If you'd rather not be recorded, tell them or remove me from the meeting.",
+  "err_password": "The meeting password can be at most 64 characters."
 }

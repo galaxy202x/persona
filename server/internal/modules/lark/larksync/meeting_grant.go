@@ -57,8 +57,15 @@ type ownerAsk struct {
 	link, owner      string
 	scopes           []string
 	started, expires time.Time
-	waiters          map[int]func()
+	waiters          map[int]ownerWaiter
 	stop             context.CancelFunc
+}
+
+// ownerWaiter is one caller waiting for an authorization: what to call once it is in, and its life (moved with it onto
+// a newer authorization that covers it).
+type ownerWaiter struct {
+	done func()
+	ctx  context.Context
 }
 
 // OwnerToken is the owner's user access token for the primary bot's app when the owner's grant there holds scope:
@@ -175,12 +182,61 @@ func (s *Service) AskOwner(ctx context.Context, ownerOpenID, scope string, done 
 	// One about to run out is left to run out on its own (a card may still show its page); this one is the one new
 	// meetings share from now on.
 	s.ownerMu.Lock()
-	a := &ownerAsk{link: ch.URL, owner: ownerOpenID, scopes: scopes, started: now, expires: now.Add(expires), waiters: map[int]func(){}}
-	id := s.addOwnerWaiterLocked(a, done) // before the poller starts: it never finds the ask without its first meeting
+	a := &ownerAsk{link: ch.URL, owner: ownerOpenID, scopes: scopes, started: now, expires: now.Add(expires), waiters: map[int]ownerWaiter{}}
+	id := s.addOwnerWaiterLocked(ctx, a, done) // before the poller starts: it never finds the ask without its first meeting
+	// An older authorization of the owner that this one covers (it asks for all the older one's scopes, as it does
+	// when it was started beside it) is replaced by it: its callers wait for this one, its polling stops, and only this
+	// one is kept (the pending binding was just overwritten). So no grant the older page gives later overwrites this
+	// one's wider scopes, and a caller of the older one is told once this one is in.
+	moved := map[int]ownerWaiter{}
+	if old := s.ownerAsk; old != nil && old != a && old.owner == ownerOpenID && coversScopes(a.scopes, old.scopes) {
+		for wid, w := range old.waiters {
+			a.waiters[wid] = w
+			moved[wid] = w
+		}
+		old.waiters = map[int]ownerWaiter{}
+		if old.stop != nil {
+			old.stop()
+		}
+	}
 	s.startOwnerPollLocked(a, app, ch.DeviceCode, time.Duration(interval)*time.Second)
 	s.ownerMu.Unlock()
 	s.watchOwnerWaiter(ctx, a, id)
+	for wid, w := range moved {
+		s.watchOwnerWaiter(w.ctx, a, wid)
+	}
 	return a.link, nil
+}
+
+// coversScopes reports whether have holds every scope of want.
+func coversScopes(have, want []string) bool {
+	for _, sc := range want {
+		if !slices.Contains(have, sc) {
+			return false
+		}
+	}
+	return true
+}
+
+// OwnerAskOpen reports whether an authorization of the owner that asks for scope is open: one this hub polls, or one a
+// restart left kept, not run out. The meeting picker says "waiting for you to allow it" by it.
+func (s *Service) OwnerAskOpen(ctx context.Context, ownerOpenID, scope string) bool {
+	if !s.available() || strings.TrimSpace(ownerOpenID) == "" {
+		return false
+	}
+	now := s.clock()
+	s.ownerMu.Lock()
+	if a := s.ownerAsk; a != nil && a.owner == ownerOpenID && slices.Contains(a.scopes, scope) && now.Before(a.expires) {
+		s.ownerMu.Unlock()
+		return true
+	}
+	s.ownerMu.Unlock()
+	st, err := s.load(ctx)
+	if err != nil {
+		return false
+	}
+	p := st.binding(ownerAskKey)
+	return p != nil && p.AuthOwner == ownerOpenID && slices.Contains(askedScopes(p), scope) && now.Before(p.AuthExpiresAt)
 }
 
 // CanAskOwner reports whether AskOwner can start an authorization of the owner here: the user authorization is offered
@@ -224,7 +280,7 @@ func (s *Service) joinOwnerAsk(ctx context.Context, ownerOpenID, scope string, d
 	s.ownerMu.Lock()
 	if a := s.ownerAsk; a != nil && a.owner == ownerOpenID && slices.Contains(a.scopes, scope) && now.Add(left).Before(a.expires) {
 		// Joined under the lock that stopping the ask takes too: a meeting never waits on one that was stopped.
-		id := s.addOwnerWaiterLocked(a, done)
+		id := s.addOwnerWaiterLocked(ctx, a, done)
 		s.ownerMu.Unlock()
 		if s.ownerJoined != nil {
 			s.ownerJoined() // tests: whatever happens once the lock is let go
@@ -257,15 +313,15 @@ func (s *Service) joinOwnerAsk(ctx context.Context, ownerOpenID, scope string, d
 	s.ownerMu.Lock()
 	a := s.ownerAsk
 	if a == nil || a.owner != ownerOpenID || a.link != link {
-		a = &ownerAsk{link: link, owner: ownerOpenID, scopes: slices.Clone(askedScopes(p)), started: p.AuthStartedAt, expires: p.AuthExpiresAt, waiters: map[int]func(){}}
-		id := s.addOwnerWaiterLocked(a, done)
+		a = &ownerAsk{link: link, owner: ownerOpenID, scopes: slices.Clone(askedScopes(p)), started: p.AuthStartedAt, expires: p.AuthExpiresAt, waiters: map[int]ownerWaiter{}}
+		id := s.addOwnerWaiterLocked(ctx, a, done)
 		s.startOwnerPollLocked(a, app, code, time.Duration(max(p.AuthInterval, registerInterval))*time.Second)
 		s.ownerMu.Unlock()
 		s.host.Logf("lark sync: polling the owner's meeting authorization again")
 		s.watchOwnerWaiter(ctx, a, id)
 		return a.link, true
 	}
-	id := s.addOwnerWaiterLocked(a, done)
+	id := s.addOwnerWaiterLocked(ctx, a, done)
 	s.ownerMu.Unlock()
 	s.watchOwnerWaiter(ctx, a, id)
 	return a.link, true
@@ -288,14 +344,14 @@ func (s *Service) startOwnerPollLocked(a *ownerAsk, app larksyncwire.App, device
 	go s.pollOwner(pctx, a, app, deviceCode, interval)
 }
 
-// addOwnerWaiterLocked has done wait for a and gives its place (s.ownerMu held, so a is not stopped meanwhile: stopping
-// it takes the lock too). watchOwnerWaiter ends the wait with its meeting.
-func (s *Service) addOwnerWaiterLocked(a *ownerAsk, done func()) int {
+// addOwnerWaiterLocked has done wait for a for as long as ctx lives and gives its place (s.ownerMu held, so a is not
+// stopped meanwhile: stopping it takes the lock too). watchOwnerWaiter ends the wait with its meeting.
+func (s *Service) addOwnerWaiterLocked(ctx context.Context, a *ownerAsk, done func()) int {
 	if done == nil {
 		done = func() {}
 	}
 	s.ownerSeq++
-	a.waiters[s.ownerSeq] = done
+	a.waiters[s.ownerSeq] = ownerWaiter{done: done, ctx: ctx}
 	return s.ownerSeq
 }
 
@@ -338,9 +394,9 @@ func (s *Service) pollOwner(ctx context.Context, a *ownerAsk, app larksyncwire.A
 		a.stop()
 		waiters := make([]func(), 0, len(a.waiters))
 		for _, w := range a.waiters {
-			waiters = append(waiters, w)
+			waiters = append(waiters, w.done)
 		}
-		a.waiters = map[int]func(){}
+		a.waiters = map[int]ownerWaiter{}
 		return waiters
 	}
 	wait := interval

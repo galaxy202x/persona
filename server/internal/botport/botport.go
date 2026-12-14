@@ -199,6 +199,9 @@ type MeetingService interface {
 	JoinStatus(ctx context.Context, id larkmeetingwire.LarkJoinRecordingID) (larkmeetingwire.LarkMeetingJoin, bool)
 	Upcoming(ctx context.Context) (larkmeetingwire.LarkUpcomingMeetings, error)
 	AskCalendarGrant(ctx context.Context) (larkmeetingwire.LarkCalendarGrant, error)
+	// ForgetOwner ends every join the owner picked that the service keeps, and forgets what it cached of the owner,
+	// telling nobody: the paired owner changed or left.
+	ForgetOwner(ctx context.Context)
 }
 
 // Provider is what the lark module provides.
@@ -335,6 +338,7 @@ func (nopMeetingService) Upcoming(context.Context) (larkmeetingwire.LarkUpcoming
 func (nopMeetingService) AskCalendarGrant(context.Context) (larkmeetingwire.LarkCalendarGrant, error) {
 	return larkmeetingwire.LarkCalendarGrant{}, larkmeetingwire.ErrJoinOff
 }
+func (nopMeetingService) ForgetOwner(context.Context) {}
 
 // NopMeetingService returns a no-op MeetingService used when no meeting session implementation is wired.
 func NopMeetingService() MeetingService { return nopMeetingService{} }

@@ -1,7 +1,8 @@
 """The mock hub's Feishu meeting join (lark_meeting_join_mock.py): the feature and routes only with
 MOCK_LARK_MEETING_JOIN; the calendar's states and the grant; a join that is in the meeting (its recording lists as
 recorded now by the "lark" device), waits (read again, started, cancelled through the recording stop), or fails in the
-request's language; and the number checked as the hub checks it."""
+request's language with the hub's retryable and action; the refusals' typed bodies; and the number checked as the hub
+checks it."""
 import time
 import unittest
 
@@ -42,6 +43,34 @@ class LarkMeetingJoinMockTests(Hub, unittest.TestCase):
         self.mode("feature=0")
         self.assertNotIn("lark_meeting_join", self.call("GET", "/api/v1/health")[1].get("features", []))
 
+    def test_grant_pending_and_unavailable(self):
+        self.mode("calendar=needs_grant&grant_after=60")
+        link = self.call("POST", "/api/v1/meetings/lark/calendar-grant", {})[1]["link"]
+        self.assertEqual(self.call("GET", "/api/v1/meetings/lark/upcoming")[1],
+                         {"calendar": "needs_grant", "events": [], "grant_pending": True})
+        self.assertEqual(self.call("POST", "/api/v1/meetings/lark/calendar-grant", {})[1]["link"], link)
+        self.mode("calendar=grant_pending&grant_after=60")
+        self.assertTrue(self.call("GET", "/api/v1/meetings/lark/upcoming")[1]["grant_pending"])
+        self.mode("calendar=grant_unavailable")
+        self.assertNotIn("grant_pending", self.call("GET", "/api/v1/meetings/lark/upcoming")[1])
+        status, out = self.call("POST", "/api/v1/meetings/lark/calendar-grant", {})
+        self.assertEqual((status, out["code"]), (503, "lark_calendar_grant_unavailable"))
+        self.assertTrue(out["error"])
+
+    def test_refusals_have_the_hubs_body(self):
+        for calendar, status, code in (("off", 409, "lark_meeting_join_off"), ("forbidden", 403, "forbidden"),
+                                       ("failed", 502, "lark_calendar_failed")):
+            self.mode("calendar=" + calendar)
+            got, out = self.call("GET", "/api/v1/meetings/lark/upcoming")
+            self.assertEqual((got, out["code"]), (status, code))
+            self.assertTrue(out["error"].strip())
+        self.mode("join=forbidden")
+        self.assertEqual(self.call("POST", "/api/v1/meetings/lark/join", {"meeting_no": "123456789"})[1]["code"], "forbidden")
+        status, out = self.call("GET", "/api/v1/meetings/lark/join/unknown-id")
+        self.assertEqual((status, out["code"]), (404, "join_not_found"))
+        status, out = self.call("POST", "/api/v1/meetings/lark/join", {"meeting_no": "123456789", "password": "x" * 65})
+        self.assertEqual((status, out["code"]), (400, "invalid_meeting_no"))
+
     def test_joined_lists_the_bots_recording(self):
         status, out = self.call("POST", "/api/v1/meetings/lark/join", {"meeting_no": "https://vc.feishu.cn/j/123456789"})
         self.assertEqual((status, out["state"]), (200, "joined"))
@@ -53,6 +82,8 @@ class LarkMeetingJoinMockTests(Hub, unittest.TestCase):
         self.mode("join=waiting")
         out = self.call("POST", "/api/v1/meetings/lark/join", {"meeting_no": "123 456 789"})[1]
         self.assertEqual((out["state"], out["reason"]), ("waiting", "not_started"))
+        self.assertNotIn("retryable", out)
+        self.assertNotIn("action", out)
         rid = out["recording_id"]
         self.assertEqual(self.call("GET", "/api/v1/meetings/lark/join/" + rid)[1]["state"], "waiting")
         self.mode("start=1")
@@ -67,11 +98,17 @@ class LarkMeetingJoinMockTests(Hub, unittest.TestCase):
     def test_failures_and_number(self):
         self.mode("join=failed&reason=agents_not_allowed")
         out = self.call("POST", "/api/v1/meetings/lark/join", {"meeting_no": "123456789"}, {"Accept-Language": "zh-Hans"})[1]
-        self.assertEqual((out["state"], out["reason"]), ("failed", "agents_not_allowed"))
+        self.assertEqual((out["state"], out["reason"], out["retryable"], out["action"]), ("failed", "agents_not_allowed", True, "none"))
         self.assertNotIn("recording_id", out)
         self.assertRegex(out["message"], "[\u4e00-\u9fff]")
+        for reason, retryable, action in (("no_permission", True, "enable_permissions"), ("meeting_not_found", False, "none"),
+                                          ("not_started_timeout", False, "none")):
+            self.mode("reason=" + reason)
+            out = self.call("POST", "/api/v1/meetings/lark/join", {"meeting_no": "123456789"})[1]
+            self.assertEqual((out["retryable"], out["action"]), (retryable, action), reason)
         self.mode("join=password")
-        self.assertEqual(self.call("POST", "/api/v1/meetings/lark/join", {"meeting_no": "123456789"})[1]["reason"], "password_required")
+        out = self.call("POST", "/api/v1/meetings/lark/join", {"meeting_no": "123456789"})[1]
+        self.assertEqual((out["reason"], out["retryable"], out["action"]), ("password_required", True, "password"))
         self.assertEqual(self.call("POST", "/api/v1/meetings/lark/join", {"meeting_no": "123456789", "password": "1"})[1]["reason"], "password_wrong")
         self.assertEqual(self.call("POST", "/api/v1/meetings/lark/join", {"meeting_no": "123456789", "password": "2468"})[1]["state"], "joined")
         status, out = self.call("POST", "/api/v1/meetings/lark/join", {"meeting_no": "12345"})

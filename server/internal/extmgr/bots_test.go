@@ -130,6 +130,8 @@ type fakeOpenAPI struct {
 	beforeRead        func(ctx context.Context, id string) // optional hook before GET /messages/:id responds
 	pins              []map[string]any                     // what GET /pins answers (its items)
 	chatModes         map[string]string                    // chat id -> chat_mode GET /chats/:id answers; others are not faked (404)
+	// extra, when set, answers the calls it takes (true) before the routes below: more of the platform for one test.
+	extra func(w http.ResponseWriter, r *http.Request, body []byte) bool
 }
 
 // chatMode makes GET /open-apis/im/v1/chats/:chat answer chat_mode (with "thread" messages for a topic chat).
@@ -159,6 +161,12 @@ func newFakeOpenAPI(t *testing.T) *fakeOpenAPI {
 		beforeBotInfo := f.beforeBotInfo
 		f.mu.Unlock()
 		p := r.URL.Path
+		f.mu.Lock()
+		extra := f.extra
+		f.mu.Unlock()
+		if extra != nil && extra(w, r, body) {
+			return
+		}
 		if p == "/open-apis/bot/v3/info" && beforeBotInfo != nil {
 			beforeBotInfo(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer t-"))
 		}

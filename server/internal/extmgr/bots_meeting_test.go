@@ -29,6 +29,13 @@ type fakeMeetingService struct {
 	joinStatus    func(context.Context, larkmeetingwire.LarkJoinRecordingID) (larkmeetingwire.LarkMeetingJoin, bool)
 	upcoming      func(context.Context) (larkmeetingwire.LarkUpcomingMeetings, error)
 	calendarGrant func(context.Context) (larkmeetingwire.LarkCalendarGrant, error)
+	forgotOwner   int
+}
+
+func (f *fakeMeetingService) ForgetOwner(context.Context) {
+	f.mu.Lock()
+	f.forgotOwner++
+	f.mu.Unlock()
 }
 
 func (f *fakeMeetingService) Start(context.Context) {}

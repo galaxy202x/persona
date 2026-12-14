@@ -17,6 +17,8 @@ var (
 	ErrJoinOff = errors.New("joining Feishu meetings is off on this server")
 	// ErrBadMeetingNo: what was given is neither a 9-digit meeting number nor a meeting link; 400 invalid_meeting_no.
 	ErrBadMeetingNo = errors.New("not a Feishu meeting number or link")
+	// ErrBadPassword: the meeting password is longer than 64 characters; 400 invalid_meeting_no.
+	ErrBadPassword = errors.New("the meeting password is too long")
 	// ErrCalendarGrantUnavailable: the owner's one-tap calendar authorization is not offered on this server; 503
 	// lark_calendar_grant_unavailable.
 	ErrCalendarGrantUnavailable = errors.New("the calendar authorization is not offered on this server")

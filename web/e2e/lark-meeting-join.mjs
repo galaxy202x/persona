@@ -1,7 +1,9 @@
 // The Meetings page's Feishu meeting (docs/web/web.md "Meetings", Feishu meeting), as evidence for a reviewer: the
-// picker with today's meetings and with the one-tap calendar grant, the join card joining, in the meeting, waiting for
-// the meeting and failed (in the hub's words), and the bot's recording in the "recorded elsewhere" row; light and dark
-// at desktop width, and the picker at phone width. Each moment sets the mock's mode first.
+// picker with the upcoming meetings, with the one-tap calendar grant and while it waits for the owner to allow it in
+// Feishu (the page as a link), the join card joining, in the meeting, waiting for the meeting and failed (in the hub's
+// words, with what the hub says to offer: Try again, the password, the permissions' apply page as a link), and the bot's
+// recording in the "recorded elsewhere" row; light and dark at desktop width, and the picker at phone width. Each moment
+// sets the mock's mode first.
 //
 //   PORT=18760 MOCK_LARK_MEETING_JOIN=1 python3 scripts/mock/mock_hub.py
 //   (cd web && PERSONA_HUB_URL=http://127.0.0.1:18760 npx vite --host 127.0.0.1 --port 5173)
@@ -23,7 +25,7 @@ async function mode(query) {
   }
 }
 
-/** The page with the Feishu meeting as its sound source, and window.open kept from leaving the page. */
+/** The page with the Feishu meeting as its sound source; nothing may open a tab (window.open stubbed out). */
 const setup = (source) => async (ctx) => {
   await ctx.addInitScript((s) => {
     localStorage.setItem("persona.meetings.source", s);
@@ -67,6 +69,12 @@ async function moment(name, query, { source = "lark", size = desktop, ready = pi
 await moment("a-picker-calendar", "calendar=ready", { act: pickFirst });
 await moment("a-picker-phone", "calendar=ready", { size: phone, act: pickFirst });
 await moment("b-picker-needs-grant", "calendar=needs_grant&grant_after=600");
+await moment("b-picker-grant-pending", "calendar=grant_pending&grant_after=600", {
+  ready: async (page) => {
+    await picker(page);
+    await page.locator('a[data-testid="lark-grant-open"]').waitFor({ timeout: 30000 });
+  },
+});
 await moment("b-picker-number", "calendar=unavailable", {
   act: async (page) => {
     await page.locator('[data-testid="lark-number"]').fill("https://vc.feishu.cn/j/123456789");
@@ -82,6 +90,13 @@ await moment("e-waiting", "join=waiting", { act: join("waiting") });
 await moment("f-failed-agents", "join=failed&reason=agents_not_allowed", { act: join("failed") });
 await moment("f-failed-password", "join=password", { act: join("failed") });
 await moment("f-failed-permission", "join=failed&reason=no_permission", { act: join("failed") });
+await moment("f-failed-permission-link", "join=failed&reason=no_permission&permissions=apply", {
+  act: async (page) => {
+    await join("failed")(page);
+    await page.locator('[data-testid="lark-permissions"]').click();
+    await page.locator('a[data-testid="lark-permissions-link"]').waitFor({ timeout: 30000 });
+  },
+});
 await moment("g-elsewhere-lark", "join=joined", {
   source: "mic",
   ready: async (page) => {

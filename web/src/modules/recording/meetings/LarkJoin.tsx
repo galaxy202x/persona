@@ -2,10 +2,12 @@
 // that goes in the quick start (today's Feishu meetings from the owner's calendar, the meeting number, an optional
 // password), and the card that replaces the quick start once the owner asked Persona to join: joining, in the meeting
 // (then the recording's page opens), waiting for the meeting to start (with Cancel), or failed, in the hub's words, with
-// what can be done about it and always a way to record with this device instead. Only on a hub that lists
-// `lark_meeting_join`; the bot never joins a meeting on its own.
+// what the hub says can be done about it (retryable, action) and always a way to record with this device instead. Only on
+// a hub that lists `lark_meeting_join`; the bot never joins a meeting on its own. Pages outside Persona (Feishu's
+// authorization, the app's permission request) are links the owner taps, never a tab opened after an answer comes:
+// Safari and iOS block those.
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { formatDate, t } from "../../../i18n";
+import { t } from "../../../i18n";
 import { errorText } from "../../../lib/api";
 import { configureBotMeeting } from "../../../lib/feishu-bot";
 import { clock, safeWebURL } from "../../../lib/format";
@@ -16,8 +18,9 @@ import { Button, cx, Spinner, toast } from "../../../ui/atoms";
 import { DisclosureBody, DisclosureHeader } from "../../../ui/DisclosureSection";
 import { Icon } from "../../../ui/icons";
 import {
-  askCalendarGrant, cancelLark, groupDigits, LARK_MEETING_JOIN_FEATURE, larkState, leaveLark, meetingDigits, numberField, pollLark,
-  readUpcoming, retryLark, setPick, subscribeLark, WAITING_POLL_MS, type LarkJoinView, type LarkPick, type LarkState, type Upcoming,
+  askCalendarGrant, cancelLark, groupDigits, LARK_MEETING_JOIN_FEATURE, larkState, leaveLark, meetingDigits, numberField,
+  PASSWORD_MAX, pollLark, readUpcoming, retryLark, setPick, subscribeLark, WAITING_POLL_MS, type LarkJoinView, type LarkPick,
+  type LarkState, type Upcoming,
 } from "./lark-join";
 
 /** While the owner allows the calendar in Feishu, the page reads the meetings again this often, for this long. */
@@ -27,10 +30,6 @@ const GRANT_WAIT_MS = 10 * 60_000;
  *  came back to the page), Open stays for them to press. */
 const OPEN_AFTER_MS = 1_500;
 const OPEN_WITHIN_MS = 4_000;
-
-/** Reasons a second try can't help: another meeting, or the host has to change something first. */
-const NO_RETRY = new Set(["meeting_not_found", "meeting_unavailable", "password_attempts", "security_blocked", "not_allowed"]);
-const ASKS_PASSWORD = new Set(["password_required", "password_wrong"]);
 
 export function useLark(): LarkState {
   return useSyncExternalStore(subscribeLark, larkState, larkState);
@@ -48,22 +47,14 @@ export function larkPickReady(pick: LarkPick): boolean {
   return Boolean(pick.event) || meetingDigits(pick.number) !== null;
 }
 
-/** A meeting's local clock time, 14:00 (its date, when not today, goes beside it). */
-function hm(iso: string): string {
-  const d = new Date(iso);
-  if (!Number.isFinite(d.getTime())) return "";
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-}
-
-const sameDay = (iso: string) => new Date(iso).toDateString() === new Date().toDateString();
+/** The password fields: a meeting's password is a one-off secret, never offered to save or filled in. */
+const PASSWORD_FIELD = { type: "password", autoComplete: "off", spellCheck: false, maxLength: PASSWORD_MAX } as const;
 
 type Loaded = { state: "loading" } | { state: "failed" } | { state: "ready"; up: Upcoming };
 
-/** The owner's Feishu meetings: read when the picker shows and again when the page is shown again; every 5 seconds
- *  while they allow the calendar in Feishu (`granting`), for up to 10 minutes, until the hub can read it. */
+/** The owner's Feishu meetings: read when the picker shows and again when the page is shown again. */
 function useUpcoming() {
   const [loaded, setLoaded] = useState<Loaded>({ state: "loading" });
-  const [granting, setGranting] = useState<{ link: string; until: number } | null>(null);
   const alive = useRef(true);
   const read = useCallback(async (quiet: boolean) => {
     if (!quiet) setLoaded({ state: "loading" });
@@ -85,25 +76,63 @@ function useUpcoming() {
       document.removeEventListener("visibilitychange", shown);
     };
   }, [read]);
-  const needsGrant = loaded.state === "ready" && loaded.up.calendar === "needs_grant";
+  const reading = useCallback(
+    (patch: Partial<Upcoming>) => setLoaded((l) => (l.state === "ready" ? { state: "ready", up: { ...l.up, ...patch } } : l)),
+    [],
+  );
+  return { loaded, read, reading };
+}
+
+/** The one-tap calendar grant (POST …/calendar-grant): Allow asks the hub for Feishu's page, which shows as a link the
+ *  owner taps. While the hub says one is open (grant_pending: after Allow, or found so after a reload) the row waits for
+ *  them, with the page again (the same one), and the meetings are read every 5 seconds while the page shows, for up to
+ *  10 minutes from then or from their last tap on the link. */
+function useGrant(loaded: Loaded, read: (quiet: boolean) => Promise<void>, reading: (patch: Partial<Upcoming>) => void) {
+  const [link, setLink] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
+  const [lost, setLost] = useState(false);
+  const [opened, setOpened] = useState(0);
+  const pending = loaded.state === "ready" && loaded.up.calendar === "needs_grant" && loaded.up.grantPending;
+  const ask = useCallback(async (quiet: boolean) => {
+    setAsking(true);
+    setLost(false);
+    try {
+      const got = await askCalendarGrant();
+      if (got === "unavailable") reading({ calendar: "unavailable", grantPending: false });
+      else if (got) {
+        setLink(got);
+        // the hub has one open now; its next read says so too
+        reading({ grantPending: true });
+      }
+    } catch {
+      setLost(true);
+      if (!quiet) toast(t("recording.meet_lark_grant_failed"), "error");
+    } finally {
+      setAsking(false);
+    }
+  }, [reading]);
+  // open before this page came (a reload, another tab): the same page again, ready to tap
+  const fetchAgain = pending && !link && !asking && !lost;
   useEffect(() => {
-    if (!granting) return;
-    if (!needsGrant) return setGranting(null);
+    if (fetchAgain) void ask(true);
+  }, [fetchAgain, ask]);
+  useEffect(() => {
+    if (!pending) return;
+    const until = Date.now() + GRANT_WAIT_MS;
     let timer: ReturnType<typeof setTimeout>;
     const tick = () => {
-      if (Date.now() > granting.until) return setGranting(null);
+      if (Date.now() > until) return;
       if (document.visibilityState === "visible") void read(true);
       timer = setTimeout(tick, GRANT_POLL_MS);
     };
     timer = setTimeout(tick, GRANT_POLL_MS);
     return () => clearTimeout(timer);
-  }, [granting, needsGrant, read]);
+  }, [pending, opened, read]);
   return {
-    loaded,
-    granting,
-    retry: () => void read(false),
-    granted: (link: string) => setGranting({ link, until: Date.now() + GRANT_WAIT_MS }),
-    noGrant: () => setLoaded((l) => (l.state === "ready" ? { state: "ready", up: { ...l.up, calendar: "unavailable" } } : l)),
+    pending, link: pending ? link : null, asking, lost, opened: opened > 0,
+    allow: () => void ask(false),
+    again: () => void ask(true),
+    tapped: () => setOpened((n) => n + 1),
   };
 }
 
@@ -123,31 +152,16 @@ function SectionTitle({ id, children }: { id?: string; children: React.ReactNode
 }
 
 function CalendarSection({ picked }: { picked: string | null }) {
-  const { loaded, granting, retry, granted, noGrant } = useUpcoming();
+  const { loaded, read, reading } = useUpcoming();
+  const grant = useGrant(loaded, read, reading);
   const headingId = useId();
-  const [asking, setAsking] = useState(false);
-  const allow = async () => {
-    setAsking(true);
-    try {
-      const link = await askCalendarGrant();
-      if (link === "unavailable") noGrant();
-      else if (link) {
-        window.open(link, "_blank", "noopener,noreferrer");
-        granted(link);
-      }
-    } catch {
-      toast(t("recording.meet_lark_grant_failed"), "error");
-    } finally {
-      setAsking(false);
-    }
-  };
   if (loaded.state === "ready" && loaded.up.calendar === "unavailable") {
     return <p data-testid="lark-calendar" data-state="unavailable" className="px-1 text-label text-ink-3">{t("recording.meet_lark_unavailable")}</p>;
   }
-  const state = loaded.state === "ready" ? loaded.up.calendar : loaded.state;
+  const state = loaded.state !== "ready" ? loaded.state : grant.pending ? "grant_pending" : loaded.up.calendar;
   return (
     <section data-testid="lark-calendar" data-state={state} aria-labelledby={headingId} className="flex flex-col gap-1.5">
-      <SectionTitle id={headingId}>{t("recording.meet_lark_today")}</SectionTitle>
+      <SectionTitle id={headingId}>{t("recording.meet_lark_upcoming")}</SectionTitle>
       {loaded.state === "loading" ? (
         <p role="status" className="flex items-center gap-2 px-1 py-1.5 text-meta text-ink-3">
           <Spinner size={12} />
@@ -156,31 +170,41 @@ function CalendarSection({ picked }: { picked: string | null }) {
       ) : loaded.state === "failed" ? (
         <div className="flex items-center gap-2 px-1">
           <p className="min-w-0 flex-1 text-meta text-ink-3">{t("recording.meet_lark_load_failed")}</p>
-          <Button tone="quiet" size="sm" icon="retry" testId="lark-calendar-retry" onClick={retry}>{t("recording.meet_lark_retry")}</Button>
+          <Button tone="quiet" size="sm" icon="retry" testId="lark-calendar-retry" onClick={() => void read(false)}>{t("recording.meet_lark_retry")}</Button>
         </div>
       ) : loaded.up.calendar === "needs_grant" ? (
-        <div data-testid="lark-grant" className="flex items-center gap-3 rounded-control bg-field px-3 py-2.5">
+        <div data-testid="lark-grant" data-pending={grant.pending || undefined} className="flex items-center gap-3 rounded-control bg-field px-3 py-2.5">
           <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-surface text-ink-2 shadow-hairline">
-            {granting ? <Spinner size={14} /> : <Icon name="calendar" size={16} />}
+            {grant.pending ? <Spinner size={14} /> : <Icon name="calendar" size={16} />}
           </span>
-          <span className="min-w-0 flex-1">
-            <span className="block text-meta font-medium text-ink">{t("recording.meet_lark_grant_title")}</span>
-            <span role={granting ? "status" : undefined} className="block text-label text-ink-3">
-              {granting ? t("recording.meet_lark_grant_waiting") : t("recording.meet_lark_grant_detail")}
+          <span role={grant.pending ? "status" : undefined} className="min-w-0 flex-1">
+            <span className="block text-meta font-medium text-ink">
+              {grant.pending ? t("recording.meet_lark_grant_pending_title") : t("recording.meet_lark_grant_title")}
+            </span>
+            <span className="block text-label text-ink-3">
+              {grant.pending ? t("recording.meet_lark_grant_pending_detail") : t("recording.meet_lark_grant_detail")}
             </span>
           </span>
-          {granting ? (
-            <Button tone="secondary" size="sm" href={granting.link} testId="lark-grant-again">{t("recording.meet_lark_grant_open_again")}</Button>
+          {!grant.pending ? (
+            <Button tone="primary" size="sm" busy={grant.asking} testId="lark-grant-allow" onClick={grant.allow}>{t("recording.meet_lark_grant_allow")}</Button>
+          ) : grant.link ? (
+            // a link the owner taps: a tab opened once the hub answered is one Safari blocks
+            <Button tone={grant.opened ? "secondary" : "primary"} size="sm" href={grant.link} testId="lark-grant-open" onClick={grant.tapped}>
+              {grant.opened ? t("recording.meet_lark_grant_open_again") : t("recording.meet_lark_grant_open")}
+            </Button>
+          ) : grant.lost ? (
+            <Button tone="secondary" size="sm" icon="retry" testId="lark-grant-again" onClick={grant.again}>{t("recording.meet_lark_retry")}</Button>
           ) : (
-            <Button tone="primary" size="sm" busy={asking} testId="lark-grant-allow" onClick={() => void allow()}>{t("recording.meet_lark_grant_allow")}</Button>
+            <Button tone="primary" size="sm" busy testId="lark-grant-open">{t("recording.meet_lark_grant_open")}</Button>
           )}
         </div>
       ) : loaded.up.events.length === 0 ? (
         <p data-testid="lark-calendar-empty" className="px-1 py-1.5 text-meta text-ink-3">{t("recording.meet_lark_empty")}</p>
       ) : (
-        <ul className="-mx-1 flex flex-col gap-0.5">
+        // one grid for the rows, so the times' column is as wide as its widest (a date beside a time not today)
+        <ul className="-mx-1 grid grid-cols-[auto_minmax(0,1fr)_auto] gap-x-3 gap-y-0.5">
           {loaded.up.events.map((e) => (
-            <li key={e.event_id}>
+            <li key={e.event_id} className="col-span-3 grid grid-cols-subgrid">
               <EventRow event={e} on={picked === e.event_id} />
             </li>
           ))}
@@ -192,7 +216,6 @@ function CalendarSection({ picked }: { picked: string | null }) {
 
 function EventRow({ event: e, on }: { event: LarkUpcomingMeeting; on: boolean }) {
   const organizer = !e.is_organizer && e.organizer_name?.trim() ? e.organizer_name.trim() : "";
-  const otherDay = !sameDay(e.start);
   const choose = () => setPick(on ? { event: null } : { event: e, number: "", numberRefused: false });
   return (
     <button
@@ -202,13 +225,13 @@ function EventRow({ event: e, on }: { event: LarkUpcomingMeeting; on: boolean })
       aria-pressed={on}
       onClick={choose}
       className={cx(
-        "flex w-full min-w-0 items-center gap-3 rounded-control px-2 py-2 text-left",
+        "col-span-3 grid grid-cols-subgrid items-center rounded-control px-2 py-2 text-left",
         on ? "bg-accent-tint" : "hover:bg-hover",
       )}
     >
-      <span className="flex w-11 shrink-0 flex-col text-label leading-snug tabular-nums">
-        <span className="text-ink">{hm(e.start)}</span>
-        <span className="text-ink-3">{hm(e.end)}</span>
+      <span className="flex flex-col whitespace-nowrap text-label leading-snug tabular-nums">
+        <span className="text-ink">{clock(e.start)}</span>
+        <span className="text-ink-3">{clock(e.end)}</span>
       </span>
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="flex min-w-0 items-center gap-1.5">
@@ -219,7 +242,7 @@ function EventRow({ event: e, on }: { event: LarkUpcomingMeeting; on: boolean })
             </span>
           )}
         </span>
-        {(e.in_progress || organizer || otherDay) && (
+        {(e.in_progress || organizer) && (
           <span className="flex min-w-0 items-center gap-1.5 text-label text-ink-3">
             {e.in_progress && (
               <span data-testid="lark-event-now" className="flex shrink-0 items-center gap-1 text-green">
@@ -227,7 +250,6 @@ function EventRow({ event: e, on }: { event: LarkUpcomingMeeting; on: boolean })
                 {t("recording.meet_lark_in_progress")}
               </span>
             )}
-            {!e.in_progress && otherDay && <span className="shrink-0">{formatDate(e.start, { month: "short", day: "numeric" })}</span>}
             {organizer && <span className="truncate">{t("recording.meet_lark_organizer", { name: organizer })}</span>}
           </span>
         )}
@@ -295,13 +317,12 @@ function NumberSection({ pick }: { pick: LarkPick }) {
       </DisclosureHeader>
       <DisclosureBody open={pick.passwordOpen} id={passwordId}>
         <input
+          {...PASSWORD_FIELD}
           data-testid="lark-password"
           value={pick.password}
           onChange={(e) => setPick({ password: e.target.value })}
           aria-label={t("recording.meet_lark_password")}
           placeholder={t("recording.meet_lark_password")}
-          autoComplete="off"
-          spellCheck={false}
           className="h-9 w-full rounded-control bg-field px-3 text-meta text-ink outline-none placeholder:text-ink-3"
         />
       </DisclosureBody>
@@ -414,23 +435,38 @@ function Waiting({ join }: { join: LarkJoinView }) {
   );
 }
 
+/** What the configure route said when it could not do it all: its words, and Feishu's page to finish it (the apply
+ *  page, else the developer console), a link the owner taps. */
+interface PermissionsLeft {
+  words: string;
+  link: string;
+  apply: boolean;
+}
+
 function Failed({ join, onRecordHere }: { join: LarkJoinView; onRecordHere: () => void }) {
   const [password, setPassword] = useState("");
   const [enabling, setEnabling] = useState(false);
-  const reason = join.reason;
-  const asksPassword = Boolean(reason && ASKS_PASSWORD.has(reason));
-  const retry = !join.note && !(reason && NO_RETRY.has(reason));
-  const permissions = reason === "no_permission";
+  const [left, setLeft] = useState<PermissionsLeft | null>(null);
+  // the hub says what to offer: Try again, the password, Enable meeting permissions; never read from the reason here
+  const asksPassword = join.action === "password";
+  const permissions = join.action === "enable_permissions";
+  const retry = join.retryable;
   const message = join.message
     || (join.note === "off" ? t("recording.meet_lark_off") : join.note === "forbidden" ? t("recording.meet_lark_forbidden") : t("recording.meet_lark_failed"));
+  const again = () => void retryLark(asksPassword ? password : undefined);
   const enable = async () => {
     setEnabling(true);
     try {
       const res = await configureBotMeeting();
-      const link = safeWebURL(res.apply_url, true);
-      if (link) window.open(link, "_blank", "noopener,noreferrer");
-      if (res.ok) toast(t("settings-feishubot.meetings_configure_ok"), "ok");
-      else if (!link) toast(res.reason?.trim() || t("recording.meet_lark_permissions_failed"), "error");
+      if (res.ok) {
+        setLeft(null);
+        toast(t("settings-feishubot.meetings_configure_ok"), "ok");
+        return;
+      }
+      const link = safeWebURL(res.apply_url || res.console_url, true) ?? "";
+      const words = res.reason?.trim() ?? "";
+      if (!link && !words) toast(t("recording.meet_lark_permissions_failed"), "error");
+      setLeft(link || words ? { words, link, apply: Boolean(res.apply_url) } : null);
     } catch (e) {
       toast(t("settings-feishubot.meetings_configure_failed", { error: errorText(e) }), "error");
     } finally {
@@ -442,31 +478,36 @@ function Failed({ join, onRecordHere }: { join: LarkJoinView; onRecordHere: () =
       <p data-testid="lark-message" className="text-meta leading-relaxed text-ink">{message}</p>
       {asksPassword && (
         <input
+          {...PASSWORD_FIELD}
           data-testid="lark-retry-password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && password.trim() && void retryLark(password)}
+          onKeyDown={(e) => e.key === "Enter" && retry && password.trim() && again()}
           aria-label={t("recording.meet_lark_password")}
           placeholder={t("recording.meet_lark_password")}
-          autoComplete="off"
-          spellCheck={false}
           autoFocus
           className="h-9 rounded-control bg-field px-3 text-meta text-ink outline-none placeholder:text-ink-3"
         />
       )}
+      {left?.words && <p data-testid="lark-permissions-words" className="text-label text-orange">{left.words}</p>}
       <div className="flex flex-wrap items-center gap-2">
-        {permissions && (
+        {permissions && (left?.link ? (
+          // Feishu's page, a link the owner taps: a tab opened once the hub answered is one Safari blocks
+          <Button tone="primary" icon="external" href={left.link} testId="lark-permissions-link">
+            {left.apply ? t("settings-feishubot.meetings_configure_apply") : t("settings-feishubot.meetings_configure_console")}
+          </Button>
+        ) : (
           <Button tone="primary" busy={enabling} testId="lark-permissions" onClick={() => void enable()}>
             {t("settings-feishubot.meetings_configure_button")}
           </Button>
-        )}
+        ))}
         {retry && (
           <Button
             tone={permissions ? "secondary" : "primary"}
             icon="retry"
             testId="lark-retry"
             disabled={asksPassword && !password.trim()}
-            onClick={() => void retryLark(asksPassword ? password : undefined)}
+            onClick={again}
           >
             {t("recording.meet_lark_try_again")}
           </Button>

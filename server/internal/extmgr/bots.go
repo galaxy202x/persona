@@ -887,6 +887,9 @@ func (h *Manager) unpairBot(ctx context.Context) error {
 		h.auditBot(ctx, botRecord{action: auditBotUnpaired})
 	}
 	_ = h.notifyAssistant(assistantwire.EventFeishuOwner, assistantwire.FeishuOwner{})
+	if had {
+		h.larkMeeting().ForgetOwner(ctx) // the joins the owner picked go with them, quietly
+	}
 	h.sendReport() // without an owner the bot joins no meeting (lark_meeting_join)
 	return nil
 }
@@ -933,6 +936,7 @@ func (h *Manager) applyBotUpdate(ctx context.Context, enabled *bool, appID, secr
 // applyBotUpdateWithReceipt returns the exact committed credentials and pairing lifecycle before post-save work.
 // Credential updates require the binding gate; a caller already holding it must not acquire it again.
 func (h *Manager) applyBotUpdateWithReceipt(ctx context.Context, enabled *bool, appID, secret, domain *string, features *botFeatureUpdate, preserveRegistration bool) (botConfigureReceipt, error) {
+	ownerLeft := false // the app changed under a paired owner: their kept meeting joins go
 	b := &h.bots
 	b.mu.Lock()
 	if err := h.loadBotsLocked(ctx); err != nil {
@@ -1048,6 +1052,7 @@ func (h *Manager) applyBotUpdateWithReceipt(ctx context.Context, enabled *bool, 
 			records = append(records, botRecord{auditBotCredentials, d})
 		}
 		if next.AppID != cur.AppID {
+			ownerLeft = ownerLeft || cur.Owner != nil
 			cur.Owner, cur.Pairing, cur.TopicChats, cur.AISources, cur.Handoff, cur.GroupAccess, cur.GuestSources = nil, nil, nil, nil, nil, nil, nil
 		}
 		h.clearBotConfigureOnChangeLocked(next)
@@ -1079,6 +1084,9 @@ func (h *Manager) applyBotUpdateWithReceipt(ctx context.Context, enabled *bool, 
 	h.auditBot(ctx, records...)
 	if reconnect {
 		h.restartBot()
+	}
+	if ownerLeft {
+		h.larkMeeting().ForgetOwner(ctx)
 	}
 	if creds {
 		syncCtx := h.ctx

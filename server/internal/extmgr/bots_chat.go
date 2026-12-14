@@ -827,6 +827,9 @@ func (h *Manager) botPair(api botport.Client, openID, chatID, text string) {
 		h.audit(context.Background(), channel.Feishu, record.action, botChatActor(openID), record.detail)
 	}
 	if ok {
+		if previousOwner == nil || previousOwner.OpenID != openID {
+			h.larkMeeting().ForgetOwner(context.Background()) // another owner: nothing kept of the last one's joins
+		}
 		h.sendReport() // a paired bot may join meetings now (lark_meeting_join)
 	}
 	if !ok {

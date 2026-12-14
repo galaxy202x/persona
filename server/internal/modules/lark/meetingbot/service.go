@@ -439,9 +439,15 @@ func (s *Service) Start(ctx context.Context) {
 		s.runCtx = ctx
 		s.mu.Unlock()
 		s.ensureMinutesHandler(s.host.Capture())
-		s.recoverActive(ctx)
-		if s.joinsOn() {
+		on := s.joinsOn()
+		if on {
 			s.loadWaiting(ctx) // the joins that waited for their meeting before a restart wait again
+		} else {
+			s.dropKept(ctx) // the feature is off (or no owner): kept joins are not revived later
+		}
+		s.recoverActive(ctx)
+		if on {
+			s.pruneJoined(ctx, s.host.Capture()) // passwords kept for meetings whose recording has ended
 		}
 	})
 }
@@ -524,9 +530,12 @@ func (s *Service) join(ctx context.Context, spec joinSpec) (string, error) {
 	joinCtx, cancelJoin := context.WithTimeout(runCtx, meetingCallTimeout)
 	var liveMeetingID string
 	var err error
-	if nc, isNumberClient := client.(numberJoinClient); spec.byOwner && isNumberClient {
+	switch nc, isNumberClient := client.(numberJoinClient); {
+	case spec.byOwner && isNumberClient:
 		liveMeetingID, err = nc.BotJoinByNumber(joinCtx, meetingNo, spec.password)
-	} else {
+	case spec.byOwner:
+		err = errNoNumberJoin // never the invite's join for a pick: it would retry 121005 and drop the password
+	default:
 		liveMeetingID, err = client.BotJoin(joinCtx, meetingNo, string(inv.CallID))
 	}
 	cancelJoin()
@@ -899,6 +908,9 @@ func (s *Service) launchSession(
 		defer s.wg.Done()
 		defer s.releaseSlot(sess)
 		sess.run(runCtx)
+		if runCtx.Err() == nil {
+			s.forgetJoined(runCtx, recID) // the meeting's recording ended: its kept password goes (a stop detaches instead)
+		}
 	}()
 	return nil
 }
@@ -988,7 +1000,18 @@ func (s *Service) recoverOne(
 	}
 
 	joinCtx, cancelJoin := context.WithTimeout(ctx, meetingCallTimeout)
-	liveMeetingID, err := client.BotJoin(joinCtx, meetingNo, "")
+	var liveMeetingID string
+	var err error
+	if pw := s.joinedPassword(string(ac.ID)); pw != "" {
+		// A meeting the owner picked that has a password: joined again with it (the invite's join has none to give).
+		if nc, ok := client.(numberJoinClient); ok {
+			liveMeetingID, err = nc.BotJoinByNumber(joinCtx, meetingNo, pw)
+		} else {
+			err = errNoNumberJoin
+		}
+	} else {
+		liveMeetingID, err = client.BotJoin(joinCtx, meetingNo, "")
+	}
 	cancelJoin()
 	if err != nil {
 		s.releaseSlot(sess)
@@ -1125,6 +1148,7 @@ func (s *Service) finalizeRecoveredEnded(
 	hasSpeech := len(segs) > 0 || ac.Transcription == recordingwire.TranscriptionHub
 	s.updateRecoveredEndedCard(wrapCtx, capPort, ac, title, attendees, endedAt, duration, hasSpeech)
 	s.leaveBestEffort(wrapCtx, client, string(ac.Capture.MeetingID))
+	s.forgetJoined(wrapCtx, string(ac.ID))
 }
 
 func (s *Service) leaveBestEffort(ctx context.Context, client meetingClient, meetingID string) {

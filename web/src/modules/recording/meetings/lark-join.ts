@@ -6,12 +6,13 @@
 // is schema/wire/lark-meeting-join.schema.json); this file keeps what the page shows: the picker's choice, the join in
 // flight and the hub's answer, and a waiting join across a reload (localStorage), since no recording lists it anywhere
 // else until its meeting starts. The page reads a waiting join again every 15 seconds while it shows (LarkJoin.tsx).
+// What a failed join offers is the hub's to say (`retryable`, `action`): the page never reads it from the reason.
 import { api, ApiError } from "../../../lib/api";
 import { safeWebURL } from "../../../lib/format";
 import {
-  parseLarkCalendarAccess, parseLarkMeetingJoinReason, parseLarkMeetingJoinState,
-  type LarkCalendarAccess, type LarkCalendarGrant, type LarkMeetingJoin, type LarkMeetingJoinReason, type LarkMeetingJoinRequest,
-  type LarkUpcomingMeeting, type LarkUpcomingMeetings,
+  parseLarkCalendarAccess, parseLarkMeetingJoinAction, parseLarkMeetingJoinErrorCode, parseLarkMeetingJoinState,
+  type LarkCalendarAccess, type LarkCalendarGrant, type LarkMeetingJoin, type LarkMeetingJoinAction, type LarkMeetingJoinErrorCode,
+  type LarkMeetingJoinRequest, type LarkUpcomingMeeting, type LarkUpcomingMeetings,
 } from "../../../lib/lark-meeting-join-wire";
 
 /** The hub's hello lists it only while its bot can join a meeting the owner picks (old hubs never do). */
@@ -21,6 +22,8 @@ export const LARK_MEETING_JOIN_FEATURE = "lark_meeting_join";
 export const WAITING_POLL_MS = 15_000;
 
 const KEPT_KEY = "persona.meetings.lark_join";
+/** The longest meeting password the hub takes (LarkMeetingJoinRequest). */
+export const PASSWORD_MAX = 64;
 /** A link whose path ends in /j/<9 digits>, as Feishu's and Lark's meeting links do. */
 const LINK = /\/j\/(\d{9})(?!\d)/;
 /** One meeting number in pasted text (an invitation: "Meeting ID: 123 456 789"). */
@@ -74,15 +77,17 @@ export interface LarkJoinView {
   /** The calendar event's title; "" for a typed number. */
   title: string;
   recordingId?: string;
-  /** Why it waits or failed, to choose what to offer; null for none, or one this app doesn't know. */
-  reason: LarkMeetingJoinReason | null;
-  /** The hub's words; "" when it gave none (the page says it its own way). */
+  /** The hub's words (its answer's message, or a refusal's error); "" when it gave none (the page says it its own way). */
   message: string;
+  /** A failed join may be sent again as it is: Try again. The hub's call; false when it didn't say. */
+  retryable: boolean;
+  /** What else a failed join offers, the hub's call: the password, Enable meeting permissions, or nothing. */
+  action: LarkMeetingJoinAction;
   giveUpAt?: string;
   /** Cancel was asked and the hub has not answered yet. */
   cancelling?: boolean;
-  /** A failure the hub gave no answer for: the feature is off (409), this device may not (403). */
-  note?: "off" | "forbidden";
+  /** The request was refused, not the join: the feature is off, this device may not, or no answer came at all. */
+  note?: "off" | "forbidden" | "request";
   /** When the hub said joined (ms), so the page opens the recording once, right after. */
   joinedAt?: number;
   /** When the hub was last asked about it (ms); 0 for one restored after a reload. */
@@ -92,8 +97,7 @@ export interface LarkJoinView {
 export interface LarkState {
   pick: LarkPick;
   join: LarkJoinView | null;
-  /** The hub answered that it can't join meetings (409 lark_meeting_join_off, or 403 for this device): the option goes
-   *  until the page loads again. */
+  /** The hub refused with lark_meeting_join_off or forbidden: the option goes until the page loads again. */
   off: boolean;
 }
 
@@ -141,56 +145,79 @@ function restore(): LarkJoinView | null {
     const request = raw?.request as LarkMeetingJoinRequest | undefined;
     if (!raw || typeof raw.recording_id !== "string" || typeof request?.meeting_no !== "string") return null;
     return {
-      phase: "waiting", request, title: typeof raw.title === "string" ? raw.title : "", recordingId: raw.recording_id, reason: null,
-      message: "", giveUpAt: typeof raw.give_up_at === "string" ? raw.give_up_at : undefined, readAt: 0,
+      phase: "waiting", request, title: typeof raw.title === "string" ? raw.title : "", recordingId: raw.recording_id, message: "",
+      retryable: false, action: "none", giveUpAt: typeof raw.give_up_at === "string" ? raw.give_up_at : undefined, readAt: 0,
     };
   } catch {
     return null;
   }
 }
 
-const isOff = (e: unknown) => e instanceof ApiError && e.status === 409 && e.code === "lark_meeting_join_off";
+/** A refusal's code (LarkMeetingJoinError), when the hub gave one this app knows. */
+function refusal(e: unknown): LarkMeetingJoinErrorCode | null {
+  if (!(e instanceof ApiError) || typeof e.body.code !== "string") return null;
+  const code = parseLarkMeetingJoinErrorCode(e.body.code);
+  return typeof code === "string" ? code : null;
+}
+
+/** The refusals after which the option goes: the bot can't join meetings here now, or not for this device. */
+const hides = (code: LarkMeetingJoinErrorCode | null) => code === "lark_meeting_join_off" || code === "forbidden";
+
+/** A refusal's words, as the hub put them (its error, in the request's language). */
+function refusalWords(e: unknown): string {
+  return e instanceof ApiError && typeof e.body.error === "string" ? e.body.error.trim() : "";
+}
 
 /** Takes the hub's answer about the join on screen. */
 function take(answer: LarkMeetingJoin | null | undefined, now: number) {
   const cur = state.join;
   if (!cur) return;
   const phase = parseLarkMeetingJoinState(String(answer?.state ?? ""));
-  const why = answer?.reason ? parseLarkMeetingJoinReason(String(answer.reason)) : null;
-  const reason = typeof why === "string" ? why : null;
   const message = typeof answer?.message === "string" ? answer.message.trim() : "";
   const recordingId = typeof answer?.recording_id === "string" && answer.recording_id ? answer.recording_id : cur.recordingId;
-  const base = { ...cur, recordingId, readAt: now, cancelling: false, note: undefined };
+  const offer = parseLarkMeetingJoinAction(String(answer?.action ?? "none"));
+  const base = {
+    ...cur, recordingId, readAt: now, cancelling: false, note: undefined,
+    retryable: answer?.retryable === true, action: typeof offer === "string" ? offer : "none",
+  };
   if (phase === "cancelled") return set({ join: null });
-  if (phase === "joined") return set({ join: { ...base, phase: "joined", reason: null, message: "", joinedAt: cur.phase === "joined" ? cur.joinedAt : now } });
-  if (phase === "waiting") return set({ join: { ...base, phase: "waiting", reason, message, giveUpAt: answer?.give_up_at ?? cur.giveUpAt } });
+  if (phase === "joined") return set({ join: { ...base, phase: "joined", message: "", joinedAt: cur.phase === "joined" ? cur.joinedAt : now } });
+  if (phase === "waiting") return set({ join: { ...base, phase: "waiting", message, giveUpAt: answer?.give_up_at ?? cur.giveUpAt } });
   // failed, or a state this app does not know yet: said as a failure, in the hub's words when it has some
-  set({ join: { ...base, phase: "failed", reason, message } });
+  set({ join: { ...base, phase: "failed", message } });
 }
 
-function fail(note?: "off" | "forbidden") {
+/** The request was refused or went unanswered: no join was tried. Sending it again is offered only when nothing the
+ *  hub said rules it out (no answer, or a refusal this app doesn't know: a failure of the request). */
+function refused(e: unknown) {
   const cur = state.join;
   if (!cur) return;
-  set({ join: { ...cur, phase: "failed", reason: null, message: "", note, readAt: Date.now() }, ...(note === "off" ? { off: true } : {}) });
+  const code = refusal(e);
+  const note = code === "lark_meeting_join_off" ? "off" : code === "forbidden" ? "forbidden" : "request";
+  set({
+    join: { ...cur, phase: "failed", message: refusalWords(e), retryable: code === null, action: "none", note, readAt: Date.now() },
+    ...(hides(code) ? { off: true } : {}),
+  });
 }
 
 /** Asks the hub's bot to join; the page shows Joining at once, then the hub's answer. */
 export async function joinLark(request: LarkMeetingJoinRequest, title: string): Promise<void> {
   const mine = ++gen;
-  set({ join: { phase: "joining", request, title, reason: null, message: "", readAt: Date.now() }, pick: { ...state.pick, numberRefused: false } });
+  set({
+    join: { phase: "joining", request, title, message: "", retryable: false, action: "none", readAt: Date.now() },
+    pick: { ...state.pick, numberRefused: false },
+  });
   try {
     const answer = await api<LarkMeetingJoin>("/meetings/lark/join", { method: "POST", json: request });
     if (mine === gen) take(answer, Date.now());
   } catch (e) {
     if (mine !== gen) return;
-    if (e instanceof ApiError && e.status === 400 && e.code === "invalid_meeting_no" && !request.event_id) {
-      // the field says so, with what was typed still in it
+    if (refusal(e) === "invalid_meeting_no" && !request.event_id) {
+      // the field says so, with what was typed still in it (a password can't be too long: the field takes 64)
       set({ join: null, pick: { ...state.pick, numberRefused: true } });
       return;
     }
-    if (isOff(e)) return fail("off");
-    if (e instanceof ApiError && e.status === 403) return fail("forbidden");
-    fail();
+    refused(e);
   }
 }
 
@@ -213,8 +240,9 @@ export async function pollLark(): Promise<void> {
     if (mine === gen && state.join?.recordingId === cur.recordingId) take(answer, Date.now());
   } catch (e) {
     if (mine !== gen || state.join?.recordingId !== cur.recordingId) return;
-    if (e instanceof ApiError && e.status === 404) return set({ join: null });
-    if (isOff(e)) return set({ join: null, off: true });
+    const code = refusal(e);
+    if (code === "join_not_found") return set({ join: null });
+    if (hides(code)) return set({ join: null, off: true });
   }
 }
 
@@ -248,10 +276,12 @@ export function leaveLark() {
 }
 
 /** The owner's Feishu meetings as the page shows them: a calendar access this app does not know reads as
- *  unavailable (type the number), and an event without what a row needs is left out. */
+ *  unavailable (type the number), and an event without what a row needs is left out. `grantPending`: the owner was
+ *  asked to let the calendar be read and has not yet (only while it is needs_grant). */
 export interface Upcoming {
   calendar: LarkCalendarAccess;
   events: LarkUpcomingMeeting[];
+  grantPending: boolean;
 }
 
 const usable = (e: unknown): e is LarkUpcomingMeeting => {
@@ -260,8 +290,9 @@ const usable = (e: unknown): e is LarkUpcomingMeeting => {
     && Number.isFinite(Date.parse(x.start)));
 };
 
-/** GET …/upcoming. null: the hub can't join meetings after all (409), or not for this device (403); the option goes.
- *  Throws on anything else (the page says it couldn't load them, and typing a number still works). */
+/** GET …/upcoming. null: the hub can't join meetings after all, or not for this device (lark_meeting_join_off,
+ *  forbidden); the option goes. Throws on anything else, lark_calendar_failed included (the page says it couldn't load
+ *  them, and typing a number still works). */
 export async function readUpcoming(): Promise<Upcoming | null> {
   try {
     const r = await api<LarkUpcomingMeetings>("/meetings/lark/upcoming");
@@ -274,9 +305,9 @@ export async function readUpcoming(): Promise<Upcoming | null> {
       const now = events.find((e) => e.event_id === picked.event_id) ?? null;
       if (now?.meeting_no !== picked.meeting_no || now?.title !== picked.title) setPick({ event: now });
     }
-    return { calendar, events };
+    return { calendar, events, grantPending: calendar === "needs_grant" && r.grant_pending === true };
   } catch (e) {
-    if (isOff(e) || (e instanceof ApiError && e.status === 403)) {
+    if (hides(refusal(e))) {
       set({ off: true });
       return null;
     }
@@ -284,8 +315,10 @@ export async function readUpcoming(): Promise<Upcoming | null> {
   }
 }
 
-/** POST …/calendar-grant: the Feishu page that lets the bot's app read the owner's calendar. "unavailable": the hub
- *  doesn't offer it (503), so the number is typed; null: the hub can't join meetings after all. Throws otherwise. */
+/** POST …/calendar-grant: the Feishu page that lets the bot's app read the owner's calendar (while one is open, the
+ *  same page again). The page shows it as a link the owner taps: a tab opened after the answer comes is one Safari
+ *  blocks. "unavailable": the hub doesn't offer it (lark_calendar_grant_unavailable), so the number is typed; null: the
+ *  hub can't join meetings after all. Throws otherwise. */
 export async function askCalendarGrant(): Promise<string | "unavailable" | null> {
   try {
     const r = await api<LarkCalendarGrant>("/meetings/lark/calendar-grant", { method: "POST" });
@@ -293,11 +326,12 @@ export async function askCalendarGrant(): Promise<string | "unavailable" | null>
     if (!link) throw new Error("no link");
     return link;
   } catch (e) {
-    if (isOff(e)) {
+    const code = refusal(e);
+    if (hides(code)) {
       set({ off: true });
       return null;
     }
-    if (e instanceof ApiError && e.status === 503) return "unavailable";
+    if (code === "lark_calendar_grant_unavailable") return "unavailable";
     throw e;
   }
 }

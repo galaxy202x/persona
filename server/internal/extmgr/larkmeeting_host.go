@@ -182,6 +182,7 @@ type ownerGrants interface {
 	AskOwner(ctx context.Context, ownerOpenID, scope string, done func()) (link string, err error)
 	AwaitOwner(ctx context.Context, ownerOpenID string, done func()) bool
 	CanAskOwner(ctx context.Context) bool
+	OwnerAskOpen(ctx context.Context, ownerOpenID, scope string) bool
 }
 
 // meetingOwnerScope is the user scope the realtime meeting endpoint needs when it is asked as the owner.
@@ -264,14 +265,40 @@ func (h *Manager) larkMeetingStart(ctx context.Context) {
 
 // ---- what the meeting service asks of the manager for a meeting the owner picks (bots_meeting_join.go) ----
 
-// The scopes of the owner's grant that read their primary calendar and its events: calendar:calendar:readonly alone
-// (what the one-tap authorization asks for), calendar:calendar, or the two narrower ones together.
+// The scope sets of the owner's grant that read both their primary calendar (calendars/primary: calendar:calendar:read
+// or :readonly) and its events (instance_view: calendar:calendar, calendar:calendar.event:read or :readonly):
+// calendar:calendar:readonly alone (what the one-tap authorization asks for), or calendar:calendar:read with either
+// calendar:calendar.event:read or calendar:calendar.
 const larkCalendarAskScope = "calendar:calendar:readonly"
 
 var larkCalendarScopeSets = [][]string{
 	{larkCalendarAskScope},
-	{"calendar:calendar"},
 	{"calendar:calendar:read", "calendar:calendar.event:read"},
+	{"calendar:calendar:read", "calendar:calendar"},
+}
+
+// ownerCalendarToken is the owner's user access token when their grant g holds one of larkCalendarScopeSets, asked
+// with refused (a token a call saw refused) so the grant refreshes it; ok false when none is held.
+func ownerCalendarToken(ctx context.Context, g ownerGrants, owner, refused string) (string, bool, error) {
+	for _, set := range larkCalendarScopeSets {
+		token := ""
+		held := true
+		for _, scope := range set {
+			tok, ok, err := g.OwnerToken(ctx, owner, scope, refused)
+			if err != nil {
+				return "", false, err
+			}
+			if !ok {
+				held = false
+				break
+			}
+			token = tok
+		}
+		if held && token != "" {
+			return token, true, nil
+		}
+	}
+	return "", false, nil
 }
 
 // Setting reads a setting of the meeting service (the joins waiting for their meeting).
@@ -303,25 +330,13 @@ func (a larkMeetingHost) OwnerCalendarToken(ctx context.Context, refused string)
 	if g == nil || owner == "" {
 		return "", false, nil
 	}
-	for _, set := range larkCalendarScopeSets {
-		token := ""
-		held := true
-		for _, scope := range set {
-			tok, ok, err := g.OwnerToken(ctx, owner, scope, refused)
-			if err != nil {
-				return "", false, err
-			}
-			if !ok {
-				held = false
-				break
-			}
-			token = tok
-		}
-		if held && token != "" {
-			return token, true, nil
-		}
-	}
-	return "", false, nil
+	return ownerCalendarToken(ctx, g, owner, refused)
+}
+
+// OwnerCalendarGrantOpen reports whether an authorization of the owner that asks for the calendar is still open.
+func (a larkMeetingHost) OwnerCalendarGrantOpen(ctx context.Context) bool {
+	g, owner := a.grants()
+	return g != nil && owner != "" && g.OwnerAskOpen(ctx, owner, larkCalendarAskScope)
 }
 
 // CanAskOwnerCalendar reports whether the owner's one-tap authorization can be asked for here.

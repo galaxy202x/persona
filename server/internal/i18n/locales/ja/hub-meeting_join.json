@@ -6,7 +6,7 @@
   "err_grant_unavailable": "このサーバーでは Feishu カレンダーの読み取りを設定できません。会議番号を入力してください。",
   "err_not_found": "このサーバーはその会議への参加を追跡していません。",
   "reason_not_started": "会議はまだ始まっていません。始まったら Persona が参加します。",
-  "reason_meeting_not_found": "この番号の会議は見つかりません。番号を確認してください。Persona が参加できるのは、自分の組織の Feishu 会議だけです。",
+  "reason_meeting_not_found": "Feishu でこの番号の会議が見つかりませんでした。番号が正しく、期限切れでないか確認してください。",
   "reason_bot_busy": "Persona は別の会議に参加中で、同時に参加できるのは 1 つだけです。先にその会議から退出させてください。",
   "reason_meeting_full": "会議の参加人数が上限に達しています。",
   "reason_meeting_locked": "会議はロックされています。ホストにロックの解除か Persona の参加許可を頼んでください。",
@@ -25,5 +25,6 @@
   "owner_failed": "Persona は「{title}」に参加できませんでした。{reason}",
   "owner_failed_number": "Persona は末尾 {tail} の会議に参加できませんでした。{reason}",
   "notice": "こんにちは。{owner} さんの会議アシスタント Persona です。{owner} さんのためにこの会議のメモを取っています。記録されたくない場合は、{owner} さんに伝えるか、私を会議から外してください。",
-  "notice_unnamed": "こんにちは。会議アシスタントの Persona です。私を送った人のためにこの会議のメモを取っています。記録されたくない場合は、その人に伝えるか、私を会議から外してください。"
+  "notice_unnamed": "こんにちは。会議アシスタントの Persona です。私を送った人のためにこの会議のメモを取っています。記録されたくない場合は、その人に伝えるか、私を会議から外してください。",
+  "err_password": "会議のパスワードは 64 文字までです。"
 }

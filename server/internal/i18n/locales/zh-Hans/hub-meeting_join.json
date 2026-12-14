@@ -6,7 +6,7 @@
   "err_grant_unavailable": "这台服务器无法开通读取飞书日历，请直接输入会议号。",
   "err_not_found": "这台服务器没有在跟进这次上会。",
   "reason_not_started": "会议还没开始，开始后 Persona 会自动进入。",
-  "reason_meeting_not_found": "没找到这个会议号，核对一下？Persona 只能进本企业的飞书会议。",
+  "reason_meeting_not_found": "飞书没找到这个会议号对应的会议，请核对会议号是否正确、是否已过期。",
   "reason_bot_busy": "Persona 正在另一场会里，同一时间只能在一场会。请先让它离开那场会。",
   "reason_meeting_full": "会议人数已满。",
   "reason_meeting_locked": "会议已锁定。请主持人解锁，或放 Persona 进来。",
@@ -25,5 +25,6 @@
   "owner_failed": "Persona 没能进入「{title}」。{reason}",
   "owner_failed_number": "Persona 没能进入尾号 {tail} 的会议。{reason}",
   "notice": "大家好，我是 {owner} 的会议助手 Persona，正在为 {owner} 记录本场会议纪要。如不希望被记录，请告诉 {owner} 或把我移出会议。",
-  "notice_unnamed": "大家好，我是会议助手 Persona，正在为派我来的人记录本场会议纪要。如不希望被记录，请告诉对方或把我移出会议。"
+  "notice_unnamed": "大家好，我是会议助手 Persona，正在为派我来的人记录本场会议纪要。如不希望被记录，请告诉对方或把我移出会议。",
+  "err_password": "会议密码最多 64 个字符。"
 }
