@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/node"
 	"github.com/nwverse/persona/server/internal/noderunner"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -42,6 +42,8 @@ type fakeHubHarness struct {
 	mu              sync.Mutex
 	supervisionRole assistantwire.SupervisionRole
 	supervisionText string
+	sessions        map[string]proto.Session
+	sessionUpdated  chan struct{}
 }
 
 func newFakeClaudeHarness(t *testing.T, script string) *fakeHubHarness {
@@ -94,6 +96,8 @@ func newFakeClaudeHarness(t *testing.T, script string) *fakeHubHarness {
 		serveErr:        serveErr,
 		supervisionRole: assistantwire.SupervisionRoleMain,
 		supervisionText: "policy-v1",
+		sessions:        map[string]proto.Session{},
+		sessionUpdated:  make(chan struct{}),
 	}
 
 	h.peer.OnRequest = func(_ context.Context, method string, _ json.RawMessage) (any, error) {
@@ -121,7 +125,26 @@ func newFakeClaudeHarness(t *testing.T, script string) *fakeHubHarness {
 			return map[string]any{"ok": true}, nil
 		}
 	}
-	h.peer.OnEvent = func(string, json.RawMessage) {}
+	h.peer.OnEvent = func(method string, params json.RawMessage) {
+		if method != "sessions.changed" {
+			return
+		}
+		var payload struct {
+			Sessions []proto.Session `json:"sessions"`
+		}
+		if json.Unmarshal(params, &payload) != nil {
+			return
+		}
+		h.mu.Lock()
+		next := make(map[string]proto.Session, len(payload.Sessions))
+		for _, s := range payload.Sessions {
+			next[s.SessionID] = s
+		}
+		h.sessions = next
+		close(h.sessionUpdated)
+		h.sessionUpdated = make(chan struct{})
+		h.mu.Unlock()
+	}
 
 	hubDone := make(chan struct{})
 	go func() {
@@ -161,16 +184,48 @@ func (h *fakeHubHarness) call(method string, params, out any) error {
 	return h.peer.Call(ctx, method, params, out)
 }
 
+func (h *fakeHubHarness) waitForSession(t *testing.T, desc, sid string, timeout time.Duration, pred func(proto.Session) bool) proto.Session {
+	t.Helper()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		h.mu.Lock()
+		s, ok := h.sessions[sid]
+		ch := h.sessionUpdated
+		h.mu.Unlock()
+		if ok && pred(s) {
+			return s
+		}
+		select {
+		case <-ch:
+		case <-timer.C:
+			t.Fatalf("timed out waiting for %s (last row present=%v status=%q bg=%d subagents=%d)", desc, ok, s.Status, len(s.Background), len(s.Subagents))
+		}
+	}
+}
+
 func waitUntil(t *testing.T, desc string, timeout time.Duration, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-		time.Sleep(25 * time.Millisecond)
+	if cond() {
+		return
 	}
-	t.Fatalf("timed out waiting for %s", desc)
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	tick := time.NewTicker(25 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-tick.C:
+			if cond() {
+				return
+			}
+		case <-timer.C:
+			if cond() {
+				return
+			}
+			t.Fatalf("timed out waiting for %s", desc)
+		}
+	}
 }
 
 // TestHeadlessSubagentsSurviveTurnEndAndDeliverArtifacts reproduces #29494 end to end:
@@ -275,10 +330,10 @@ done
 		t.Fatal("expected non-empty session_id")
 	}
 
-	// Wait until the parent turn has ended and checkTurnUsage has repaired the transcript.
-	waitUntil(t, "parent turn ended", 10*time.Second, func() bool {
-		_, err := os.Stat(filepath.Join(h.cwd, ".turn-ended"))
-		return err == nil
+	// Wait until the parent turn has ended, readAssistant pushed sessions.changed,
+	// and checkTurnUsage repaired the impossible usage in place.
+	h.waitForSession(t, "parent turn done", sid, 10*time.Second, func(s proto.Session) bool {
+		return s.Status == proto.StatusDone
 	})
 	transcriptPath := filepath.Join(h.home, ".claude", "projects", "test-proj", sid+".jsonl")
 	waitUntil(t, "checkTurnUsage repaired impossible usage", 10*time.Second, func() bool {
@@ -286,8 +341,6 @@ done
 		return err == nil && !strings.Contains(string(b), "1706464")
 	})
 
-	// Give checkTurnUsage time to run its stop path if it had a bug; the process MUST still be alive.
-	time.Sleep(300 * time.Millisecond)
 	pidBeforeBytes, err := os.ReadFile(filepath.Join(h.cwd, ".claude.pid"))
 	if err != nil {
 		t.Fatalf("read pid file: %v", err)
@@ -311,6 +364,9 @@ done
 	if roundRes.Context != "kept" || roundRes.Why != "busy" {
 		t.Fatalf("supervise_round = %+v, want kept/busy while background subagents run", roundRes)
 	}
+	h.waitForSession(t, "supervision check turn done", sid, 10*time.Second, func(s proto.Session) bool {
+		return s.Status == proto.StatusDone
+	})
 
 	// 2. Role change while background subagents run MUST be refused with conversation_busy, never restart.
 	h.mu.Lock()
@@ -337,13 +393,13 @@ done
 		t.Fatalf("session.restore_model err = %v, want restore_busy refusal", err)
 	}
 
-	// 3. Verify the exact same claude process is still alive (was never killed/restarted).
+	// 4. Verify the exact same claude process is still alive (was never killed/restarted).
 	pidDuringBytes, err := os.ReadFile(filepath.Join(h.cwd, ".claude.pid"))
 	if err != nil || strings.TrimSpace(string(pidDuringBytes)) != pidBefore {
 		t.Fatalf("claude process was restarted while subagents ran: before=%s during=%s err=%v", pidBefore, strings.TrimSpace(string(pidDuringBytes)), err)
 	}
 
-	// 4. Release the background subagents and verify both output artifacts land intact on disk.
+	// 5. Release the background subagents and verify both output artifacts land intact on disk.
 	if err := os.WriteFile(filepath.Join(h.cwd, ".finish-subagents"), []byte("go\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -355,8 +411,11 @@ done
 		})
 	}
 
-	// 5. Once subagents finish and emit task_notification, the process is no longer busy and
+	// 6. Once subagents finish and emit task_notification, the process is no longer busy and
 	// role-change send can safely recycle it.
+	h.waitForSession(t, "subagents cleared", sid, 10*time.Second, func(s proto.Session) bool {
+		return s.Status == proto.StatusDone && len(s.Background) == 0
+	})
 	waitUntil(t, "role-change send succeeds after subagents finish", 10*time.Second, func() bool {
 		err := h.call("assistant.send", map[string]any{
 			"session_id":               sid,
@@ -408,9 +467,9 @@ while IFS= read -r line; do
           printf '{"type":"system","subtype":"task_notification","task_id":"ag-only","status":"completed"}\n'
         ) &
         printf '{"type":"result","subtype":"success","is_error":false,"result":"dispatched","session_id":"%s"}\n' "$SID"
-        touch "$PWD/.turn-ended"
       else
         printf '{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"%s"}\n' "$SID"
+        touch "$PWD/.turn2-ended"
       fi
       ;;
   esac
@@ -428,11 +487,9 @@ done
 		t.Fatalf("assistant.send: %v", err)
 	}
 	sid := sendRes.SessionID
-	waitUntil(t, "turn ended", 10*time.Second, func() bool {
-		_, err := os.Stat(filepath.Join(h.cwd, ".turn-ended"))
-		return err == nil
+	h.waitForSession(t, "turn 1 done with stream subagent", sid, 10*time.Second, func(s proto.Session) bool {
+		return s.Status == proto.StatusDone && len(s.Background) == 1
 	})
-	time.Sleep(150 * time.Millisecond)
 
 	var roundRes struct {
 		Context string `json:"context"`
@@ -450,12 +507,22 @@ done
 	if roundRes.Context != "kept" || roundRes.Why != "busy" {
 		t.Fatalf("supervise_round = %+v, want kept/busy despite shell-only empty snapshot", roundRes)
 	}
+	waitUntil(t, "turn 2 ended", 10*time.Second, func() bool {
+		_, err := os.Stat(filepath.Join(h.cwd, ".turn2-ended"))
+		return err == nil
+	})
+	h.waitForSession(t, "turn 2 done", sid, 10*time.Second, func(s proto.Session) bool {
+		return s.Status == proto.StatusDone
+	})
 
 	if err := os.WriteFile(filepath.Join(h.cwd, ".finish-sub"), []byte("done\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(1300 * time.Millisecond)
+	h.waitForSession(t, "review worker cleared", sid, 10*time.Second, func(s proto.Session) bool {
+		return s.Status == proto.StatusDone && len(s.Background) == 0
+	})
 
+	// stopSettled internally waits out assistantSettle once the process is idle.
 	var afterRes struct {
 		Context string `json:"context"`
 		Why     string `json:"why"`
@@ -476,8 +543,8 @@ done
 
 // TestOnDiskRunningSubagentProtectsProcessWithoutStreamEvents verifies the on-disk
 // safety net: even if Claude emits neither background_tasks_changed nor task_started,
-// an unfinished recent agent-*.meta.json on disk prevents supervise_round or
-// role-change restarts from killing the process until the subagent finishes.
+// an unfinished recent agent-*.meta.json on disk prevents supervise_round from
+// killing the process until the subagent finishes.
 func TestOnDiskRunningSubagentProtectsProcessWithoutStreamEvents(t *testing.T) {
 	script := `#!/bin/sh
 set -eu
@@ -508,9 +575,11 @@ while IFS= read -r line; do
         cat > "$PROJ/$SID/subagents/agent-disk1.meta.json" <<'EOF'
 {"agentType":"general-purpose","description":"disk only worker","toolUseId":"tu_disk","requestShape":"background"}
 EOF
+        printf '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"%s"}\n' "$SID"
+      else
+        printf '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"%s"}\n' "$SID"
+        touch "$PWD/.turn2-ended"
       fi
-      printf '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"%s"}\n' "$SID"
-      touch "$PWD/.turn-ended"
       ;;
   esac
 done
@@ -527,12 +596,9 @@ done
 		t.Fatalf("assistant.send: %v", err)
 	}
 	sid := sendRes.SessionID
-	waitUntil(t, "turn ended", 10*time.Second, func() bool {
-		_, err := os.Stat(filepath.Join(h.cwd, ".turn-ended"))
-		return err == nil
+	h.waitForSession(t, "turn 1 done", sid, 10*time.Second, func(s proto.Session) bool {
+		return s.Status == proto.StatusDone
 	})
-	// Wait briefly for readAssistant to process result.
-	time.Sleep(150 * time.Millisecond)
 
 	// supervise_round MUST see the unfinished on-disk subagent and keep the live process.
 	var roundRes struct {
@@ -551,14 +617,19 @@ done
 	if roundRes.Context != "kept" || roundRes.Why != "busy" {
 		t.Fatalf("supervise_round = %+v, want kept/busy while on-disk subagent is unfinished", roundRes)
 	}
+	waitUntil(t, "turn 2 ended", 10*time.Second, func() bool {
+		_, err := os.Stat(filepath.Join(h.cwd, ".turn2-ended"))
+		return err == nil
+	})
+	h.waitForSession(t, "turn 2 done", sid, 10*time.Second, func(s proto.Session) bool {
+		return s.Status == proto.StatusDone
+	})
 
-	// Mark the on-disk subagent finished; now supervise_round can proceed cleanly.
+	// Mark the on-disk subagent finished; stopSettled now waits out assistantSettle and starts fresh.
 	metaPath := filepath.Join(h.home, ".claude", "projects", "test-proj", sid, "subagents", "agent-disk1.meta.json")
 	if err := os.WriteFile(metaPath, []byte(`{"agentType":"general-purpose","description":"disk only worker","toolUseId":"tu_disk","requestShape":"background","finished":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Wait past assistantSettle (1s) so stopSettled considers the process quiet.
-	time.Sleep(1200 * time.Millisecond)
 
 	var afterRes struct {
 		Context string `json:"context"`
@@ -577,6 +648,3 @@ done
 		t.Fatalf("supervise_round after subagent finished = %+v, want fresh", afterRes)
 	}
 }
-
-// Keep unused io import out of trouble if refactored; sanity check EOF handling.
-var _ = io.EOF
