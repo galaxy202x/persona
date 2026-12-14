@@ -18,6 +18,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -118,6 +119,18 @@ func expandHome(p string) string {
 		return filepath.Join(home, p[2:])
 	}
 	return p
+}
+
+// dirPackageMost, when positive, replaces PackageMost for a package copied from a directory
+// (SetDirPackageMostForTests).
+var dirPackageMost atomic.Int64
+
+// SetDirPackageMostForTests lets a test install directory packages of up to n bytes and gives what restores the limit:
+// the extension manager's tests make sandboxed packages of their own test binary, which a race build makes larger
+// than PackageMost allows a real package. Nothing but tests calls it.
+func SetDirPackageMostForTests(n int64) (restore func()) {
+	prev := dirPackageMost.Swap(n)
+	return func() { dirPackageMost.Store(prev) }
 }
 
 // fetchTransport and fetchBodyLimit override Fetch internals in tests; zero values use defaults.
@@ -460,7 +473,7 @@ func copyTree(from, to string) error {
 		return err
 	}
 	defer root.Close()
-	var b budget
+	b := budget{maxBytes: dirPackageMost.Load()}
 	var links []string
 	atPackageRoot := hasManifest(from)
 	err = filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {

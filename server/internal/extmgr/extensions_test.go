@@ -237,6 +237,10 @@ func TestMain(m *testing.M) {
 	if err := os.Setenv("PERSONA_TEST_LARKSYNC_UNTHROTTLED", "1"); err != nil {
 		log.Fatal(err)
 	}
+	// Sandboxed test extensions are packages of this test binary (boxedPackage), which a race build makes larger than
+	// a real package may be (extension.PackageMost, 200 MiB; main's was 327 KB under it). The limit has tests of its
+	// own in internal/extension.
+	extension.SetDirPackageMostForTests(1 << 30)
 	os.Exit(dbtest.Main(m))
 }
 
