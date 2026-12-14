@@ -583,6 +583,7 @@ go server/internal/hub/clientop/clientoptest core
 go server/internal/hub/federation core
 go server/internal/hub/httpauth core
 go server/internal/hub/publicshare core
+go server/internal/hub/pushburst core
 go server/internal/hub/reviewshares core
 go server/internal/hub/reviewshares/reviewtest core
 go server/internal/hub/storeguard core

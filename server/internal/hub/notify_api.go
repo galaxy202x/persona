@@ -161,7 +161,11 @@ func (h *Hub) deliverNotify(in notifyRequest, machine, extID, manager string) (w
 	// Something that needs you: devices that turned off "Needs you" (prefs.input) get none of these either.
 	wants := pushWants{Kind: "input"}.fn()
 	build := func(i18n.Lang) map[string]any { return payload }
-	policy := pushPolicy{kind: kindAlert, level: in.PushLevel, title: in.Title, body: in.Body, extension: extID}
+	extSubject := extID
+	if extID != "" && in.Category != "" {
+		extSubject = extID + ":" + in.Category
+	}
+	policy := pushPolicy{kind: kindAlert, level: in.PushLevel, machineID: in.MachineID.String(), sessionID: in.SessionID.String(), title: in.Title, body: in.Body, extension: extSubject}
 	if in.ID != "" { // the caller's own id, apart from every other manager's and extension's same id
 		policy.relatedKey = "notify:" + manager + "/" + extID + "/" + string(in.ID)
 	}
@@ -169,7 +173,7 @@ func (h *Hub) deliverNotify(in notifyRequest, machine, extID, manager string) (w
 	if in.Destination != nil || in.OccurrenceKey != "" {
 		quiet, policy.link = quietHush, in.Link
 	}
-	pushSelected, pushReachable, heldReason, tracker := h.push.sendFromPolicyTracked(manager, policy, build, collapse, wants, quiet, nil, nil, true, h.pushZeroAccepted)
+	pushSelected, pushReachable, heldReason, tracker, burstRes := h.push.sendFromPolicyTracked(manager, policy, build, collapse, wants, quiet, nil, nil, true, h.pushZeroAccepted)
 	if heldReason != "" {
 		return wire.NotifyResult{Held: true, Reason: heldReason}, nil
 	}
@@ -182,6 +186,7 @@ func (h *Hub) deliverNotify(in notifyRequest, machine, extID, manager string) (w
 	}
 	wsr := h.notifyWSFrom(manager, kindAlert, ws, wants, quiet)
 	tracker.setLiveDelivered(wsr.liveDelivered)
+	h.push.settleBurst(burstRes, pushSelected+wsr.selected > 0)
 	if reason := (pushOutcome{devices: pushSelected + wsr.selected, reachable: pushReachable + wsr.reachable}).reason(); reason != "" {
 		return wire.NotifyResult{Reason: reason}, nil
 	}

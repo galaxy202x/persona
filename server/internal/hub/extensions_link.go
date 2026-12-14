@@ -1115,7 +1115,7 @@ func (h *Hub) extAppCall(ctx context.Context, from string, p assistantwire.AppCa
 		if a.Level == assistantwire.LevelP0 || a.Level == assistantwire.LevelP2 {
 			level = a.Level
 		}
-		h.push.sendFromPolicy(from, pushPolicy{kind: kindAlert, level: level, manager: from},
+		h.push.sendFromPolicy(from, pushPolicy{kind: kindAlert, level: level, relatedKey: a.CollapseID, manager: from},
 			func(l i18n.Lang) map[string]any { return localizedPayload(a.Payloads, l) }, managerCollapseID(from, a.CollapseID), nil, quietNone, nil, nil)
 		out = map[string]any{}
 	case extwire.HubPushBackground:
