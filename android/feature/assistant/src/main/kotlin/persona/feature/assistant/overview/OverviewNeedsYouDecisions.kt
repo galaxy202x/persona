@@ -22,7 +22,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
+import persona.core.contracts.SessionKey
 import persona.core.contracts.Todo
+import persona.core.designsystem.BlockedRoundSection
 import persona.core.designsystem.FeedbackStyle
 import persona.core.designsystem.GroupPosition
 import persona.core.designsystem.JButton
@@ -39,6 +41,8 @@ import persona.core.designsystem.Status
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.Tone
 import persona.core.domain.tasks.OverviewDecisionItem
+import persona.core.domain.tasks.blockedDecisionChoice
+import persona.core.domain.tasks.blockedDecisionTerminal
 import persona.feature.assistant.R
 import persona.feature.assistant.NeedsYouGroupedRow
 import persona.feature.assistant.NeedsYouLine
@@ -68,7 +72,13 @@ internal fun LazyListScope.overviewNeedsYouSection(
     if (!open) return
     decisions.forEach { decision ->
         item(key = "overview-decision-${decision.todo.id}") {
-            OverviewDecisionCard(decision, actions.onOpenTodo, actions.onAnswerDecision)
+            OverviewDecisionCard(
+                decision = decision,
+                onOpenTodo = actions.onOpenTodo,
+                onSubmitOption = actions.onAnswerDecision,
+                onDeclineBlocked = actions.onDeclineBlockedDecision,
+                onOpenTerminal = actions.onOpenTerminal,
+            )
         }
     }
     lines.forEachIndexed { index, line ->
@@ -79,12 +89,19 @@ internal fun LazyListScope.overviewNeedsYouSection(
 }
 
 /** Result of submitting a quick decision option from Overview. */
-enum class OverviewDecisionAnswerResult { Taken, AlreadyHandled }
+enum class OverviewDecisionAnswerResult { Taken, Pending, RecordedForSupervisor, AlreadyHandled }
 
 /** Callback executing `POST /api/v1/todos/{id}/accept` for an Overview quick decision. */
 typealias OverviewDecisionSubmitter = (
     todo: Todo,
     optionLabel: String,
+    onDone: (OverviewDecisionAnswerResult) -> Unit,
+    onError: (String) -> Unit,
+) -> Unit
+
+/** Callback executing `POST /api/v1/todos/{id}/asks/{ask}/answer {"outcome":"decline"}` for a blocked round. */
+typealias OverviewBlockedDecliner = (
+    todo: Todo,
     onDone: (OverviewDecisionAnswerResult) -> Unit,
     onError: (String) -> Unit,
 ) -> Unit
@@ -100,16 +117,21 @@ fun OverviewDecisionCard(
     onOpenTodo: (String) -> Unit,
     onSubmitOption: OverviewDecisionSubmitter?,
     modifier: Modifier = Modifier,
+    onDeclineBlocked: OverviewBlockedDecliner? = null,
+    onOpenTerminal: ((SessionKey) -> Unit)? = null,
 ) {
     val palette = PersonaTheme.palette
     val type = PersonaTheme.type
     val feedback = LocalAppFeedback.current
     val failedTemplate = stringResource(R.string.assistant_overview_decision_failed)
     var submittingOption by remember(decision.todo.id, decision.askedAt) { mutableStateOf<String?>(null) }
+    var decliningBlocked by remember(decision.todo.id, decision.askedAt) { mutableStateOf(false) }
     var answeredLabel by remember(decision.todo.id, decision.askedAt) { mutableStateOf<String?>(null) }
-    var alreadyHandled by remember(decision.todo.id, decision.askedAt) { mutableStateOf(false) }
+    var settledResult by remember(decision.todo.id, decision.askedAt) { mutableStateOf<OverviewDecisionAnswerResult?>(null) }
+    val blockedChoice = decision.todo.blockedDecisionChoice()
+    val terminalTarget = decision.todo.blockedDecisionTerminal() ?: decision.todo.currentAgents.firstOrNull()?.key
 
-    val answered = answeredLabel != null || alreadyHandled
+    val answered = answeredLabel != null || settledResult != null
     val status = if (answered) Status.Idle else Status.NeedsYou
 
     JCard(
@@ -159,12 +181,67 @@ fun OverviewDecisionCard(
             }
 
             if (answered) {
-                val confirmation = if (alreadyHandled) {
-                    stringResource(R.string.assistant_overview_decision_handled)
-                } else {
-                    stringResource(R.string.assistant_overview_decision_chosen, answeredLabel.orEmpty())
+                val confirmation = when (settledResult) {
+                    OverviewDecisionAnswerResult.AlreadyHandled -> stringResource(R.string.assistant_overview_decision_handled)
+                    OverviewDecisionAnswerResult.Pending -> stringResource(persona.core.designsystem.R.string.designsystem_blocked_round_pending_delivery)
+                    OverviewDecisionAnswerResult.RecordedForSupervisor -> stringResource(persona.core.designsystem.R.string.designsystem_blocked_round_handed_to_supervisor)
+                    else -> stringResource(R.string.assistant_overview_decision_chosen, answeredLabel.orEmpty())
                 }
                 Text(confirmation, style = type.caption, color = palette.done.text)
+            } else if (blockedChoice != null) {
+                BlockedRoundSection(
+                    chosen = blockedChoice,
+                    sendingAgain = submittingOption != null,
+                    declining = decliningBlocked,
+                    onSendAgain = onSubmitOption?.let { submit ->
+                        {
+                            if (submittingOption == null && !decliningBlocked) {
+                                submittingOption = blockedChoice
+                                submit(
+                                    decision.todo,
+                                    blockedChoice,
+                                    { result ->
+                                        submittingOption = null
+                                        settledResult = result
+                                        if (result == OverviewDecisionAnswerResult.Taken) answeredLabel = blockedChoice
+                                    },
+                                    { message ->
+                                        submittingOption = null
+                                        feedback?.notice(
+                                            String.format(failedTemplate, message),
+                                            FeedbackStyle.Error,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    },
+                    onOpenTerminal = if (terminalTarget != null && onOpenTerminal != null) {
+                        { onOpenTerminal(terminalTarget) }
+                    } else null,
+                    onDontHandle = onDeclineBlocked?.let { decline ->
+                        {
+                            if (submittingOption == null && !decliningBlocked) {
+                                decliningBlocked = true
+                                decline(
+                                    decision.todo,
+                                    { result ->
+                                        decliningBlocked = false
+                                        settledResult = result
+                                    },
+                                    { message ->
+                                        decliningBlocked = false
+                                        feedback?.notice(
+                                            String.format(failedTemplate, message),
+                                            FeedbackStyle.Error,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    },
+                    testTagPrefix = "overview-decision-blocked-${decision.todo.id}",
+                )
             } else if (decision.canQuickPick && onSubmitOption != null) {
                 val recommendedTag = stringResource(R.string.assistant_overview_decision_recommended)
                 FlowRow(
@@ -184,9 +261,8 @@ fun OverviewDecisionCard(
                                     option.label,
                                     { result ->
                                         submittingOption = null
-                                        if (result == OverviewDecisionAnswerResult.AlreadyHandled) {
-                                            alreadyHandled = true
-                                        } else {
+                                        settledResult = result
+                                        if (result == OverviewDecisionAnswerResult.Taken) {
                                             answeredLabel = option.label
                                         }
                                     },

@@ -93,6 +93,8 @@ data class OverviewActions(
     val onOpenNeedsYouLine: (NeedsYouLine) -> Unit = {},
     val onOpenExtensionRoute: (ExtensionUiRoute) -> Unit = {},
     val onAnswerDecision: OverviewDecisionSubmitter? = null,
+    val onDeclineBlockedDecision: OverviewBlockedDecliner? = null,
+    val onOpenTerminal: ((SessionKey) -> Unit)? = null,
 )
 
 /**

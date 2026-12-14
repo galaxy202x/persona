@@ -17,7 +17,7 @@ const { flags } = vi.hoisted(() => ({ flags: {
 } }));
 vi.mock("./ModelProfiles", () => ({ ModelProfiles: ({ onChanged, rolesSupported }: { onChanged: () => void; rolesSupported: boolean }) =>
   <button data-testid="profiles" data-roles-enabled={rolesSupported} onClick={onChanged} /> }));
-vi.mock("../../lib/store", () => ({ useStore: (select: (s: typeof flags) => unknown) => select(flags) }));
+vi.mock("../../lib/store", () => ({ useStore: (select: (s: typeof flags) => unknown) => select(flags), onHubEvent: () => () => {} }));
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: vi.fn() }));
 import { initI18n } from "../../i18n";
 import type { ModelProvider, ModelPurpose } from "../../lib/model-config";

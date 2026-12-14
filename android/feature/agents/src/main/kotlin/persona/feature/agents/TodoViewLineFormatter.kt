@@ -14,6 +14,8 @@ import persona.core.contracts.generated.TodoLine
 import persona.core.contracts.generated.TodoLineArg
 import persona.core.contracts.generated.TodoLineKey
 import persona.core.contracts.parseTime
+import persona.core.domain.tasks.blockedChoice
+import persona.core.domain.tasks.isBlockedDelivery
 
 internal const val TodoViewSeparator = " · "
 
@@ -61,6 +63,7 @@ internal fun formatTodoViewLine(
     val run = arg(TodoLineArg.RUN)
     val genericAgent = res.getString(R.string.agents_todo_view_line_agent_generic)
 
+    val blockedChoice = asks.firstOrNull { it.isBlockedDelivery }?.blockedChoice
     val formatted: TodoViewLinePresentation = when (key) {
         TodoLineKey.FailedStart -> TodoViewLinePresentation(
             lead = res.getString(R.string.agents_todo_view_line_failed_start),
@@ -92,8 +95,10 @@ internal fun formatTodoViewLine(
         )
         TodoLineKey.Decision -> TodoViewLinePresentation(
             lead = arg(TodoLineArg.TEXT) ?: res.getString(R.string.agents_todo_view_line_decision_generic),
-            rest = arg(TodoLineArg.RECOMMEND)?.let { res.getString(R.string.agents_todo_view_line_recommended, it) },
-            tone = if (canWait) TodoViewLineTone.Plain else TodoViewLineTone.Needs,
+            rest = blockedChoice?.let {
+                res.getString(persona.core.designsystem.R.string.designsystem_blocked_round_recorded, it)
+            } ?: arg(TodoLineArg.RECOMMEND)?.let { res.getString(R.string.agents_todo_view_line_recommended, it) },
+            tone = if (blockedChoice != null || !canWait) TodoViewLineTone.Needs else TodoViewLineTone.Plain,
         )
         TodoLineKey.DecisionDefault -> {
             val defaultAt = time(TodoLineArg.DEFAULT_AT)
@@ -101,8 +106,10 @@ internal fun formatTodoViewLine(
             val whenText = defaultAt?.let(::day)
             TodoViewLinePresentation(
                 lead = arg(TodoLineArg.TEXT),
-                rest = formatDecisionDefault(res, arg(TodoLineArg.RECOMMEND), whenText, today),
-                tone = TodoViewLineTone.Plain,
+                rest = blockedChoice?.let {
+                    res.getString(persona.core.designsystem.R.string.designsystem_blocked_round_recorded, it)
+                } ?: formatDecisionDefault(res, arg(TodoLineArg.RECOMMEND), whenText, today),
+                tone = if (blockedChoice != null) TodoViewLineTone.Needs else TodoViewLineTone.Plain,
             )
         }
         TodoLineKey.Cannot -> TodoViewLinePresentation(

@@ -28,8 +28,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.launch
+import persona.core.contracts.SessionKey
 import persona.core.contracts.TodoDecisionBatchResult
 import persona.core.contracts.generated.TodoDecisionCauseKind
+import persona.core.designsystem.BlockedRoundSection
 import persona.core.designsystem.ContentTokens
 import persona.core.designsystem.JButton
 import persona.core.designsystem.TodoCardLinks
@@ -107,6 +109,7 @@ internal fun DecisionQueueSheet(
     state: DecisionQueueState,
     items: List<PendingDecisionItem>,
     onOpenTodo: (String) -> Unit,
+    onOpenTerminal: ((SessionKey) -> Unit)? = null,
 ) {
     if (!state.open) return
     val scope = rememberCoroutineScope()
@@ -162,7 +165,10 @@ internal fun DecisionQueueSheet(
                         items = items,
                         fallbackError = fallbackError,
                         onOpenTodo = onOpenTodo,
+                        onOpenTerminal = onOpenTerminal,
                         onDecide = { scope.launch { state.decideCurrent(items, fallbackError) } },
+                        onSendAgainBlocked = { item -> scope.launch { state.resendBlocked(item, items, fallbackError) } },
+                        onDeclineBlocked = { item -> scope.launch { state.declineBlocked(item, items, fallbackError) } },
                         onRefresh = { scope.launch { state.refresh(fallbackError) } },
                     )
                     DecisionQueueMode.Batch -> BatchDecisionContent(
@@ -170,7 +176,10 @@ internal fun DecisionQueueSheet(
                         items = items,
                         fallbackError = fallbackError,
                         onOpenTodo = onOpenTodo,
+                        onOpenTerminal = onOpenTerminal,
                         onSubmit = { scope.launch { state.submitBatch(items, fallbackError) } },
+                        onSendAgainBlocked = { item -> scope.launch { state.resendBlocked(item, items, fallbackError) } },
+                        onDeclineBlocked = { item -> scope.launch { state.declineBlocked(item, items, fallbackError) } },
                         onRefresh = { scope.launch { state.refresh(fallbackError) } },
                     )
                 }
@@ -210,7 +219,10 @@ private fun FocusDecisionContent(
     items: List<PendingDecisionItem>,
     fallbackError: String,
     onOpenTodo: (String) -> Unit,
+    onOpenTerminal: ((SessionKey) -> Unit)?,
     onDecide: () -> Unit,
+    onSendAgainBlocked: (PendingDecisionItem) -> Unit,
+    onDeclineBlocked: (PendingDecisionItem) -> Unit,
     onRefresh: () -> Unit,
 ) {
     val current = state.currentFocusItem(items) ?: return
@@ -220,6 +232,7 @@ private fun FocusDecisionContent(
     val result = state.resultsByRound[current.roundKey]
     val ready = state.buildFocusPayload(current) != null
     val confirmArmed = state.isFocusConfirmArmed(current)
+    val blockedChoice = current.effectiveBlockedChoice
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -269,7 +282,7 @@ private fun FocusDecisionContent(
 
     JCard(
         modifier = Modifier.fillMaxWidth().testTag("decision-queue-focus-card-${current.todoId}"),
-        status = if (confirmArmed || current.requiresConfirmation) Status.NeedsYou else null,
+        status = if (confirmArmed || current.requiresConfirmation || blockedChoice != null) Status.NeedsYou else null,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
             DecisionCardHeader(
@@ -281,30 +294,48 @@ private fun FocusDecisionContent(
                 },
             )
             DecisionCardContextBody(item = current)
-            DecisionOptionsSection(
-                item = current,
-                choice = choice,
-                enabled = !state.submitting,
-                onToggleOption = { option -> state.toggleOption(current.roundKey, option) },
-            )
-            DecisionSecondOpinionSection(
-                todoId = current.todoId,
-                title = current.title,
-                ask = current.ask,
-                manager = current.manager,
-                enabled = !state.submitting,
-            )
-            val replyText = (choice as? DecisionDraftChoice.Reply)?.text.orEmpty()
-            JTextField(
-                value = replyText,
-                onValueChange = { state.setCustomReply(current.roundKey, it) },
-                modifier = Modifier.fillMaxWidth().testTag("decision-queue-focus-reply"),
-                label = stringResource(R.string.agents_decision_queue_note_label),
-                placeholder = stringResource(R.string.agents_decision_queue_note_placeholder),
-                enabled = !state.submitting,
-                minLines = 1,
-                maxLines = 3,
-            )
+            if (blockedChoice != null) {
+                val blockedTerminal = current.terminal
+                BlockedRoundSection(
+                    chosen = blockedChoice,
+                    enabled = !state.submitting,
+                    sendingAgain = state.submitting,
+                    onSendAgain = { onSendAgainBlocked(current) },
+                    onOpenTerminal = if (blockedTerminal != null && onOpenTerminal != null) {
+                        {
+                            state.closeQueue()
+                            onOpenTerminal(blockedTerminal)
+                        }
+                    } else null,
+                    onDontHandle = { onDeclineBlocked(current) },
+                    testTagPrefix = "decision-queue-blocked-${current.todoId}",
+                )
+            } else {
+                DecisionOptionsSection(
+                    item = current,
+                    choice = choice,
+                    enabled = !state.submitting,
+                    onToggleOption = { option -> state.toggleOption(current.roundKey, option) },
+                )
+                DecisionSecondOpinionSection(
+                    todoId = current.todoId,
+                    title = current.title,
+                    ask = current.ask,
+                    manager = current.manager,
+                    enabled = !state.submitting,
+                )
+                val replyText = (choice as? DecisionDraftChoice.Reply)?.text.orEmpty()
+                JTextField(
+                    value = replyText,
+                    onValueChange = { state.setCustomReply(current.roundKey, it) },
+                    modifier = Modifier.fillMaxWidth().testTag("decision-queue-focus-reply"),
+                    label = stringResource(R.string.agents_decision_queue_note_label),
+                    placeholder = stringResource(R.string.agents_decision_queue_note_placeholder),
+                    enabled = !state.submitting,
+                    minLines = 1,
+                    maxLines = 3,
+                )
+            }
             DecisionItemResultFeedback(
                 result = result,
                 fallbackError = fallbackError,
@@ -315,43 +346,54 @@ private fun FocusDecisionContent(
         }
     }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
-    ) {
-        if (confirmArmed) {
+    if (blockedChoice == null) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+        ) {
+            if (confirmArmed) {
+                JButton(
+                    text = stringResource(R.string.agents_todo_cancel),
+                    onClick = { state.disarmConfirmation() },
+                    kind = JButtonKind.Secondary,
+                    size = JButtonSize.Medium,
+                    enabled = !state.submitting,
+                    modifier = Modifier.testTag("decision-queue-disarm"),
+                )
+            } else {
+                JButton(
+                    text = stringResource(R.string.agents_decision_queue_skip),
+                    onClick = { state.skipCurrent(items) },
+                    kind = JButtonKind.Secondary,
+                    size = JButtonSize.Medium,
+                    enabled = !state.submitting,
+                    modifier = Modifier.testTag("decision-queue-skip"),
+                )
+            }
+            val primaryLabel = when {
+                confirmArmed -> stringResource(R.string.agents_decision_queue_confirm_decide)
+                total > 1 -> stringResource(R.string.agents_decision_queue_decide_next)
+                else -> stringResource(R.string.agents_decision_queue_decide_last)
+            }
             JButton(
-                text = stringResource(R.string.agents_todo_cancel),
-                onClick = { state.disarmConfirmation() },
-                kind = JButtonKind.Secondary,
+                text = primaryLabel,
+                onClick = onDecide,
+                kind = JButtonKind.Primary,
                 size = JButtonSize.Medium,
-                enabled = !state.submitting,
-                modifier = Modifier.testTag("decision-queue-disarm"),
-            )
-        } else {
-            JButton(
-                text = stringResource(R.string.agents_decision_queue_skip),
-                onClick = { state.skipCurrent(items) },
-                kind = JButtonKind.Secondary,
-                size = JButtonSize.Medium,
-                enabled = !state.submitting,
-                modifier = Modifier.testTag("decision-queue-skip"),
+                enabled = ready && !state.submitting,
+                loading = state.submitting,
+                modifier = Modifier.weight(1f).testTag("decision-queue-decide"),
             )
         }
-        val primaryLabel = when {
-            confirmArmed -> stringResource(R.string.agents_decision_queue_confirm_decide)
-            total > 1 -> stringResource(R.string.agents_decision_queue_decide_next)
-            else -> stringResource(R.string.agents_decision_queue_decide_last)
-        }
+    } else if (total > 1) {
         JButton(
-            text = primaryLabel,
-            onClick = onDecide,
-            kind = JButtonKind.Primary,
+            text = stringResource(R.string.agents_decision_queue_skip),
+            onClick = { state.skipCurrent(items) },
+            kind = JButtonKind.Secondary,
             size = JButtonSize.Medium,
-            enabled = ready && !state.submitting,
-            loading = state.submitting,
-            modifier = Modifier.weight(1f).testTag("decision-queue-decide"),
+            enabled = !state.submitting,
+            modifier = Modifier.fillMaxWidth().testTag("decision-queue-skip"),
         )
     }
 }
@@ -362,7 +404,10 @@ private fun BatchDecisionContent(
     items: List<PendingDecisionItem>,
     fallbackError: String,
     onOpenTodo: (String) -> Unit,
+    onOpenTerminal: ((SessionKey) -> Unit)?,
     onSubmit: () -> Unit,
+    onSendAgainBlocked: (PendingDecisionItem) -> Unit,
+    onDeclineBlocked: (PendingDecisionItem) -> Unit,
     onRefresh: () -> Unit,
 ) {
     val palette = PersonaTheme.palette
@@ -440,6 +485,9 @@ private fun BatchDecisionContent(
                     armed = confirmArmed && item.todoId in twoStepIds,
                     fallbackError = fallbackError,
                     onOpenTodo = onOpenTodo,
+                    onOpenTerminal = onOpenTerminal,
+                    onSendAgainBlocked = onSendAgainBlocked,
+                    onDeclineBlocked = onDeclineBlocked,
                     onRefresh = onRefresh,
                 )
             }
@@ -454,6 +502,9 @@ private fun BatchDecisionContent(
                     twoStepIds = twoStepIds,
                     fallbackError = fallbackError,
                     onOpenTodo = onOpenTodo,
+                    onOpenTerminal = onOpenTerminal,
+                    onSendAgainBlocked = onSendAgainBlocked,
+                    onDeclineBlocked = onDeclineBlocked,
                     onRefresh = onRefresh,
                 )
             }
@@ -529,11 +580,14 @@ private fun BatchDecisionGroupSection(
     twoStepIds: Set<String>,
     fallbackError: String,
     onOpenTodo: (String) -> Unit,
+    onOpenTerminal: ((SessionKey) -> Unit)?,
+    onSendAgainBlocked: (PendingDecisionItem) -> Unit,
+    onDeclineBlocked: (PendingDecisionItem) -> Unit,
     onRefresh: () -> Unit,
 ) {
     val palette = PersonaTheme.palette
     val uriHandler = LocalUriHandler.current
-    val activeInGroup = group.items.filter { it.roundKey !in state.settledRounds }
+    val activeInGroup = group.items.filter { !it.isBlocked && it.roundKey !in state.settledRounds }
     val allChecked = activeInGroup.isNotEmpty() && activeInGroup.all { it.roundKey in state.checkedRounds }
     val kindLabel = when (group.causeKind) {
         TodoDecisionCauseKind.SharedBlocker -> stringResource(R.string.agents_decision_queue_cause_shared_blocker)
@@ -590,6 +644,9 @@ private fun BatchDecisionGroupSection(
                 armed = confirmArmed && item.todoId in twoStepIds,
                 fallbackError = fallbackError,
                 onOpenTodo = onOpenTodo,
+                onOpenTerminal = onOpenTerminal,
+                onSendAgainBlocked = onSendAgainBlocked,
+                onDeclineBlocked = onDeclineBlocked,
                 onRefresh = onRefresh,
             )
         }
@@ -603,22 +660,26 @@ private fun BatchDecisionItemCard(
     armed: Boolean,
     fallbackError: String,
     onOpenTodo: (String) -> Unit,
+    onOpenTerminal: ((SessionKey) -> Unit)?,
+    onSendAgainBlocked: (PendingDecisionItem) -> Unit,
+    onDeclineBlocked: (PendingDecisionItem) -> Unit,
     onRefresh: () -> Unit,
 ) {
     val palette = PersonaTheme.palette
     val key = item.roundKey
     val result = state.resultsByRound[key]
     val settled = result?.ok == true
+    val blockedChoice = item.effectiveBlockedChoice
     val choice = state.choices[key]
     val checked = key in state.checkedRounds
-    val willUseShared = !settled && choice == null && checked && state.sharedReply.trim().isNotEmpty()
+    val willUseShared = !settled && blockedChoice == null && choice == null && checked && state.sharedReply.trim().isNotEmpty()
     val selectItemLabel = stringResource(R.string.agents_decision_queue_select_item, item.title)
 
     JCard(
         modifier = Modifier.fillMaxWidth().testTag("decision-queue-item-${item.todoId}"),
         status = when {
             settled -> Status.Working
-            armed -> Status.NeedsYou
+            armed || blockedChoice != null -> Status.NeedsYou
             result != null && !result.ok -> Status.NeedsYou
             else -> null
         },
@@ -628,14 +689,16 @@ private fun BatchDecisionItemCard(
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
         ) {
-            JCheckbox(
-                checked = checked,
-                onCheckedChange = { state.toggleChecked(key) },
-                enabled = !state.submitting && !settled,
-                modifier = Modifier
-                    .semantics { contentDescription = selectItemLabel }
-                    .testTag("decision-queue-check-${item.todoId}"),
-            )
+            if (blockedChoice == null) {
+                JCheckbox(
+                    checked = checked,
+                    onCheckedChange = { state.toggleChecked(key) },
+                    enabled = !state.submitting && !settled,
+                    modifier = Modifier
+                        .semantics { contentDescription = selectItemLabel }
+                        .testTag("decision-queue-check-${item.todoId}"),
+                )
+            }
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
@@ -650,19 +713,37 @@ private fun BatchDecisionItemCard(
                 )
                 DecisionCardContextBody(item = item)
                 if (!settled) {
-                    DecisionOptionsSection(
-                        item = item,
-                        choice = choice,
-                        enabled = !state.submitting,
-                        onToggleOption = { option -> state.toggleOption(key, option) },
-                    )
-                    DecisionSecondOpinionSection(
-                        todoId = item.todoId,
-                        title = item.title,
-                        ask = item.ask,
-                        manager = item.manager,
-                        enabled = !state.submitting,
-                    )
+                    if (blockedChoice != null) {
+                        val blockedTerminal = item.terminal
+                        BlockedRoundSection(
+                            chosen = blockedChoice,
+                            enabled = !state.submitting,
+                            sendingAgain = state.submitting,
+                            onSendAgain = { onSendAgainBlocked(item) },
+                            onOpenTerminal = if (blockedTerminal != null && onOpenTerminal != null) {
+                                {
+                                    state.closeQueue()
+                                    onOpenTerminal(blockedTerminal)
+                                }
+                            } else null,
+                            onDontHandle = { onDeclineBlocked(item) },
+                            testTagPrefix = "decision-queue-blocked-${item.todoId}",
+                        )
+                    } else {
+                        DecisionOptionsSection(
+                            item = item,
+                            choice = choice,
+                            enabled = !state.submitting,
+                            onToggleOption = { option -> state.toggleOption(key, option) },
+                        )
+                        DecisionSecondOpinionSection(
+                            todoId = item.todoId,
+                            title = item.title,
+                            ask = item.ask,
+                            manager = item.manager,
+                            enabled = !state.submitting,
+                        )
+                    }
                 }
                 if (willUseShared) {
                     Row(

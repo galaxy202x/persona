@@ -117,6 +117,8 @@ data class ChatChromeBindings(
     val terminalPanes: persona.core.contracts.api.TerminalPanes? = null,
     /** Opens the native Home Terminal space, optionally targeting [machineId] and [terminalId]. */
     val onOpenHomeTerminal: ((machineId: String?, terminalId: String?) -> Unit)? = null,
+    /** Opens an Agent session's terminal (for blocked decision rounds and terminal recovery); null when unavailable. */
+    val onOpenTerminal: ((SessionKey) -> Unit)? = null,
 )
 
 /** Where a branch made by "Branch to new chat" opens: an assistant's branch is an assistant conversation, an agent's an agent chat. */

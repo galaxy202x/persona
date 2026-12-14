@@ -137,6 +137,8 @@ internal class AssistantTaskHost(
     /** Plan & decision second-opinion API for this hub group; null when read-only or unavailable. */
     val review: persona.core.contracts.api.ReviewApi? = null,
     val collaborationRolesEnabled: Boolean = false,
+    /** Opens an Agent session's terminal (e.g. from a blocked decision round); null when unavailable. */
+    val onOpenTerminal: ((SessionKey) -> Unit)? = null,
 ) {
     /** Each session's first card ([firstBySession]). */
     val cards: Map<SessionKey, persona.core.contracts.Interaction> by lazy { pending.ownerPendingCards().firstBySession() }

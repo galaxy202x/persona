@@ -105,6 +105,7 @@ fun CoreTaskDetailScreen(
     sessions: List<Session> = emptyList(),
     loadLaunchers: (suspend (String) -> List<AgentLauncher>)? = null,
     standingAuthorizations: StandingAuthorizationsSource? = null,
+    onOpenTerminal: ((SessionKey) -> Unit)? = null,
 ) {
     val detailRead by controller.store.detail.collectAsStateWithLifecycle()
     val timelineRead by controller.store.timeline.collectAsStateWithLifecycle()
@@ -389,6 +390,10 @@ fun CoreTaskDetailScreen(
         } else {
             content.ask?.let { ask ->
                 val reviewAt = CoreTaskDetailFormat.effectiveReviewAt(content.decisionReview, ask)
+                val terminalTarget = ask.resumeTerminal
+                    ?.takeIf { it.machineId.raw.isNotBlank() && it.sessionId.raw.isNotBlank() }
+                    ?.let { SessionKey(it.machineId.raw, it.sessionId.raw) }
+                    ?: content.agents.firstOrNull { it.releasedAt.isNullOrBlank() && it.dismissedAt.isNullOrBlank() }?.key
                 item(key = "core-detail-ask") {
                     Spacer(Modifier.height(Tokens.Space.m))
                     CoreTaskAskCard(
@@ -418,6 +423,9 @@ fun CoreTaskDetailScreen(
                             result.isSuccess
                         },
                         onDismissDecision = { reviewAt?.let(::runDismissDecision) },
+                        onOpenTerminal = if (terminalTarget != null && onOpenTerminal != null) {
+                            { onOpenTerminal(terminalTarget) }
+                        } else null,
                     )
                 }
             }

@@ -569,6 +569,11 @@ data class ErrorBody(
     @SerialName("todo_id") val todoId: String? = null,
     @SerialName("todo_title") val todoTitle: String? = null,
     @SerialName("todo_url") val todoUrl: String? = null,
+    /** True when the hub kept the owner's recorded answer even though delivery to the Agent was refused (#25289). */
+    val recorded: Boolean? = null,
+    /** Target Agent terminal reported alongside a terminal refusal (`dialog_open`), when known. */
+    @SerialName("machine_id") val machineId: String? = null,
+    @SerialName("session_id") val sessionId: String? = null,
 )
 
 object MachineSystemSerializer : WireSerializer<MachineSystem>(MachineSystem.generatedSerializer())

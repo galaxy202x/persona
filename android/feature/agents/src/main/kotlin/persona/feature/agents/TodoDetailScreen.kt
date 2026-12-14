@@ -1,5 +1,14 @@
 package persona.feature.agents
 
+import persona.core.contracts.api.AskAnswer
+import persona.core.contracts.api.TaskAnswerDelivery
+import persona.core.contracts.api.hubCodedFailure
+import persona.core.domain.tasks.asked
+import persona.core.domain.tasks.blockedDecisionChoice
+import persona.core.domain.tasks.blockedDecisionRound
+import persona.core.domain.tasks.blockedDecisionTerminal
+import persona.core.domain.tasks.blockedViewAsk
+import persona.core.domain.tasks.isRecordedDeliveryRefusal
 import persona.core.domain.tasks.acceptedAtRest
 import persona.core.domain.tasks.deliveredAwaitingReview
 import persona.core.domain.tasks.restStatus
@@ -146,6 +155,8 @@ fun TodoDetailScreen(
     causalTraceSource: TodoCausalTraceSource? = tasks,
     /** Where the Repositories & Links section reads and writes; defaults to [tasks]. */
     repositoriesSource: TodoRepositoriesSource? = tasks,
+    /** Opens an Agent's terminal (e.g. from a blocked decision round); null when unavailable. */
+    onOpenTerminal: ((SessionKey) -> Unit)? = null,
 ) {
     val todo = todos.firstOrNull { it.id == todoId }
     if (todo == null) {
@@ -493,6 +504,18 @@ fun TodoDetailScreen(
                 }
             }
 
+            val blockedChoice = todo.blockedDecisionChoice()
+            if (blockedChoice != null && !todo.isDone && !todo.isCancelled) {
+                item(key = "blocked-decision-round") {
+                    TodoDetailBlockedRoundCard(
+                        todo = todo,
+                        chosen = blockedChoice,
+                        tasks = tasks,
+                        onOpenTerminal = onOpenTerminal,
+                    )
+                }
+            }
+
             todo.wait?.let { wait ->
                 item(key = "wait") {
                     TodoWaitSection(wait, now, onOpenTodo)
@@ -731,6 +754,125 @@ private fun androidx.compose.foundation.lazy.LazyListScope.todoPastAgentsSection
                     leading = { JStatusDot(Status.Idle) },
                     chevron = session != null,
                     onClick = { onOpenSession(agent.key) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TodoDetailBlockedRoundCard(
+    todo: Todo,
+    chosen: String,
+    tasks: TasksStore?,
+    onOpenTerminal: ((SessionKey) -> Unit)?,
+) {
+    val round = todo.blockedDecisionRound().orEmpty()
+    val res = agentResources()
+    val busy by (tasks?.busy ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptySet<String>()) }).collectAsState()
+    val sending = "accept:${todo.id}" in busy
+    var declining by remember(todo.id, round) { mutableStateOf(false) }
+    var dialog by remember(todo.id, round) { mutableStateOf<String?>(null) }
+    var errorText by remember(todo.id, round) { mutableStateOf<String?>(null) }
+    var settledText by remember(todo.id, round) { mutableStateOf<String?>(null) }
+    var refusalTerminal by remember(todo.id, round) { mutableStateOf<SessionKey?>(null) }
+    val prompt = todo.ask?.asked?.takeIf(String::isNotBlank)
+        ?: todo.blockedViewAsk()?.text?.takeIf(String::isNotBlank)
+    val terminalTarget = refusalTerminal
+        ?: todo.blockedDecisionTerminal()
+        ?: todo.currentAgents.firstOrNull()?.key
+    JCard(
+        modifier = Modifier.fillMaxWidth().testTag("todo-detail-blocked-round-${todo.id}"),
+        status = Status.NeedsYou,
+    ) {
+        Column(
+            modifier = Modifier.padding(Tokens.Space.m),
+            verticalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+        ) {
+            if (!prompt.isNullOrBlank()) {
+                Text(prompt, style = PersonaTheme.type.bodyStrong, color = PersonaTheme.palette.ink)
+            }
+            errorText?.let { err ->
+                Text(
+                    err,
+                    modifier = Modifier.testTag("todo-detail-blocked-error"),
+                    style = PersonaTheme.type.caption,
+                    color = PersonaTheme.palette.danger.text,
+                )
+            }
+            if (settledText != null) {
+                Text(
+                    settledText.orEmpty(),
+                    modifier = Modifier.testTag("todo-detail-blocked-settled"),
+                    style = PersonaTheme.type.callout,
+                    color = PersonaTheme.palette.ink2,
+                )
+            } else {
+                BlockedRoundSection(
+                    chosen = chosen,
+                    dialog = dialog,
+                    enabled = tasks != null,
+                    sendingAgain = sending && !declining,
+                    declining = sending && declining,
+                    onSendAgain = tasks?.let { store ->
+                        {
+                            errorText = null
+                            declining = false
+                            store.answerTaskWithDelivery(
+                                todo = todo,
+                                answer = AskAnswer.Option(chosen),
+                                onError = { err ->
+                                    if (isRecordedDeliveryRefusal(err)) {
+                                        val coded = hubCodedFailure(err)
+                                        dialog = coded?.dialog
+                                        if (!coded?.machineId.isNullOrBlank() && !coded?.sessionId.isNullOrBlank()) {
+                                            refusalTerminal = SessionKey(coded!!.machineId!!, coded.sessionId!!)
+                                        }
+                                    } else {
+                                        errorText = operationFeedback(err).text.resolve(res)
+                                    }
+                                },
+                                onChanged = {
+                                    settledText = res.getString(R.string.agents_tasks_kernel_accepted_toast)
+                                },
+                                onDone = { taken, delivery ->
+                                    settledText = when {
+                                        !taken -> res.getString(R.string.agents_tasks_kernel_accepted_toast)
+                                        delivery == TaskAnswerDelivery.Pending ->
+                                            res.getString(persona.core.designsystem.R.string.designsystem_blocked_round_pending_delivery)
+                                        delivery == TaskAnswerDelivery.RecordedForSupervisor ->
+                                            res.getString(persona.core.designsystem.R.string.designsystem_blocked_round_handed_to_supervisor)
+                                        else -> res.getString(R.string.agents_tasks_kernel_accepted_toast)
+                                    }
+                                },
+                            )
+                        }
+                    },
+                    onOpenTerminal = if (terminalTarget != null && onOpenTerminal != null) {
+                        { onOpenTerminal(terminalTarget) }
+                    } else null,
+                    onDontHandle = tasks?.let { store ->
+                        {
+                            errorText = null
+                            declining = true
+                            store.declineBlockedAsk(
+                                todo = todo,
+                                onError = { err ->
+                                    declining = false
+                                    errorText = operationFeedback(err).text.resolve(res)
+                                },
+                                onChanged = {
+                                    declining = false
+                                    settledText = res.getString(persona.core.designsystem.R.string.designsystem_blocked_round_handed_to_supervisor)
+                                },
+                                onDone = { _, _ ->
+                                    declining = false
+                                    settledText = res.getString(persona.core.designsystem.R.string.designsystem_blocked_round_handed_to_supervisor)
+                                },
+                            )
+                        }
+                    },
+                    testTagPrefix = "todo-detail-blocked",
                 )
             }
         }

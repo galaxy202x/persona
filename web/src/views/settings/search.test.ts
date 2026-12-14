@@ -443,6 +443,8 @@ describe("the settings search's index", () => {
       [/^stale-todo-(after|brief-after|owner-after)-minutes$/, 'anchor={field.replaceAll("_", "-")}', () => true],
       [/^(.+)$/, "<PromptSlimRows", (anchor) => slimDrawn.has(anchor)],
       [/^triage-(.+)$/, 'anchor={`triage-${field.replaceAll("_", "-")}`}', (name) => triageFields.some((f) => f.replaceAll("_", "-") === name)],
+      // Labs' card(id, source, field, group) draws its last argument as the card's data-settings-group (#24346)
+      [/^(.+-lab)$/, "data-settings-group={group}", (group) => new RegExp(String.raw`\bcard\(.*, "${group}"\)\}`).test(sources)],
       [/^configuration-(.+)$/, "data-settings-row={`configuration-${doc.id}-${field.id}`}", (id) => id === `${TERMINAL_LABS_ID}-renderer` || `configuration-${id}` === terminalLocalOutputAnchor || id === "sidebar-derived-nav-derived_nav" || /^channel-routing-feishu-thread_(mode|idle_hours)$/.test(id) || id === "assistant-timeline-highlights-timeline_highlights" || id === "assistant-collaboration-roles-collaboration_roles" || id === "assistant-agents-highlights-agents_highlights" || id === "kb-topic-tree-topic_tree" || id === "assistant-worktree-build-cache-worktree_build_cache" || id === "assistant-health-strength-atlas-health_strength_atlas"],
     ];
     const drawn = (anchor: string) =>

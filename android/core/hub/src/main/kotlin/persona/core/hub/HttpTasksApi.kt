@@ -878,13 +878,40 @@ class HttpTasksApi internal constructor(
     }
 
     override suspend fun answerTask(todoId: String, askedAt: String, answer: persona.core.contracts.api.AskAnswer) {
-        call(path("todos", todoId, "accept"), "POST", buildJsonObject {
+        answerTaskWithDelivery(todoId, askedAt, answer)
+    }
+
+    override suspend fun answerTaskWithDelivery(
+        todoId: String,
+        askedAt: String,
+        answer: persona.core.contracts.api.AskAnswer,
+    ): persona.core.contracts.api.TaskAnswerDelivery {
+        val response = call(path("todos", todoId, "accept"), "POST", buildJsonObject {
             put("asked_at", askedAt)
             when (answer) {
                 is persona.core.contracts.api.AskAnswer.Option -> put("option", answer.label)
                 is persona.core.contracts.api.AskAnswer.Response -> put("response", answer.code)
             }
         })
+        val delivered = (response["delivered"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        return persona.core.contracts.api.TaskAnswerDelivery.fromWire(delivered)
+    }
+
+    override suspend fun answerAsk(
+        todoId: String,
+        askId: String,
+        answer: persona.core.contracts.generated.TodoAskAnswer,
+        operationId: String?,
+    ): persona.core.contracts.generated.TodoAskAnswered {
+        require(askId.isNotBlank())
+        val headers = buildMap {
+            operationId?.trim()?.takeIf(String::isNotEmpty)?.let { put(OP_ID_HEADER, it) }
+        }
+        val body = JsonCodec.encodeToJsonElement(persona.core.contracts.generated.TodoAskAnswer.serializer(), answer)
+        return JsonCodec.decodeFromJsonElement(
+            persona.core.contracts.generated.TodoAskAnswered.serializer(),
+            call(path("todos", todoId, "asks", askId, "answer"), "POST", body, slow = true, headers = headers),
+        )
     }
 
     override suspend fun markLaterHandled(questionId: String) {

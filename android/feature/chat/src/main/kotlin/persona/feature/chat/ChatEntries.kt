@@ -394,6 +394,9 @@ fun ChatDestination(
                     terminalPanes = (terminalPanes ?: wiring?.terminalPanes).takeUnless { historyReadOnly },
                     onOpenHomeTerminal = if (historyReadOnly) null else ({ mid, tid ->
                         navigator.navigate(HomeTerminalRoute(machineId = mid, terminal = tid))
+                    }),
+                    onOpenTerminal = if (historyReadOnly) null else (onTerminal ?: {
+                        navigator.navigate(TerminalRoute(it.machineId, it.sessionId))
                     })),
                 renderStyle = style,
                 embedded = embedded, showTopBar = showTopBar,

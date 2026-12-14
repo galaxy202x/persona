@@ -207,12 +207,13 @@ func (d *DB) A2AList(ctx context.Context, owner, machine, session, contextID, st
 	return out, rows.Err()
 }
 
-// A2AUpdate compares the revision observed by the caller. Claims and receipts share
+// A2AUpdate compares the revision observed by the caller and writes the persisted
+// state and next revision back to r. Claims and receipts share
 // that revision with task messages, so a cancel or report cannot erase a send in flight.
 // Entering input/auth wait or a terminal state frees its target and promotes the oldest
 // queued task in the same transaction. A waiting task's answer requeues behind any newer
 // submitted/working task instead of interleaving two turns on the target.
-func (d *DB) A2AUpdate(ctx context.Context, r A2ARow, statusAt time.Time, next *time.Time) (bool, error) {
+func (d *DB) A2AUpdate(ctx context.Context, r *A2ARow, statusAt time.Time, next *time.Time) (bool, error) {
 	var updated bool
 	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
 		if err := lockA2ATarget(ctx, tx, r.TargetMachine, r.TargetSession); err != nil {
@@ -254,6 +255,7 @@ func (d *DB) A2AUpdate(ctx context.Context, r A2ARow, statusAt time.Time, next *
 			return err
 		}
 		updated = true
+		r.Revision++
 		if !a2aTerminalState(r.State) && r.State != "input_required" && r.State != "auth_required" {
 			return nil
 		}

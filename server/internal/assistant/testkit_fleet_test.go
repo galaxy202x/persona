@@ -1360,7 +1360,7 @@ func (m *memA2AStore) A2ACount(ctx context.Context, owner, machine, session, con
 	return len(rows), err
 }
 
-func (m *memA2AStore) A2AUpdate(_ context.Context, r db.A2ARow, _ time.Time, _ *time.Time) (bool, error) {
+func (m *memA2AStore) A2AUpdate(_ context.Context, r *db.A2ARow, _ time.Time, _ *time.Time) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	old, ok := m.rows[r.ID]
@@ -1368,7 +1368,7 @@ func (m *memA2AStore) A2AUpdate(_ context.Context, r db.A2ARow, _ time.Time, _ *
 		return false, nil
 	}
 	r.Revision++
-	m.rows[r.ID] = r
+	m.rows[r.ID] = *r
 	return true, nil
 }
 

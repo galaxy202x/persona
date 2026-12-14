@@ -21,12 +21,15 @@ import persona.core.designsystem.*
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.domain.tasks.AssistantExtra
 import persona.core.domain.tasks.AssistantTaskCards
+import persona.core.domain.tasks.blockedViewAsk
 import persona.core.domain.tasks.decisionOptions
+import persona.core.domain.tasks.isBlockedDecision
 import persona.core.domain.tasks.reviewState
 import persona.core.domain.tasks.todoRuleCard
 
 /** Whether [TaskOwnerDecision] renders a primary action button for this task, so bottom sheet actions demote to secondary. */
 internal fun Todo.hasOwnerPrimaryAction(): Boolean {
+    if (isBlockedDecision) return !isDone && cancelledAt == null
     val active = ask ?: return false
     if (active.outcome == "decide") return !isDone && cancelledAt == null
     return active.askedAt.isNotBlank() && (active.outcome != "decide" || !active.recommend.isNullOrBlank())
@@ -36,7 +39,7 @@ internal fun Todo.hasOwnerPrimaryAction(): Boolean {
  * Suppresses stale or contradictory receipt cards inside Task Detail when the task already displays an active
  * owner acceptance/decision card, while preserving receipt cards and navigation when no owner ask supersedes them.
  */
-internal fun shouldShowTaskReceiptInDetail(todo: Todo): Boolean = todo.ask == null
+internal fun shouldShowTaskReceiptInDetail(todo: Todo): Boolean = todo.ask == null && !todo.isBlockedDecision
 
 /** Acceptance carries the exact round the user read, independently of any later task refresh. */
 @Composable
@@ -47,6 +50,10 @@ internal fun TaskOwnerDecision(
     enabled: Boolean = true,
     onOpen: (() -> Unit)? = null,
 ) {
+    if (todo.isBlockedDecision) {
+        TaskDecisionCard(todo, host, enabled, onOpen)
+        return
+    }
     val ask = todo.ask ?: return
     if (ask.outcome == "decide") {
         TaskDecisionCard(todo, host, enabled, onOpen)
@@ -172,11 +179,26 @@ internal fun TaskDecisionCard(
     onOpen: (() -> Unit)? = null,
     onExpandedChange: ((Boolean) -> Unit)? = null,
 ) {
-    val ask = todo.ask?.takeIf { it.outcome == "decide" } ?: return
     if (todo.isDone || todo.cancelledAt != null) return
+    val viewBlocked = todo.blockedViewAsk()
+    val ask = todo.ask?.takeIf { it.outcome == "decide" || todo.isBlockedDecision }
+        ?: viewBlocked?.let { ownerAsk ->
+            TodoAsk(
+                outcome = "decide",
+                verdict = ownerAsk.text.orEmpty(),
+                question = ownerAsk.text,
+                askedAt = ownerAsk.round.orEmpty(),
+                delivery = ownerAsk.delivery,
+                chosen = ownerAsk.chosen,
+            )
+        }
+        ?: return
     Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
-        if (ask.decisionOptions.isNotEmpty()) TaskDecisionAnswers(todo, ask, host, enabled, onOpen, onExpandedChange)
-        else TaskDecisionRecommendation(todo, ask, host, enabled, onOpen)
+        if (todo.isBlockedDecision || ask.decisionOptions.isNotEmpty()) {
+            TaskDecisionAnswers(todo, ask, host, enabled, onOpen, onExpandedChange)
+        } else {
+            TaskDecisionRecommendation(todo, ask, host, enabled, onOpen)
+        }
         RuleSuggestionLine(todoRuleCard(todo.id, ask.askedAt), ask.suggestion, host.tasks, host.onError, todo.manager, enabled)
     }
 }

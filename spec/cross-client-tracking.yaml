@@ -445,8 +445,8 @@ items:
         status: experiment
         note: Default-off switch in outward-message settings; task details and Agent session information show exact scope and owner-confirmed revocation. Local full-app light/dark desktop/phone verification uses synthetic APIs; deployed transport acceptance remains pending.
       ios:
-        status: gap
-        note: Existing permission card can confirm a scope; dedicated switch and scoped grant panel are pending.
+        status: experiment
+        note: Standing Authorizations exposes the default-off Agent communication switch with owner approval polling on the selected manager. Settings, task details, and Agent session overview show exact active scope and owner-confirmed revocation; deployed transport acceptance remains pending.
       android:
         status: gap
         note: Existing permission card can confirm a scope; dedicated switch and scoped grant panel are pending.
@@ -455,12 +455,20 @@ items:
         note: Settings exposes the default-off switch and owner approval. Task details and Agent session information show grants for that task or exact machine and session, with confirmed revocation on the selected manager. Device and deployed acceptance remain pending.
     exit_bar: Owner accepts the scoped workflow after deployment and mobile settings and revocation surfaces match the server contract.
     evidence:
-      issues: [22464, 29288]
+      issues: [22464, 29288, 31885]
       paths:
         - server/internal/assistant/agent_communication.go
         - server/internal/assistant/agent_communication_test.go
         - web/src/views/settings/OutboundMessages.tsx
         - web/src/views/settings/StandingAuthorizations.tsx
+        - apple/Persona/Views/Assistant/AgentCommunication.swift
+        - apple/Persona/Views/Assistant/AgentCommunicationViews.swift
+        - apple/Persona/Views/Assistant/StandingAuthorizations.swift
+        - apple/Persona/Features/TasksKernel/CoreTaskDetailView.swift
+        - apple/Persona/Views/Todos/TodoDetailView.swift
+        - apple/Persona/Views/Chat/SessionOverviewSheet.swift
+        - apple/PersonaTests/AgentCommunicationTests.swift
+        - apple/PersonaUITests/AgentCommunicationUITests.swift
         - harmony/entry/src/main/ets/core/AgentCommunication.ts
         - harmony/entry/src/main/ets/components/AgentCommunicationScopesCard.ets
         - harmony/entry/src/main/ets/components/PhoneAgentSettingsPage.ets

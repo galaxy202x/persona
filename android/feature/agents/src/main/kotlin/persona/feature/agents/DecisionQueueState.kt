@@ -231,7 +231,7 @@ internal class DecisionQueueState(
     fun selectAllActive(items: List<PendingDecisionItem>) {
         if (submitting) return
         armedBatchKey = null
-        val activeKeys = activeItems(items).map { it.roundKey }.toSet()
+        val activeKeys = activeItems(items).filterNot { it.isBlocked }.map { it.roundKey }.toSet()
         checkedRounds = activeKeys
         choices = choices - activeKeys
     }
@@ -244,7 +244,7 @@ internal class DecisionQueueState(
 
     fun toggleGroupChecked(groupItems: List<PendingDecisionItem>) {
         if (submitting) return
-        val activeKeys = groupItems.map { it.roundKey }.filter { it !in settledRounds }
+        val activeKeys = groupItems.filterNot { it.isBlocked }.map { it.roundKey }.filter { it !in settledRounds }
         if (activeKeys.isEmpty()) return
         armedBatchKey = null
         val allSelected = activeKeys.all { it in checkedRounds }
@@ -270,6 +270,7 @@ internal class DecisionQueueState(
         val settled = settledRounds
         val out = ArrayList<TodoDecisionBatchItem>()
         for (item in items) {
+            if (item.isBlocked) continue
             val key = item.roundKey
             if (key in settled) continue
             val explicit = choices[key]
@@ -462,6 +463,81 @@ internal class DecisionQueueState(
             throw cancelled
         } catch (error: Exception) {
             requestError = error.message?.takeIf(String::isNotBlank) ?: fallbackError
+            return false
+        } finally {
+            submitting = false
+        }
+    }
+
+    suspend fun resendBlocked(
+        item: PendingDecisionItem,
+        items: List<PendingDecisionItem>,
+        fallbackError: String,
+    ): Boolean {
+        val s = source ?: return false
+        val chosen = item.effectiveBlockedChoice ?: return false
+        if (submitting) return false
+        submitting = true
+        requestError = null
+        armedBatchKey = null
+        armedFocusKey = null
+        try {
+            s.resendBlockedDecision(item.todoId, item.askedAt, chosen, item.manager)
+            resultsByRound = resultsByRound + (item.roundKey to TodoDecisionBatchResult(todoId = item.todoId, ok = true))
+            skippedRounds = skippedRounds.filterNot { it == item.roundKey }
+            sessionSubmittedCount += 1
+            val nextQueue = focusQueue(items)
+            focusIndex = if (nextQueue.isEmpty()) 0 else focusIndex.coerceIn(0, nextQueue.lastIndex)
+            s.refreshTodos()
+            return true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            val coded = persona.core.contracts.api.hubCodedFailure(error)
+            val msg = error.message?.takeIf(String::isNotBlank) ?: fallbackError
+            resultsByRound = resultsByRound + (item.roundKey to TodoDecisionBatchResult(
+                todoId = item.todoId,
+                ok = false,
+                status = if (coded?.code == persona.core.domain.tasks.CODE_ANSWER_RECORDED) null else coded?.status,
+                error = msg,
+            ))
+            return false
+        } finally {
+            submitting = false
+        }
+    }
+
+    suspend fun declineBlocked(
+        item: PendingDecisionItem,
+        items: List<PendingDecisionItem>,
+        fallbackError: String,
+    ): Boolean {
+        val s = source ?: return false
+        if (submitting) return false
+        submitting = true
+        requestError = null
+        armedBatchKey = null
+        armedFocusKey = null
+        try {
+            s.declineBlockedDecision(item.todoId, item.askId, item.manager)
+            resultsByRound = resultsByRound + (item.roundKey to TodoDecisionBatchResult(todoId = item.todoId, ok = true))
+            skippedRounds = skippedRounds.filterNot { it == item.roundKey }
+            sessionSubmittedCount += 1
+            val nextQueue = focusQueue(items)
+            focusIndex = if (nextQueue.isEmpty()) 0 else focusIndex.coerceIn(0, nextQueue.lastIndex)
+            s.refreshTodos()
+            return true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            val coded = persona.core.contracts.api.hubCodedFailure(error)
+            val msg = error.message?.takeIf(String::isNotBlank) ?: fallbackError
+            resultsByRound = resultsByRound + (item.roundKey to TodoDecisionBatchResult(
+                todoId = item.todoId,
+                ok = false,
+                status = if (coded?.code == persona.core.domain.tasks.CODE_ANSWER_RECORDED) null else coded?.status,
+                error = msg,
+            ))
             return false
         } finally {
             submitting = false

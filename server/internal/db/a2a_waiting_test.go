@@ -42,14 +42,18 @@ func a2aWaitingTestTransition(t *testing.T, d *DB, row *A2ARow, state, wantState
 		t.Fatalf("encode %s body: %v", row.ID, err)
 	}
 	row.Body = encoded
+	revision := row.Revision
 	now := time.Now().UTC()
 	var next *time.Time
 	if state == "submitted" || state == "working" {
 		next = &now
 	}
-	ok, err := d.A2AUpdate(context.Background(), *row, now, next)
+	ok, err := d.A2AUpdate(context.Background(), row, now, next)
 	if err != nil || !ok {
 		t.Fatalf("update %s to %s: ok=%v err=%v", row.ID, state, ok, err)
+	}
+	if row.State != wantState || row.Revision != revision+1 {
+		t.Fatalf("update %s returned state=%s revision=%d, want %s/%d", row.ID, row.State, row.Revision, wantState, revision+1)
 	}
 	stored, err := d.A2AGet(context.Background(), row.ID)
 	if err != nil || stored == nil {

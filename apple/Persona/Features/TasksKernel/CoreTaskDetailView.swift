@@ -383,6 +383,12 @@ struct CoreTaskDetailView: View {
                 decisions: decisions
             )
 
+            AgentCommunicationGrantsSection(
+                filter: .task(todoID: address.id.rawValue),
+                manager: address.manager.rawValue,
+                api: model.api
+            )
+
             if !row.agents.isEmpty {
                 Section(String(localized: "Linked Agents [Tasks Kernel]")) {
                     ForEach(row.agents, id: \.sessionID) { agent in

@@ -73,6 +73,7 @@ import persona.core.domain.tasks.trayNeedsYou
 import persona.core.domain.tasks.RunningEntry
 import persona.core.domain.tasks.TaskState
 import persona.core.domain.tasks.Interruption
+import persona.core.domain.tasks.isBlockedDecision
 import persona.core.domain.tasks.notDoneReason
 import persona.core.domain.tasks.orphanedLine
 import persona.core.domain.tasks.planTaskOf
@@ -543,7 +544,7 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                                     val row = progressByTodo[todo.id]
                                     val gate = todo.hold?.takeIf { it.unblock == HoldUnblock.User }?.gate
                                     when {
-                                        todo.ask?.outcome == "decide" -> TaskDecisionCard(
+                                        todo.ask?.outcome == "decide" || todo.isBlockedDecision -> TaskDecisionCard(
                                             todo = todo,
                                             host = host,
                                             enabled = enabled,

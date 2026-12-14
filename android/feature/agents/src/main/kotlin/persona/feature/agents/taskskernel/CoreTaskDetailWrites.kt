@@ -42,9 +42,11 @@ import persona.core.contracts.api.TaskAddress
 import persona.core.contracts.generated.TaskID
 import persona.core.contracts.generated.TodoAskAnswer
 import persona.core.contracts.generated.TodoAskAnswerOutcome
+import persona.core.designsystem.BlockedRoundSection
 import persona.core.designsystem.FeedbackStyle
 import persona.core.designsystem.GroupPosition
 import persona.core.designsystem.InlineTone
+import persona.core.domain.tasks.blockedChoice
 import persona.core.designsystem.JButton
 import persona.core.designsystem.JButtonKind
 import persona.core.designsystem.JButtonSize
@@ -104,10 +106,13 @@ internal fun CoreTaskAskCard(
     onAnswerAsk: (String, TodoAskAnswer) -> Unit,
     onAnswerAskText: suspend (String, String) -> Boolean,
     onDismissDecision: () -> Unit,
+    onOpenTerminal: (() -> Unit)? = null,
+    blockedDialog: String? = null,
 ) {
     val askedAt = ask.askedAt.takeIf(String::isNotBlank) ?: return
     val decisionAskId = CoreTaskDetailFormat.decisionAskId(ask)
     val isDecisionAsk = ask.outcome == "decide" && decisionAskId != null
+    val blockedChoice = ask.blockedChoice
     val prompt = ask.headline?.takeIf(String::isNotBlank)
         ?: ask.question?.takeIf(String::isNotBlank)
         ?: ask.verdict.takeIf(String::isNotBlank)
@@ -128,7 +133,28 @@ internal fun CoreTaskAskCard(
             ask.detail?.takeIf(String::isNotBlank)?.let { detail ->
                 Text(text = detail, style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink2)
             }
-            if (canWrite) {
+            if (blockedChoice != null) {
+                BlockedRoundSection(
+                    chosen = blockedChoice,
+                    dialog = blockedDialog,
+                    enabled = canWrite && !busy,
+                    sendingAgain = busy,
+                    onSendAgain = if (canWrite) {
+                        {
+                            if (isDecisionAsk && decisionAskId != null) {
+                                onAnswerAsk(decisionAskId, TodoAskAnswer(option = blockedChoice))
+                            } else {
+                                onAccept(CoreTaskAccept(askedAt = askedAt, option = blockedChoice))
+                            }
+                        }
+                    } else null,
+                    onOpenTerminal = onOpenTerminal,
+                    onDontHandle = if (canWrite && decisionAskId != null) {
+                        { onAnswerAsk(decisionAskId, TodoAskAnswer(outcome = TodoAskAnswerOutcome.DECLINE)) }
+                    } else null,
+                    testTagPrefix = "core-detail-ask-blocked",
+                )
+            } else if (canWrite) {
                 val options = ask.options.orEmpty()
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),

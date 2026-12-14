@@ -28,6 +28,7 @@ import persona.core.navigation.CoreTasksRoute
 import persona.core.navigation.Navigator
 import persona.core.navigation.PersonalTodoDetailRoute
 import persona.core.navigation.PersonalTodosRoute
+import persona.core.navigation.TerminalRoute
 import persona.feature.agents.AgentsDependencies
 
 /**
@@ -209,6 +210,10 @@ fun TasksKernelCoreDetailHost(
         sessions = sessions,
         loadLaunchers = loadLaunchers,
         standingAuthorizations = standingSource,
+        onOpenTerminal = { key ->
+            val scoped = scopeSessionKeyForHubGroup(key, managerGroup)
+            navigator.navigate(TerminalRoute(scoped.machineId, scoped.sessionId))
+        },
     )
 }
 
@@ -324,6 +329,10 @@ fun TasksKernelPersonalDetailHost(
             sessions = sessions,
             loadLaunchers = loadLaunchers,
             standingAuthorizations = standingSource,
+            onOpenTerminal = { key ->
+                val scoped = scopeSessionKeyForHubGroup(key, managerGroup)
+                navigator.navigate(TerminalRoute(scoped.machineId, scoped.sessionId))
+            },
         )
         return
     }

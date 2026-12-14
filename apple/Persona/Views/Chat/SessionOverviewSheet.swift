@@ -297,6 +297,11 @@ struct SessionOverviewSheet: View {
                 AlwaysGrantsSection(page: grants, conversation: key.sessionID, api: model.api(key.group))
             } else {
                 DelegatedHistorySection(page: delegatedHistory, key: key, manager: liveSession?.manager, api: model.api(key.group))
+                AgentCommunicationGrantsSection(
+                    filter: .agent(machineID: key.machineID, sessionID: key.sessionID),
+                    manager: liveSession?.manager,
+                    api: model.api(key.group)
+                )
             }
             Section {
                 copyButton(String(localized: "Copy Session ID [Chat View e63671]"), symbol: Theme.Icon.id,

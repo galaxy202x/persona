@@ -903,6 +903,69 @@ class TasksStore(
         )
     }
 
+    override suspend fun resendBlockedDecision(
+        todoId: String,
+        askedAt: String,
+        chosen: String,
+        manager: String?,
+    ): persona.core.contracts.api.TaskAnswerDelivery {
+        val resolvedManager = manager ?: _todos.value.firstOrNull { it.id == todoId }?.manager
+        val delivery = withManager(resolvedManager) {
+            api.answerTaskWithDelivery(todoId, askedAt, persona.core.contracts.api.AskAnswer.Option(chosen))
+        }
+        synchronized(todosLock) {
+            if (askedAt.isNotBlank()) acceptedAsks += todoId to askedAt
+            _todos.update { rows ->
+                rows.map { row ->
+                    if (row.id != todoId) row
+                    else {
+                        val remainingViewAsks = row.view?.asks?.filterNot { it.isBlockedDelivery }
+                        row.copy(
+                            ask = if (row.ask?.askedAt == askedAt || row.ask?.isBlockedDelivery == true) null else row.ask,
+                            view = row.view?.copy(asks = remainingViewAsks?.takeIf { it.isNotEmpty() }),
+                        )
+                    }
+                }
+            }
+        }
+        reloadTodos()
+        return delivery
+    }
+
+    override suspend fun declineBlockedDecision(
+        todoId: String,
+        askId: String,
+        manager: String?,
+    ): persona.core.contracts.generated.TodoAskAnswered {
+        val resolvedManager = manager ?: _todos.value.firstOrNull { it.id == todoId }?.manager
+        val reply = withManager(resolvedManager) {
+            api.answerAsk(
+                todoId = todoId,
+                askId = askId,
+                answer = persona.core.contracts.generated.TodoAskAnswer(
+                    outcome = persona.core.contracts.generated.TodoAskAnswerOutcome.DECLINE,
+                ),
+                operationId = java.util.UUID.randomUUID().toString(),
+            )
+        }
+        synchronized(todosLock) {
+            _todos.update { rows ->
+                rows.map { row ->
+                    if (row.id != todoId) row
+                    else {
+                        val remainingViewAsks = row.view?.asks?.filterNot { it.id == askId || it.isBlockedDelivery }
+                        row.copy(
+                            ask = if (row.ask?.isBlockedDelivery == true) null else row.ask,
+                            view = row.view?.copy(asks = remainingViewAsks?.takeIf { it.isNotEmpty() }),
+                        )
+                    }
+                }
+            }
+        }
+        reloadTodos()
+        return reply
+    }
+
     override suspend fun decisionGroups(): TodoDecisionGroupsResponse? = try {
         api.todoDecisionGroups()
     } catch (e: CancellationException) {
@@ -1477,26 +1540,108 @@ class TasksStore(
 
     /**
      * Answers a decision's round as the owner read it (#3804): one of its options, or a fixed response. [onDone] hears
-     * whether the hub took it; a round answered elsewhere meanwhile (409) is not an error: it took nothing, and the
-     * to-dos are read again. An option ends the decision, so its ask goes at once; a fixed response leaves it to the hub.
+     * whether the hub took it; a stale round answered elsewhere (409 `ask_stale` / plain 409) is not an error, whereas
+     * 409 `answer_recorded` (`delivered: "none"`, #25534) is always surfaced to [onError] with the hub's message.
      */
     fun answerTask(todo: Todo, answer: persona.core.contracts.api.AskAnswer, onError: (Throwable) -> Unit,
         onChanged: () -> Unit, onDone: (taken: Boolean) -> Unit) {
-        val ask = todo.ask ?: return
-        if (ask.askedAt.isBlank()) return
+        answerTaskWithDelivery(todo, answer, onError, onChanged) { taken, _ -> onDone(taken) }
+    }
+
+    /**
+     * Answers a decision's round and reports its delivery settlement ([persona.core.contracts.api.TaskAnswerDelivery])
+     * alongside whether the hub took it (`taken == false` only for a stale round, never for 409 `answer_recorded`).
+     */
+    fun answerTaskWithDelivery(
+        todo: Todo,
+        answer: persona.core.contracts.api.AskAnswer,
+        onError: (Throwable) -> Unit,
+        onChanged: () -> Unit,
+        onDone: (taken: Boolean, delivery: persona.core.contracts.api.TaskAnswerDelivery) -> Unit,
+    ) {
+        val ask = todo.ask
+        val askedAt = todo.blockedDecisionRound() ?: ask?.askedAt?.takeIf(String::isNotBlank) ?: return
         act("accept:${todo.id}", onError) {
-            if (_todos.value.firstOrNull { it.id == todo.id }?.ask != ask) { onChanged(); return@act }
-            val taken = try {
-                withManager(todo.manager) { api.answerTask(todo.id, ask.askedAt, answer) }
-                true
-            } catch (error: Throwable) {
-                if (error is CancellationException || hubCodedFailure(error)?.status != 409) throw error
-                false
+            val current = _todos.value.firstOrNull { it.id == todo.id }
+            if (ask != null && current?.ask != ask && current?.blockedDecisionRound() != askedAt) {
+                onChanged(); return@act
             }
-            onDone(taken)
+            val (taken, delivery) = try {
+                val settled = withManager(todo.manager) { api.answerTaskWithDelivery(todo.id, askedAt, answer) }
+                true to settled
+            } catch (error: Throwable) {
+                if (error is CancellationException || !isStaleAskConflict(error)) throw error
+                false to persona.core.contracts.api.TaskAnswerDelivery.Delivered
+            }
+            onDone(taken, delivery)
             if (taken && answer is persona.core.contracts.api.AskAnswer.Option) synchronized(todosLock) {
-                acceptedAsks += todo.id to ask.askedAt
-                _todos.update { rows -> rows.map { if (it.id == todo.id && it.ask == ask) it.copy(ask = null) else it } }
+                acceptedAsks += todo.id to askedAt
+                _todos.update { rows ->
+                    rows.map { row ->
+                        if (row.id == todo.id && (row.ask == ask || row.blockedDecisionRound() == askedAt)) {
+                            val remainingViewAsks = row.view?.asks?.filterNot { it.isBlockedDelivery }
+                            row.copy(
+                                ask = null,
+                                view = row.view?.copy(asks = remainingViewAsks?.takeIf { it.isNotEmpty() }),
+                            )
+                        } else row
+                    }
+                }
+            }
+            reloadTodos()
+        }
+    }
+
+    /**
+     * Don't handle on a blocked round (#25534): submits `{"outcome": "decline"}` to the asks route
+     * (`POST /api/v1/todos/{id}/asks/{ask}/answer`), handing the recorded answer to the supervisor (`200 answered`,
+     * `delivered: "none"`) and removing the round from the asks. Never swallows 409 `answer_recorded`.
+     */
+    fun declineBlockedAsk(
+        todo: Todo,
+        onError: (Throwable) -> Unit,
+        onChanged: () -> Unit = {},
+        onDone: (taken: Boolean, reply: persona.core.contracts.generated.TodoAskAnswered?) -> Unit = { _, _ -> },
+    ) {
+        val askId = todo.blockedDecisionAskId() ?: return
+        val askedAt = todo.blockedDecisionRound().orEmpty()
+        val ask = todo.ask
+        act("accept:${todo.id}", onError) {
+            val current = _todos.value.firstOrNull { it.id == todo.id }
+            if (current != null && current.blockedDecisionAskId() != askId) {
+                onChanged(); return@act
+            }
+            val (taken, reply) = try {
+                val res = withManager(todo.manager) {
+                    api.answerAsk(
+                        todoId = todo.id,
+                        askId = askId,
+                        answer = persona.core.contracts.generated.TodoAskAnswer(
+                            outcome = persona.core.contracts.generated.TodoAskAnswerOutcome.DECLINE,
+                        ),
+                        operationId = java.util.UUID.randomUUID().toString(),
+                    )
+                }
+                true to res
+            } catch (error: Throwable) {
+                if (error is CancellationException || !isStaleAskConflict(error)) throw error
+                false to null
+            }
+            onDone(taken, reply)
+            if (taken) synchronized(todosLock) {
+                if (askedAt.isNotBlank()) acceptedAsks += todo.id to askedAt
+                _todos.update { rows ->
+                    rows.map { row ->
+                        if (row.id != todo.id) row
+                        else {
+                            val remainingViewAsks = row.view?.asks?.filterNot { it.id == askId || it.isBlockedDelivery }
+                            row.copy(
+                                ask = if (row.ask == ask || row.ask?.isBlockedDelivery == true) null else row.ask,
+                                view = row.view?.copy(asks = remainingViewAsks?.takeIf { it.isNotEmpty() }),
+                            )
+                        }
+                    }
+                }
             }
             reloadTodos()
         }
@@ -1608,8 +1753,9 @@ class TasksStore(
         return true
     }
 
-    /** 409 / 404 are terminal answers, not a retry that could repeat a completed action. */
+    /** 409 (except `answer_recorded`) / 404 are terminal answers, not a retry that could repeat a completed action. */
     private fun briefActionTerminal(key: String, error: Throwable): Boolean {
+        if (isAnswerRecordedConflict(error)) return false
         val outcome = when (hubCodedFailure(error)?.status) {
             409 -> BriefOutcome.AlreadyHandled
             404 -> BriefOutcome.HubTooOld
