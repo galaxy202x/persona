@@ -647,7 +647,7 @@ describe("an older hub and the new-conversation page", () => {
     // An older node's display placeholder means the launcher's default, never a model ID or English row label.
     expect(newModels.some(([id, name]) => id === "默认" || name === "默认")).toBe(false);
     expect(mainProviders.flatMap((p) => p.models ?? []).some((m) => m.id === "默认" || m.name === "默认")).toBe(false);
-    expect(panel.props!.state.current).toBeNull();
+    expect(panel.props!.state.current).toEqual({ provider: "runtime", model: "default", effort: "high" });
     expect(calls.every((c) => !c.url.includes("/launchers?") || c.url.includes("purpose=assistant"))).toBe(true);
   });
 });

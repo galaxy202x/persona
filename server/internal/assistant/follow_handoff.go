@@ -47,9 +47,9 @@ func (s *Service) followHandoff(ctx context.Context, machine, sid string, p map[
 	row, known := s.session(ctx, machine, sid)
 	text, _ := p["text"].(string)
 	now := time.Now()
-	req, ok := convswitch.PlanFollowHandoff(machine, sid, row, known, c, b,
-		sharedelegation.HasOwnerMessageContent(text, p["images"]), now, &s.logical.handoffs,
-		func(on, l string) string { return s.models().LauncherAgent(models.WithUnhidden(ctx, l), on, l) })
+	req, ok := convswitch.PlanFollowHandoffWithSource(machine, sid, row, known, c, b, sharedelegation.HasOwnerMessageContent(text, p["images"]), now, &s.logical.handoffs,
+		func(on, l string) string { return s.models().LauncherAgent(models.WithUnhidden(ctx, l), on, l) },
+		func(on, l string) string { return s.models().LauncherRuntimeSource(models.WithUnhidden(ctx, l), on, l) })
 	if !ok {
 		return false
 	}

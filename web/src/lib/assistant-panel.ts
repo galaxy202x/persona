@@ -11,11 +11,11 @@
 import { t } from "../i18n";
 import { modelQuotaReason } from "./quota";
 import { agentId, agentName, providerAgent } from "./agent-kind";
-import { assistantEngineId } from "./assistant-execution";
+import { assistantEngineId, isRuntimeLauncher } from "./assistant-execution";
 import { explicitLauncherModel } from "./compatibility";
 import { isExecutionProviderId } from "./execution-id";
-import { followedModel, type AssistantSetup } from "./assistant-models";
-import { ALL_EFFORTS, defaultModel, effortOfModel, modelName, typedModelOffered, type AgentModel, type LauncherDefault, type LauncherModels } from "./launcher-models";
+import { canonicalLauncher, followedModel, type AssistantSetup } from "./assistant-models";
+import { ALL_EFFORTS, defaultModel, effortOfModel, LAUNCHER_DEFAULT_MODEL_ID, modelName, typedModelOffered, type AgentModel, type LauncherDefault, type LauncherModels } from "./launcher-models";
 import { launcherSupervisionPolicy } from "./launcher-supervision";
 import { validModelId } from "./model-id";
 import { modelRowDescription } from "./model-copy";
@@ -86,9 +86,10 @@ export function assistantPanel(setup: AssistantSetup, info: AssistantLaunchers |
     const kind = agentId(providerAgent(l.agent_type || l.agent || "claude", l.name));
     const normalizedKind = assistantEngineId(kind);
     const e = listOf(l.name);
-    const isDefault = Boolean(def?.provider && def.provider === l.name);
+    const isDefault = Boolean(def?.provider && canonicalLauncher(def.provider) === canonicalLauncher(l.name));
     const configuredModel = explicitLauncherModel(l.model);
     const configured = (isDefault && explicitLauncherModel(def?.model)) || configuredModel;
+    const followed = e.list?.locked ? undefined : followedModel(def, l.name);
     const { defaultRuns, rows } = followDefault(e.list, kind, l.name, configuredModel);
     const p: PanelProvider = { id: l.name, name: providerTitle(l), engine: kind, models: null, isDefault, defaultModel: defaultRuns || undefined };
     if (e.error) p.error = e.error;
@@ -99,6 +100,10 @@ export function assistantPanel(setup: AssistantSetup, info: AssistantLaunchers |
       if (e.list?.locked) models = models.filter((m) => m.id === defaultModel(e.list?.models ?? [])?.id);
       // no list to read (a direct API the computer can't ask, an older hub): the model it is configured with
       if (!models.length && configured && validModelId(configured)) models = [{ id: configured, name: modelLabel(configured), efforts: kind === "claude" ? ALL_EFFORTS : [] }];
+      // a runtime launcher with no model list and no configured model still offers its own default so it can be chosen (#31512)
+      if (!models.length && !configured && isRuntimeLauncher(l)) {
+        models = [followDefaultRow({ id: LAUNCHER_DEFAULT_MODEL_ID, name: t("ui-modelpanel.default_row"), efforts: [] }, defaultRuns, { own: !followed, setting: Boolean(followed) })];
+      }
       p.models = models.map((m) => {
         const unavailable = modelQuotaReason(e.list, m.id);
         return unavailable ? { ...m, unavailable } : m;
@@ -134,7 +139,8 @@ export function assistantPanel(setup: AssistantSetup, info: AssistantLaunchers |
   const own = providers.find((p) => p.id === setup.provider);
   const row = own?.models && !isExecutionProviderId(setup.provider) ? currentModelRow(listOf(setup.provider).list?.models ?? [], setup.model) : undefined;
   const launcherModel = explicitLauncherModel(launchers.find((l) => l.name === setup.provider)?.model);
-  const model = (setup.runtime || setup.channel ? setup.model : undefined) ?? row?.id ?? setup.model ?? (launcherModel && validModelId(launcherModel) ? launcherModel : undefined);
+  const fallbackDefault = own?.models?.find((m) => m.id === LAUNCHER_DEFAULT_MODEL_ID && m.providerDefault)?.id;
+  const model = (setup.runtime || setup.channel ? setup.model : undefined) ?? row?.id ?? setup.model ?? (launcherModel && validModelId(launcherModel) ? launcherModel : undefined) ?? fallbackDefault;
   if (o.speeds?.length && model && own?.models) own.models = own.models.map((m) => (m.id === model ? { ...m, speeds: o.speeds } : m));
   const startSpeeds = o.starting ? own?.models?.find((m) => m.id === model)?.speeds : undefined;
   const speed = o.starting ? startSpeeds && (startSpeeds.some(({ id }) => id === setup.speed) ? setup.speed : "standard") : setup.speed;

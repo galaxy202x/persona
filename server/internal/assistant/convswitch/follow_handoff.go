@@ -60,13 +60,14 @@ func (f *FollowHandoffs) Note(sid, target string, now time.Time, failed bool) {
 }
 
 // followSource is what a conversation currently executes on when deciding whether a default change requires a
-// cross-agent handoff.
+// cross-agent or cross-runtime handoff.
 type followSource struct {
-	epoch      int64
-	machine    string
-	launcher   string
-	engineKind string
-	external   bool
+	epoch         int64
+	machine       string
+	launcher      string
+	engineKind    string
+	runtimeSource string
+	external      bool
 }
 
 // resolveFollowSource determines the conversation's active execution identity. For a multi-stage conversation
@@ -85,12 +86,14 @@ func resolveFollowSource(machine string, row proto.Session, known bool, c *db.Lo
 			if kind == "" && a.Launcher != "" && !external && launcherAgent != nil {
 				kind = models.AssistantKind(launcherAgent(execMachine, a.Launcher))
 			}
+			_, runtimeSource, _ := strings.Cut(a.Engine, "|runtime:")
 			return followSource{
-				epoch:      c.Epoch,
-				machine:    execMachine,
-				launcher:   a.Launcher,
-				engineKind: kind,
-				external:   external,
+				epoch:         c.Epoch,
+				machine:       execMachine,
+				launcher:      a.Launcher,
+				engineKind:    kind,
+				runtimeSource: runtimeSource,
+				external:      external,
 			}, true
 		}
 	}
@@ -105,12 +108,17 @@ func resolveFollowSource(machine string, row proto.Session, known bool, c *db.Lo
 	if agent == "" && row.SourceKind != proto.SourceRuntime {
 		agent = "claude"
 	}
+	var runtimeSource string
+	if row.SourceKind == proto.SourceRuntime {
+		runtimeSource = row.SourceInstanceID
+	}
 	return followSource{
-		epoch:      epoch,
-		machine:    machine,
-		launcher:   row.Launcher,
-		engineKind: models.AssistantKind(agent),
-		external:   proto.IsExternalLauncher(row.Launcher),
+		epoch:         epoch,
+		machine:       machine,
+		launcher:      row.Launcher,
+		engineKind:    models.AssistantKind(agent),
+		runtimeSource: runtimeSource,
+		external:      proto.IsExternalLauncher(row.Launcher),
 	}, true
 }
 
@@ -118,6 +126,13 @@ func resolveFollowSource(machine string, row proto.Session, known bool, c *db.Lo
 // conversation currently runs another kind of agent, has owner message content, is not on an external adapter, and is
 // not held back by a recent failure.
 func PlanFollowHandoff(machine, sid string, row proto.Session, known bool, c *db.LogicalConversation, binding assistantwire.ModelBinding, hasContent bool, now time.Time, handoffs *FollowHandoffs, launcherAgent func(execMachine, launcher string) string) (LogicalSwitchRequest, bool) {
+	return PlanFollowHandoffWithSource(machine, sid, row, known, c, binding, hasContent, now, handoffs, launcherAgent, nil)
+}
+
+// PlanFollowHandoffWithSource extends PlanFollowHandoff to also hand off across same-engine runtime connection
+// boundaries (for example, a native Claude session following a runtime-sourced Claude default, or switching between
+// distinct runtime instances).
+func PlanFollowHandoffWithSource(machine, sid string, row proto.Session, known bool, c *db.LogicalConversation, binding assistantwire.ModelBinding, hasContent bool, now time.Time, handoffs *FollowHandoffs, launcherAgent, launcherRuntimeSource func(execMachine, launcher string) string) (LogicalSwitchRequest, bool) {
 	if !hasContent {
 		return LogicalSwitchRequest{}, false
 	}
@@ -134,8 +149,17 @@ func PlanFollowHandoff(machine, sid string, row proto.Session, known bool, c *db
 		targetAgent = launcherAgent(src.machine, target)
 	}
 	theirs := models.AssistantKind(targetAgent)
-	if theirs == "" || src.engineKind == theirs {
+	if theirs == "" {
 		return LogicalSwitchRequest{}, false
+	}
+	if src.engineKind == theirs {
+		if launcherRuntimeSource == nil {
+			return LogicalSwitchRequest{}, false
+		}
+		targetRuntime := launcherRuntimeSource(src.machine, target)
+		if src.runtimeSource == targetRuntime {
+			return LogicalSwitchRequest{}, false
+		}
 	}
 	if handoffs != nil && handoffs.Held(sid, target, now) {
 		return LogicalSwitchRequest{}, false

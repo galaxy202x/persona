@@ -123,10 +123,12 @@ export interface PickStripProps {
   setup: AssistantSetup;
   named: string;
   onBack?: () => void;
+  /** Switches a default-following chat kept on its running connection (`source === "own"`) to its configured default. */
+  onFollowDefault?: () => void;
 }
 
-/** The strip on top: where the setup comes from and, for a pick, the way back. */
-export function PickStrip({ chat, setup, named, onBack }: PickStripProps) {
+/** The strip on top: where the setup comes from and, for a pick or a default-following chat kept on its running connection, the way back. */
+export function PickStrip({ chat, setup, named, onBack, onFollowDefault }: PickStripProps) {
   const text = !chat.session
     ? t("chat-modelpill.header_new", { setup: named })
     : setup.source === "pick"
@@ -136,12 +138,14 @@ export function PickStrip({ chat, setup, named, onBack }: PickStripProps) {
         : t("chat-modelpill.header_own", { setup: named });
   // the main chat and the new one go back to the default; another chat's pick is undone (it then keeps what it runs)
   const back = chat.session && !(chat.followsDefault ?? chat.isMain) ? t("chat-modelpill.undo_pick") : t("chat-modelpill.follow_default");
+  const action = setup.source === "pick" ? onBack : setup.source === "own" ? onFollowDefault : undefined;
+  const actionLabel = setup.source === "pick" ? back : t("chat-modelpill.follow_default");
   return (
     <div data-pick-strip={setup.source} className="flex min-w-0 items-baseline gap-2 border-b border-line px-3.5 py-2 text-label leading-[1.45] text-ink-2">
       <span className="min-w-0 flex-1 break-words">{text}</span>
-      {setup.source === "pick" && onBack && (
-        <button type="button" onClick={onBack} className="shrink-0 font-medium whitespace-nowrap text-accent-ink hover:underline">
-          {back}
+      {action && (
+        <button type="button" onClick={action} className="shrink-0 font-medium whitespace-nowrap text-accent-ink hover:underline">
+          {actionLabel}
         </button>
       )}
     </div>
@@ -622,7 +626,7 @@ function AssistantModelPanelView({
       const display = pillModel(selected, pick.model);
       setDestination({
         engine: targetEngine, provider: candidateLauncher, launcherName,
-        model: display.model || t("chat-modelpill.default_model"),
+        model: display.model || provider?.defaultModel || t("chat-modelpill.default_model"),
         effort: pick.effort || display.effort || selected?.default_effort,
       });
       setTargetMachineId(executionMachineId(s));
@@ -956,6 +960,35 @@ function AssistantModelPanelView({
     <VerdictNote verdict={activeVerdict} catalog={exec.catalog} busy={switching || restoring} onReplace={handleAlternative} />
   ) : undefined;
 
+  const effectiveDef = chat.def === undefined ? info?.def : chat.def;
+  const defaultProviderId = effectiveDef?.provider || chat.config || "";
+  const defaultProvider = defaultProviderId
+    ? providers.find(
+        (p) =>
+          p.id === defaultProviderId ||
+          (!isExecutionProviderId(p.id) &&
+            !isExecutionProviderId(defaultProviderId) &&
+            canonicalLauncher(p.id) === canonicalLauncher(defaultProviderId)),
+      )
+    : undefined;
+  const followDefaultOwn =
+    chat.session &&
+    (chat.followsDefault ?? chat.isMain) &&
+    setup.source === "own" &&
+    defaultProvider &&
+    !defaultProvider.unavailable &&
+    canonicalLauncher(defaultProvider.id) !== canonicalLauncher(setup.provider)
+      ? () => {
+          const route = parseExecutionProviderId(defaultProvider.id);
+          const pick: ModelPick = route
+            ? { launcher: "", runtime: route.runtime, channel: route.channel }
+            : { launcher: defaultProvider.id };
+          void apply(pick, defaultProvider.id).then((ok) => {
+            if (ok) onClose();
+          });
+        }
+      : undefined;
+
   const panelProps: ModelPanelProps = {
     anchor,
     held: Boolean(switchPick),
@@ -986,7 +1019,7 @@ function AssistantModelPanelView({
             <div>{t("chat-modelpanel.switch_current", { name: currentEngine === launcherName ? named : [currentEngine, named].join(" · ") })}</div>
             <div className="font-medium text-accent-ink">{t("chat-modelpanel.switch_pending", { name: switchSummary(pendingSwitch) })}</div>
           </div>
-        ) : <PickStrip chat={chat} setup={setup} named={named} onBack={back} />}
+        ) : <PickStrip chat={chat} setup={setup} named={named} onBack={back} onFollowDefault={followDefaultOwn} />}
         {canPin && chat.kept && chat.session?.model_pick && (
           <PinRow pinned={Boolean(chat.session.model_pick.pinned)} busy={pinBusy} onChange={(next) => void togglePin(next)} />
         )}

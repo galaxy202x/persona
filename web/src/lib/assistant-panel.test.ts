@@ -707,3 +707,63 @@ it("keeps High disabled while its quota awaits verification", () => {
   expect(rows?.[0].unavailable).toBe(t("ui-modelpanel.quota_pending"));
   expect(rows?.[1].unavailable).toBe(t("ui-modelpanel.quota_exhausted"));
 });
+
+describe("runtime launcher without a model list (#31512)", () => {
+  const sharedFixture: AssistantLaunchers = {
+    launchers: [
+      { name: "runtime", source: "runtime", agent: "claude", assistant: true, model: "默认" },
+      { name: "codex-gw", source: "persona", agent: "codex", model: "gpt-5.5" },
+      { name: "team-api", source: "persona", agent: "claude", model: "claude-sonnet-4-5" },
+    ],
+    def: { provider: "runtime" },
+    unavailable: [],
+  };
+  const fixtureLists: Record<string, ModelList> = {
+    runtime: { list: { agent: "claude", models: [] } },
+    "codex-gw": { list: { agent: "codex", models: [] } },
+    "team-api": { list: { agent: "claude", models: [] } },
+  };
+  const fixtureListOf = (name: string) => fixtureLists[name] ?? {};
+
+  it("synthesizes a pickable Default model row for a runtime launcher with an empty model list and placeholder model", () => {
+    const main = chat({
+      isMain: true,
+      followsDefault: true,
+      session: session({ launcher: "claude", agent: "claude", model: "opus", effort: "high" }),
+    });
+    const setup = assistantSetup(main, sharedFixture);
+    expect(setup).toEqual({ provider: "claude", model: "opus", effort: "high", source: "own" });
+
+    const { providers, state } = assistantPanel(setup, sharedFixture, fixtureListOf, { running: true, engine: "claude", switching: true });
+    const runtime = providers.find((p) => p.id === "runtime")!;
+    expect(runtime.isDefault).toBe(true);
+    expect(runtime.unavailable).toBeUndefined();
+    expect(runtime.models).toEqual([
+      {
+        id: "default",
+        name: t("ui-modelpanel.default_row"),
+        description: t("ui-modelpanel.desc_use_default"),
+        providerDefault: true,
+        efforts: [],
+      },
+    ]);
+    // Selecting the runtime Default row produces a model-less launcher pick that triggers the connection switch.
+    expect(assistantPickOf({ provider: "runtime", model: "default" }, fixtureLists.runtime.list, state.current)).toEqual({ launcher: "runtime" });
+    const sections = panelSections({ providers, state, view: { kind: "provider", provider: "runtime" }, query: "", favorites: [], recent: [], overrides: {} });
+    expect(sections).toHaveLength(1);
+    expect(sections[0].rows.map((r) => [r.provider.id, r.model.id])).toEqual([["runtime", "default"]]);
+  });
+
+  it("highlights the synthesized Default row as current when the conversation already runs on that runtime launcher", () => {
+    const onRuntime = chat({
+      isMain: true,
+      followsDefault: true,
+      session: session({ launcher: "runtime", agent: "claude", source_kind: "runtime", source_instance_id: "runtime", model: undefined, effort: undefined }),
+    });
+    const setup = assistantSetup(onRuntime, sharedFixture);
+    expect(setup).toEqual({ provider: "runtime", model: undefined, effort: undefined, source: "default" });
+    const { state } = assistantPanel(setup, sharedFixture, fixtureListOf, { running: true, engine: "claude", switching: true });
+    expect(state.current).toEqual({ provider: "runtime", model: "default" });
+    expect(assistantPickOf({ provider: "runtime", model: "default" }, fixtureLists.runtime.list, state.current)).toBeNull();
+  });
+});
