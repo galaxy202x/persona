@@ -82,7 +82,7 @@ func (st *a2aStoreMem) A2AList(context.Context, string, string, string, string, 
 func (st *a2aStoreMem) A2ACount(context.Context, string, string, string, string, string, *time.Time) (int, error) {
 	return st.taskCount(), nil
 }
-func (st *a2aStoreMem) A2AUpdate(_ context.Context, row db.A2ARow, _ time.Time, _ *time.Time) (bool, error) {
+func (st *a2aStoreMem) A2AUpdate(_ context.Context, row *db.A2ARow, _ time.Time, _ *time.Time) (bool, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	cur, ok := st.rows[row.ID]
@@ -90,7 +90,7 @@ func (st *a2aStoreMem) A2AUpdate(_ context.Context, row db.A2ARow, _ time.Time, 
 		return false, nil
 	}
 	row.Revision++
-	st.rows[row.ID] = row
+	st.rows[row.ID] = *row
 	return true, nil
 }
 func (st *a2aStoreMem) A2AClaim(context.Context, int) ([]db.A2ARow, error) { return nil, nil }
