@@ -167,8 +167,9 @@ func (n *Node) superviseRound(ctx context.Context, r *roundResult, id string, p 
 	}
 	version := ""
 	if p != nil && p.alive() {
+		subagentBusy := p.agent == "claude" && n.hasRunningSubagent(id)
 		p.mu.Lock()
-		busy := p.workingLocked()
+		busy := p.workingLocked() || subagentBusy
 		other := p.agent != "claude"
 		version = p.claudeVersion
 		p.mu.Unlock()
@@ -298,12 +299,13 @@ func (p *assistantProc) quiet() time.Duration {
 func (n *Node) stopSettled(ctx context.Context, p *assistantProc) bool {
 	deadline := time.Now().Add(assistantSettle)
 	for {
+		subagentActive := p.agent == "claude" && p.alive() && n.hasRunningSubagent(p.id)
 		n.mu.Lock()
 		hookActive := n.hookFlights.active(p.id)
 		recovering := n.recoveries[p.id] != nil
 		p.mu.Lock()
 		alive, current := p.alive(), n.procs[p.id] == p
-		working := alive && (p.workingLocked() || len(p.controls) > 0 || recovering || hookActive)
+		working := alive && (p.workingLocked() || subagentActive || len(p.controls) > 0 || recovering || hookActive)
 		wait := assistantSettle - p.quiet()
 		stop := !alive || current && !working && wait <= 0
 		if stop && current {
@@ -345,15 +347,16 @@ func (n *Node) settleSoon(p *assistantProc) {
 // conversation's next message starts a process with every tool (assistantSend). Under the conversation's assistantLife
 // lock, as a send replaces a process; stopSettled looks again.
 func (n *Node) roundSettled(p *assistantProc) {
+	subagentActive := p.agent == "claude" && p.alive() && n.hasRunningSubagent(p.id)
 	p.mu.Lock()
 	if !p.alive() {
 		p.settleArmed = false
 		p.mu.Unlock()
 		return
 	}
-	if !p.settledLocked() {
+	if !p.settledLocked() || subagentActive {
 		wait := assistantSettle // working: what ends it may print nothing (a recovery giving up, a compaction timing out)
-		if !p.workingLocked() {
+		if !p.workingLocked() && !subagentActive {
 			wait -= p.quiet()
 		}
 		p.mu.Unlock()

@@ -49,8 +49,8 @@ func TestBusyRefusalDistinguishesBackgroundTasksTurnAndCompacting(t *testing.T) 
 		p := &assistantProc{
 			tasks: []string{longDesc, "tail server logs"},
 			taskDetails: []assistantBackgroundTask{
-				{id: "t1", kind: proto.BackgroundTaskKindShell, description: longDesc, startedAt: started},
-				{id: "t2", kind: proto.BackgroundTaskKindMonitor, description: "tail server logs", startedAt: started.Add(5 * time.Minute)},
+				{ID: "t1", Kind: proto.BackgroundTaskKindShell, Description: longDesc, StartedAt: started},
+				{ID: "t2", Kind: proto.BackgroundTaskKindMonitor, Description: "tail server logs", StartedAt: started.Add(5 * time.Minute)},
 			},
 			tasksObserved: true,
 		}

@@ -307,6 +307,10 @@ func (p *assistantProc) waitExitDone() {
 // (killed with it) and wake it when they report, so a process waiting on them stays (2026-10-30: a 23-minute
 // background command was killed at minute 20 and the conversation never heard back).
 func (p *assistantProc) reapable(now time.Time) bool {
+	return p.reapableWith(now, false)
+}
+
+func (p *assistantProc) reapableWith(now time.Time, subagentActive bool) bool {
 	if !p.attributable() {
 		return true // exited but still in the table (its exit found another owner): nothing there to keep, busy or not
 	}
@@ -326,7 +330,7 @@ func (p *assistantProc) reapable(now time.Time) bool {
 			return false
 		}
 	}
-	if len(p.tasks) > 0 {
+	if len(p.tasks) > 0 || subagentActive {
 		return now.Sub(p.lastActive) > assistantTaskMaxIdle
 	}
 	idle := assistantIdleTimeout
@@ -362,11 +366,12 @@ func (n *Node) compactIdle(p *assistantProc) {
 		return
 	}
 	defer unlock()
+	subagentActive := p.agent == "claude" && n.hasRunningSubagent(p.id)
 	n.mu.Lock()
 	same := n.procs[p.id] == p && n.recoveries[p.id] == nil && !n.hookFlights.active(p.id)
 	n.mu.Unlock()
 	p.mu.Lock()
-	idle := !p.workingLocked() && len(p.controls) == 0
+	idle := !p.workingLocked() && !subagentActive && len(p.controls) == 0
 	p.mu.Unlock()
 	state, _ := n.state.get(p.id)
 	if !same || !idle || state.SegmentRetired {
@@ -469,6 +474,7 @@ func (n *Node) sweepAssistants() {
 	}
 	n.mu.Unlock()
 	release := n.assistantReleases(ids)
+	subagentBusy := n.runningSubagentSet(ids)
 	reloading := n.reload.Preparing()
 	n.mu.Lock()
 	var stale *assistantProc
@@ -493,12 +499,13 @@ func (n *Node) sweepAssistants() {
 			timedOut = append(timedOut, id)
 		}
 		attributable := p.attributable()
-		if p.reapable(now) && (!attributable || (!recovering && !hookActive)) {
+		subActive := p.agent == "claude" && subagentBusy[id]
+		if p.reapableWith(now, subActive) && (!attributable || (!recovering && !hookActive)) {
 			if p.releaseCompaction {
 				p.releaseCompaction = false
 				timedOut = append(timedOut, id)
 			}
-			if !reloading && attributable && len(p.tasks) == 0 && p.idleCompactable() {
+			if !reloading && attributable && len(p.tasks) == 0 && !subActive && p.idleCompactable() {
 				compact = append(compact, p)
 			} else {
 				idle = append(idle, idleCandidate{id: id, p: p})
@@ -531,6 +538,7 @@ func (n *Node) reapIdleProcess(id string, p *assistantProc) {
 	}
 	defer unlock()
 	now := time.Now()
+	subActive := p.agent == "claude" && n.hasRunningSubagent(id)
 	n.mu.Lock()
 	if n.procs[id] != p {
 		n.mu.Unlock()
@@ -540,7 +548,7 @@ func (n *Node) reapIdleProcess(id string, p *assistantProc) {
 	recovering := n.recoveries[id] != nil
 	p.mu.Lock()
 	attributable := p.attributable()
-	reap := p.reapable(now) && (!attributable || (!recovering && !hookActive))
+	reap := p.reapableWith(now, subActive) && (!attributable || (!recovering && !hookActive))
 	p.mu.Unlock()
 	if !reap {
 		n.mu.Unlock()

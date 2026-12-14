@@ -10,6 +10,16 @@ func TestClaudeBackgroundTasksFromTheScreen(t *testing.T) {
 	if got := ClaudeBackgroundTasks(plain); !slices.Equal(got, []string{"Bash: sleep 40"}) {
 		t.Fatalf("tasks %q", got)
 	}
+	subagents := "  ◐ Agent: review module A\n  ◐ Agent: review module B\n  ⏵⏵ bypass permissions on · 2 local agents\n"
+	if got := ClaudeBackgroundTasks(subagents); !slices.Equal(got, []string{"Agent: review module A", "Agent: review module B"}) {
+		t.Fatalf("local agents %q", got)
+	}
+	if !ClaudeHasRunningTask("❯ \n  ⏵⏵ bypass permissions on · 1 local agent") {
+		t.Fatal("expected local agent in mode line to count as a running task")
+	}
+	if !ClaudeHasRunningTask("❯ \n  ⏵⏵ bypass permissions on · 2 background agents") {
+		t.Fatal("expected background agents in mode line to count as running tasks")
+	}
 	if got := ClaudeBackgroundTasks("  ⏵⏵ bypass permissions on (shift+tab to cycle)\n"); len(got) != 0 {
 		t.Fatalf("tasks on an idle screen %q", got)
 	}

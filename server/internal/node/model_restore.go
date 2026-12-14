@@ -163,6 +163,9 @@ func (h *hookFlights) active(id string) bool {
 // progress), checked and taken out of n.procs under n.mu then p.mu (the reaper's order): a process a send started or
 // made busy meanwhile stays.
 func (n *Node) stopIdleAssistant(id string, p *assistantProc) bool {
+	if p != nil && p.agent == "claude" && n.hasRunningSubagent(id) {
+		return false
+	}
 	n.mu.Lock()
 	if n.procs[id] != p || n.recoveries[id] != nil {
 		n.mu.Unlock()

@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/subagentlife"
 	"github.com/nwverse/persona/server/internal/promptcontent"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -159,8 +160,9 @@ type assistantProc struct {
 	deltaSent    string // the partial text last sent (partialGrewLocked, flushPartial)
 	deltaArmed   bool   // a trailing send of the partial text is on its way (flushPartial)
 
-	tasks           []string                  // running background tasks and monitors (descriptions), from background_tasks_changed
+	tasks           []string                  // running background tasks and monitors (descriptions), from background_tasks_changed / task lifecycle
 	taskDetails     []assistantBackgroundTask // live metadata (id, kind, description, startedAt) parallel to tasks
+	taskTracker     subagentlife.Tracker      // reconciles background_tasks_changed with task_started/updated/notification
 	tasksObserved   bool                      // an explicit background list was received; nil alone is not empty evidence
 	tasksRevision   uint64                    // changes to background evidence, including invalidation
 	tasksCleaning   int                       // outstanding Codex clean requests
@@ -1353,8 +1355,9 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	if agent == "claude" && id != "" && recovery == nil && (hasInput || resume) {
 		canHeal := p == nil || !p.alive()
 		if !canHeal {
+			subagentBusy := n.hasRunningSubagent(id)
 			p.mu.Lock()
-			canHeal = !p.workingLocked() && len(p.tasks) == 0
+			canHeal = !p.workingLocked() && len(p.tasks) == 0 && !subagentBusy
 			p.mu.Unlock()
 		}
 		if canHeal && n.transcriptHasTrailingClaudeRefusal(id) {
@@ -1499,6 +1502,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
+		runningSubagent := p.agent == "claude" && p.alive() && n.hasRunningSubagent(id)
 		p.mu.Lock()
 		var turnRunning, pendingAsks bool
 		if p.cx != nil {
@@ -1520,17 +1524,17 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		// change) keeps the compacting process: the message is written to it and Claude Code queues it behind the
 		// compaction, as the existing keep-and-wait path for busy turns does. Killing the compacting process instead
 		// leaves session.compaction=running on the replacement, which carries no compaction flags (#21579).
-		active := p.busy || len(p.tasks) > 0 || p.compacting || p.manual || p.releaseCompaction
+		active := p.busy || len(p.tasks) > 0 || runningSubagent || p.compacting || p.manual || p.releaseCompaction
 		if originChanged {
 			// The old built-in policy must also survive compactions and accepted or queued input that has not started a turn.
-			active = p.workingLocked()
+			active = p.workingLocked() || runningSubagent
 		}
 		if categoriesStale || writePolicyStale {
 			// Do not interrupt active compactions or accepted/queued input when recycling for PERSONA_CATEGORIES.
-			active = p.workingLocked()
+			active = p.workingLocked() || runningSubagent
 		}
 		if proto.IsExternalLauncher(p.launcher) || proto.IsExternalLauncher(launcher) {
-			active = p.workingLocked() // compactions and accepted/unacknowledged queued input also belong to this process
+			active = p.workingLocked() || runningSubagent // compactions and accepted/unacknowledged queued input also belong to this process
 		}
 		if otherTools {
 			// A round's process is not replaced for its tools while anything in it would be lost (workingLocked): also
@@ -1538,7 +1542,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			// It is what superviseRound calls busy, so a round it keeps as busy joins this process, as its answer says:
 			// also one kept because the process did not settle while stopSettled waited (it printed all along), which
 			// may have gone quiet by now. A round kept for another reason (no anchor) needs every tool like any message.
-			active = p.workingLocked() || joins
+			active = p.workingLocked() || runningSubagent || joins
 		}
 		if roleChanged && p.cx != nil && !p.busy && !p.compacting && !p.manual && !turnRunning && !pendingAsks && !slices.ContainsFunc(p.written, p.holdsLocked) && !(otherTools && joins) && len(p.tasks) > 0 {
 			// Codex background terminals never wake the conversation on completion, and the session is already reported
@@ -2155,7 +2159,7 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 			// but not the fields around it, which are decoded all the same. A turn's end is still its end: dropped,
 			// the conversation stayed working until its next turn ended (#14351).
 			var mismatch *json.UnmarshalTypeError
-			if ev.Type != "result" || !errors.As(err, &mismatch) {
+			if (ev.Type != "result" && ev.Type != "system") || !errors.As(err, &mismatch) {
 				continue
 			}
 		}
@@ -2229,6 +2233,18 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 			}
 			if ev.Subtype == tuiFallbackSubtype {
 				n.tuiFellBack(p, ev.Reason)
+				continue
+			}
+			if ev.Subtype == "task_started" || ev.Subtype == "task_updated" || ev.Subtype == "task_notification" {
+				if tasks, handled, changed := p.recordStreamTaskEvent(ev.Subtype, line); handled {
+					n.rememberTasks(p.id, tasks)
+					if changed {
+						n.notifySessionsSoon()
+					}
+					if p.retiring.Load() {
+						n.settleSoon(p)
+					}
+				}
 				continue
 			}
 			if ev.Subtype != "background_tasks_changed" {

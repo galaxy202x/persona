@@ -35,6 +35,9 @@ const assistantCompactTimeout = 10 * time.Minute
 // in-place compaction path, so a message already delivered to the process is never lost to a strong kill (#24951
 // review).
 func (n *Node) takeWarmOverflowHeal(id string, p *assistantProc) (*assistantProc, bool) {
+	if p != nil && p.agent == "claude" && n.hasRunningSubagent(id) {
+		return nil, false
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	p.mu.Lock()

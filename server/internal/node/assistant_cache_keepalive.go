@@ -190,13 +190,14 @@ func (p *assistantProc) cacheWarmTripped() bool {
 // recycleTrippedCacheWarm runs under assistantLife. The result reader starts it separately so an in-flight send
 // can finish waiting for controls or compaction without waiting on the reader.
 func (n *Node) recycleTrippedCacheWarm(p *assistantProc) bool {
+	subagentActive := p.agent == "claude" && p.alive() && n.hasRunningSubagent(p.id)
 	n.mu.Lock()
 	if n.procs[p.id] != p {
 		n.mu.Unlock()
 		return true
 	}
 	p.mu.Lock()
-	working := p.workingLocked()
+	working := p.workingLocked() || subagentActive
 	busy, turnErr, turnKind := p.busy, p.turnError, p.turnErrorKind
 	p.mu.Unlock()
 	if p.alive() && working {
@@ -619,8 +620,9 @@ func (n *Node) sweepCacheWarm(ctx context.Context, now time.Time) {
 				}
 			}
 			if p != nil {
+				subagentActive := p.agent == "claude" && p.alive() && n.hasRunningSubagent(id)
 				p.mu.Lock()
-				idle = !p.busy && !p.compacting
+				idle = !p.workingLocked() && !subagentActive
 				p.mu.Unlock()
 			}
 			e.proxy.Tick(ctx, now, current.CacheKeepalive, idle)

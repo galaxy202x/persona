@@ -35,7 +35,7 @@ func (i *ClaudeTaskInventory) Update(plain string) ([]string, bool) {
 // ("◐ Bash: sleep 40"). The conversation above the current prompt can repeat a
 // historical or current count, so counting stops at the last prompt line.
 
-var claudeTasksRe = lazyre.New(`·\s+(\d+)\s+(?:shells?|monitors?|background tasks?)\b`)
+var claudeTasksRe = lazyre.New(`·\s+(\d+)\s+(?:shells?|monitors?|background tasks?|local agents?|background agents?|teammates?)\b`)
 
 var claudePromptRe = lazyre.New(`(?m)^[ \t]*❯(?:[ \t].*)?$`)
 

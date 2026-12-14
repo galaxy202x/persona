@@ -8,10 +8,10 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/subagentlife"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -43,12 +43,7 @@ const (
 )
 
 // assistantBackgroundTask records live metadata for a running background task or monitor reported by the runtime.
-type assistantBackgroundTask struct {
-	id          proto.BackgroundTaskID
-	kind        proto.BackgroundTaskKind
-	description string
-	startedAt   time.Time
-}
+type assistantBackgroundTask = proto.BackgroundTask
 
 // rememberTasks preserves the inventory for the next node connection.
 func (n *Node) rememberTasks(id string, tasks []string) {
@@ -82,6 +77,7 @@ func (p *assistantProc) forgetTaskInventory() {
 func (p *assistantProc) forgetTaskInventoryLocked() {
 	p.tasks = nil
 	p.taskDetails = nil
+	p.taskTracker.Reset()
 	p.invalidateUpdateTasksLocked()
 }
 
@@ -219,7 +215,7 @@ func (c *codexConn) commitTaskSync(revision uint64, tasks []string, err error) {
 		if err == nil {
 			changed = !slices.Equal(p.tasks, tasks)
 			p.tasks = tasks
-			p.taskDetails = mergeTaskDetails(p.taskDetails, tasks, time.Now().UTC())
+			p.taskDetails = subagentlife.MergeDetails(p.taskDetails, tasks, time.Now().UTC())
 		}
 		return current && err == nil
 	})
@@ -234,33 +230,6 @@ func (c *codexConn) commitTaskSync(revision uint64, tasks []string, err error) {
 	}
 }
 
-// mergeTaskDetails preserves earlier start times for still-running tasks matched by description.
-func mergeTaskDetails(prev []assistantBackgroundTask, tasks []string, now time.Time) []assistantBackgroundTask {
-	if len(tasks) == 0 {
-		return nil
-	}
-	used := make([]bool, len(prev))
-	out := make([]assistantBackgroundTask, 0, len(tasks))
-	for _, desc := range tasks {
-		started := now
-		for i, old := range prev {
-			if !used[i] && old.description == desc {
-				used[i] = true
-				if !old.startedAt.IsZero() {
-					started = old.startedAt
-				}
-				break
-			}
-		}
-		out = append(out, assistantBackgroundTask{
-			kind:        proto.BackgroundTaskKindShell,
-			description: desc,
-			startedAt:   started,
-		})
-	}
-	return out
-}
-
 // recordBackgroundTasks preserves the difference between an explicit empty
 // runtime event and an absent, null or malformed list. Unknown evidence keeps
 // existing task descriptions, so it cannot erase visible active work.
@@ -270,80 +239,37 @@ func (p *assistantProc) recordBackgroundTasks(raw json.RawMessage) ([]string, er
 }
 
 func (p *assistantProc) recordBackgroundTasksChanged(raw json.RawMessage) ([]string, bool, error) {
-	var event *[]*struct {
-		TaskID      proto.BackgroundTaskID `json:"task_id"`
-		ID          proto.BackgroundTaskID `json:"id"`
-		TaskType    string                 `json:"task_type"`
-		Description string                 `json:"description"`
-		StartedAt   string                 `json:"started_at"`
-	}
-	if err := json.Unmarshal(raw, &event); err != nil || event == nil {
-		p.invalidateUpdateTasks()
-		return nil, false, errors.New("explicit background task list unavailable")
-	}
 	now := time.Now().UTC()
-	tasks := make([]string, 0, len(*event))
-	incoming := make([]assistantBackgroundTask, 0, len(*event))
-	for _, item := range *event {
-		if item == nil {
-			p.invalidateUpdateTasks()
-			return nil, false, errors.New("background task entry is not an object")
-		}
-		tasks = append(tasks, item.Description)
-		kind := assistantBackgroundTaskKind(item.TaskType)
-		var started time.Time
-		if ts := strings.TrimSpace(item.StartedAt); ts != "" {
-			if parsed, parseErr := time.Parse(time.RFC3339Nano, ts); parseErr == nil {
-				started = parsed.UTC()
-			}
-		}
-		incoming = append(incoming, assistantBackgroundTask{
-			id:          proto.BackgroundTaskID(cmp.Or(strings.TrimSpace(string(item.TaskID)), strings.TrimSpace(string(item.ID)))),
-			kind:        kind,
-			description: item.Description,
-			startedAt:   started,
-		})
-	}
 	p.mu.Lock()
-	changed := !slices.Equal(p.tasks, tasks)
-	used := make([]bool, len(p.taskDetails))
-	for i := range incoming {
-		if !incoming[i].startedAt.IsZero() {
-			continue
-		}
-		matched := false
-		if incoming[i].id != "" {
-			for j, old := range p.taskDetails {
-				if !used[j] && old.id == incoming[i].id {
-					used[j] = true
-					if !old.startedAt.IsZero() {
-						incoming[i].startedAt = old.startedAt
-					}
-					matched = true
-					break
-				}
-			}
-		}
-		if !matched {
-			for j, old := range p.taskDetails {
-				if !used[j] && old.description == incoming[i].description {
-					used[j] = true
-					if !old.startedAt.IsZero() {
-						incoming[i].startedAt = old.startedAt
-					}
-					break
-				}
-			}
-		}
-		if incoming[i].startedAt.IsZero() {
-			incoming[i].startedAt = now
-		}
+	tasks, incoming, err := p.taskTracker.ApplySnapshot(raw, p.taskDetails, now)
+	if err != nil {
+		p.invalidateUpdateTasksLocked()
+		p.mu.Unlock()
+		return nil, false, err
 	}
+	changed := !slices.Equal(p.tasks, tasks)
 	p.tasks, p.taskDetails, p.tasksObserved = tasks, incoming, true
 	p.tasksRevision++
 	p.lastActive = now
 	p.mu.Unlock()
 	return tasks, changed, nil
+}
+
+// recordStreamTaskEvent updates live background-task tracking from Claude Code's
+// task_started, task_updated, and task_notification stream events (#29494).
+func (p *assistantProc) recordStreamTaskEvent(subtype string, line []byte) ([]string, bool, bool) {
+	now := time.Now().UTC()
+	p.mu.Lock()
+	tasks, details, handled, changed := p.taskTracker.ApplyStreamEvent(subtype, line, p.backgroundTaskDetailsLocked(), now)
+	if !handled {
+		p.mu.Unlock()
+		return nil, false, false
+	}
+	p.tasks, p.taskDetails = tasks, details
+	p.tasksRevision++
+	p.lastActive = now
+	p.mu.Unlock()
+	return tasks, true, changed
 }
 
 // backgroundTaskDetailsLocked returns live task details synchronized with p.tasks (including tests that seed p.tasks directly).
@@ -355,7 +281,7 @@ func (p *assistantProc) backgroundTaskDetailsLocked() []assistantBackgroundTask 
 	if len(p.taskDetails) == len(p.tasks) {
 		same := true
 		for i, desc := range p.tasks {
-			if p.taskDetails[i].description != desc {
+			if p.taskDetails[i].Description != desc {
 				same = false
 				break
 			}
@@ -367,20 +293,15 @@ func (p *assistantProc) backgroundTaskDetailsLocked() []assistantBackgroundTask 
 	out := make([]assistantBackgroundTask, len(p.tasks))
 	for i, desc := range p.tasks {
 		out[i] = assistantBackgroundTask{
-			kind:        proto.BackgroundTaskKindShell,
-			description: desc,
+			Kind:        proto.BackgroundTaskKindShell,
+			Description: desc,
 		}
 	}
 	return out
 }
 
 func truncateTaskDescription(s string, maxRunes int) string {
-	s = strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
-	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
-		return s
-	}
-	runes := []rune(s)
-	return strings.TrimSpace(string(runes[:maxRunes-1])) + "…"
+	return subagentlife.TruncateDescription(s, maxRunes)
 }
 
 // busyRefusal builds a CodeConversationBusy refusal carrying a structured reason distinguishing
@@ -404,11 +325,11 @@ func (p *assistantProc) busyRefusal(ctx context.Context, msgKey, bgKey string) e
 		blocking := make([]proto.BlockingBackgroundTask, 0, limit)
 		summaryParts := make([]string, 0, min(len(details), maxRefusalSummaryTasks))
 		for i, d := range details {
-			desc := truncateTaskDescription(d.description, maxBlockingTaskDescRunes)
+			desc := truncateTaskDescription(d.Description, maxBlockingTaskDescRunes)
 			if i < limit {
 				blocking = append(blocking, proto.BlockingBackgroundTask{
 					Description: desc,
-					StartedAt:   d.startedAt,
+					StartedAt:   d.StartedAt,
 				})
 			}
 			if i < maxRefusalSummaryTasks {
@@ -512,77 +433,42 @@ func (n *Node) assistantStopBackgroundTasks(ctx context.Context, id string) ([]s
 // or Codex background terminals) to s.Background when not already listed from the transcript, so the session row
 // never omits active background work.
 func mergeLiveBackgroundTasks(s *proto.Session, live []assistantBackgroundTask) {
-	if s == nil || len(live) == 0 {
-		return
-	}
-	seenID := make(map[proto.BackgroundTaskID]bool, len(s.Background))
-	seenDesc := make(map[string]int, len(s.Background))
-	for _, b := range s.Background {
-		if b.ID != "" {
-			seenID[b.ID] = true
-		}
-		if d := strings.TrimSpace(b.Description); d != "" {
-			seenDesc[d]++
-		}
-	}
-	for _, lt := range live {
-		if lt.id != "" && seenID[lt.id] {
-			continue
-		}
-		kind := cmp.Or(lt.kind, proto.BackgroundTaskKindShell)
-		// A native agent/workflow already represented by its typed running list is not also a background shell.
-		// Check only running entries: finished history must not suppress a newly started live task whose meta has
-		// not reached disk yet.
-		if kind == proto.BackgroundTaskKindAgent && runningNativeSubagent(s.Subagents) ||
-			kind == proto.BackgroundTaskKindWorkflow && runningNativeWorkflow(s.Workflows) {
-			continue
-		}
-		d := strings.TrimSpace(lt.description)
-		if lt.id == "" && d != "" && seenDesc[d] > 0 {
-			seenDesc[d]--
-			continue
-		}
-		if lt.id != "" {
-			seenID[lt.id] = true
-		}
-		s.Background = append(s.Background, proto.BackgroundTask{
-			ID:          lt.id,
-			Kind:        kind,
-			Description: truncateTaskDescription(lt.description, maxBlockingTaskDescRunes),
-			StartedAt:   lt.startedAt,
-		})
-	}
+	subagentlife.MergeLive(s, live, maxBlockingTaskDescRunes)
 }
 
-func assistantBackgroundTaskKind(taskType string) proto.BackgroundTaskKind {
-	switch t := strings.ToLower(strings.TrimSpace(taskType)); {
-	case strings.Contains(t, "monitor"):
-		return proto.BackgroundTaskKindMonitor
-	case strings.Contains(t, "workflow"):
-		return proto.BackgroundTaskKindWorkflow
-	case strings.Contains(t, "agent"), strings.Contains(t, "teammate"):
-		return proto.BackgroundTaskKindAgent
-	default:
-		return proto.BackgroundTaskKindShell
+// hasRunningSubagent reports whether conversation id has any unfinished, non-stale native subagent on disk
+// whose completion has not yet been recorded in the parent transcript. Caller must not hold n.mu or p.mu.
+func (n *Node) hasRunningSubagent(id string) bool {
+	if n == nil || id == "" {
+		return false
 	}
-}
-
-func runningNativeSubagent(agents []proto.Subagent) bool {
-	for _, a := range agents {
-		if a.Running {
-			return true
+	path := n.transcriptPath(id)
+	if path == "" {
+		return false
+	}
+	sc := n.backgroundScan(path)
+	var ended func(agentID, toolUseID string) bool
+	if sc != nil {
+		ended = func(agentID, toolUseID string) bool {
+			sc.mu.Lock()
+			defer sc.mu.Unlock()
+			return !sc.pending && sc.meta.SubagentEnded(agentID, toolUseID)
 		}
 	}
-	return false
+	return subagentlife.HasRunningSubagentOnDisk(subagentDirectory(path), time.Now(), ended)
 }
 
-func runningNativeWorkflow(flows []proto.Workflow) bool {
-	for _, w := range flows {
-		if w.Running || w.Status == proto.WorkflowRunning {
-			return true
+func (n *Node) runningSubagentSet(ids []string) map[string]bool {
+	var out map[string]bool
+	for _, id := range ids {
+		if n.hasRunningSubagent(id) {
+			if out == nil {
+				out = map[string]bool{}
+			}
+			out[id] = true
 		}
 	}
-	return false
+	return out
 }
 
 func (p *assistantProc) invalidateUpdateTasks() {
@@ -694,8 +580,8 @@ func (n *Node) categoriesIdleRecycleAllowed(ctx context.Context, p *assistantPro
 	observed := p.tasksObserved
 	hasTasks := len(p.tasks) > 0
 	p.mu.Unlock()
-	if !idle || agent != "claude" || !hasTasks || !observed {
+	if !idle || agent != "claude" || !hasTasks || !observed || n.hasRunningSubagent(p.id) {
 		return false
 	}
-	return p.refreshClaudeTaskInventory(ctx) == 0
+	return p.refreshClaudeTaskInventory(ctx) == 0 && !n.hasRunningSubagent(p.id)
 }

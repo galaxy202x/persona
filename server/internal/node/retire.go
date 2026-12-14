@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/subagentlife"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
 )
@@ -150,7 +151,7 @@ func (n *Node) runtimeCloseTarget(id string) (*runtimeConn, bool) {
 	default:
 		return h, false
 	}
-	if row.Starting {
+	if row.Starting || subagentlife.HasActiveBackgroundWork(row) {
 		return h, false
 	}
 	return h, true
@@ -250,6 +251,9 @@ func (n *Node) verifyRetireActivityGuardLocked(ctx context.Context, id string, g
 	}
 	if head := n.allowDialog(id); head != "" {
 		return false, refusal(notRetirable, "session has an open approval dialog", nil)
+	}
+	if n.sessionHasRunningBackgroundWork(id) {
+		return false, refusal(notRetirable, "the agent has running background work", nil)
 	}
 	if !guard.ExpectedUpdatedAt.IsZero() && !a.LastTextAt.IsZero() && a.LastTextAt.After(guard.ExpectedUpdatedAt) {
 		return false, refusal(notRetirable, "session had newer output", nil)
@@ -621,6 +625,9 @@ func (n *Node) stoppable(id string, retire bool) (unlock func(), a host.Agent, o
 		if a.AgentStatus == proto.StatusWorking || a.AgentStatus == proto.StatusBlocked {
 			return fail(notRetirable, "the agent is "+a.AgentStatus)
 		}
+		if n.sessionHasRunningBackgroundWork(id) {
+			return fail(notRetirable, "the agent has running background work")
+		}
 		switch a.Agent {
 		case "", "claude", "codex", traexAgent, agyAgent: // agy leaves its TUI on two Ctrl+C presses too (#11087)
 		default:
@@ -628,6 +635,27 @@ func (n *Node) stoppable(id string, retire bool) (unlock func(), a host.Agent, o
 		}
 	}
 	return unlock, a, true, nil
+}
+
+// sessionHasRunningBackgroundWork reports whether session id has active native subagents, workflows, or background
+// tasks whose work would be lost if its agent process were retired.
+func (n *Node) sessionHasRunningBackgroundWork(id string) bool {
+	if n.hasRunningSubagent(id) {
+		return true
+	}
+	path := n.transcriptPath(id)
+	if path == "" {
+		return false
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	m := n.meta(path, st)
+	s := proto.Session{SessionID: id}
+	n.setBackground(&s, m)
+	n.setBackgroundWait(&s)
+	return subagentlife.HasActiveBackgroundWork(s)
 }
 
 // quitAgent presses Ctrl+C twice in pane until session id's agent is no longer in it (or in any pane), and never
