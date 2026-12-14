@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -34,10 +35,7 @@ func (n *Node) copyFiles(ctx context.Context, paths []string, cwd, dir, conflict
 	if err != nil {
 		return nil, err
 	}
-	shownDir := dir
-	if s := strings.TrimRight(shownDir, "/"); s != "" {
-		shownDir = s
-	}
+	shownDir := nodekit.TrimTrailingSlashKeepSpace(dir)
 	type source struct {
 		shown, real string
 		info        os.FileInfo
