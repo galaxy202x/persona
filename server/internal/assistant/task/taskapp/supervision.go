@@ -2,6 +2,7 @@ package taskapp
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 	"time"
 
@@ -17,6 +18,10 @@ const (
 	reworkLowROIEdge     = "low_roi_edge"
 	maxTotalReworkRounds = 10
 	reviewPendingState   = "pending_review"
+	reviewReworkState    = "rework"
+	reviewNeedsUserState = "needs_user"
+	reviewTimedOutState  = "timed_out"
+	reviewClosingState   = "timeout_closing"
 )
 
 // ValidReworkKind reports whether kind is an accepted task_review(verdict="rework") rework_kind value.
@@ -90,6 +95,121 @@ func StalledReworkRounds(
 		base += round - lastRound
 	}
 	return max(storedStalled, base)
+}
+
+// ReviewerReworkRounds counts reviewer-triggered blocking rework rounds in the current task cycle.
+func ReviewerReworkRounds(
+	reopenedAt *time.Time,
+	reviewCount int,
+	reviewAt func(i int) (at time.Time, verdict, by string, userCheck bool),
+) int {
+	n := 0
+	for i := reviewCount - 1; i >= 0; i-- {
+		at, verdict, by, userCheck := reviewAt(i)
+		if reopenedAt != nil && at.Before(*reopenedAt) {
+			break
+		}
+		if (verdict == "accepted" && !userCheck) || verdict == "cancelled" {
+			break
+		}
+		if by == "reviewer" && verdict == reviewReworkState {
+			n++
+		}
+	}
+	return n
+}
+
+// ShouldMarkSupervisionResumed reports whether a new agent turn should mark resumed_at because the task has prior
+// judged or reviewed work that a queued supervision message could still refer to (#10839).
+func ShouldMarkSupervisionResumed(state string, reviewCount int, hasWait bool) bool {
+	return state != "" || reviewCount > 0 || hasWait
+}
+
+// ApplySupervisedWorking updates a supervision ledger when one of its agents starts a new turn (#10839).
+// It sets resumed_at when prior judged or reviewed work exists, and clears pending/parked/timeout/wait states.
+func ApplySupervisedWorking(
+	state *string,
+	round, reviewCount int,
+	hasWait bool,
+	now time.Time,
+	resumedAt **time.Time,
+) (changed, clearWait, endedPending bool) {
+	resumes := ShouldMarkSupervisionResumed(*state, reviewCount, hasWait)
+	clears := *state == reviewPendingState || *state == parkedState ||
+		*state == reviewTimedOutState || *state == reviewClosingState || hasWait
+	if !resumes && !clears {
+		return false, false, false
+	}
+	if resumes {
+		at := now.UTC().Truncate(time.Microsecond)
+		*resumedAt = &at
+	}
+	if !clears {
+		return true, false, false
+	}
+	clearWait = hasWait
+	endedPending = *state == reviewPendingState
+	switch *state {
+	case reviewPendingState, parkedState, reviewTimedOutState, reviewClosingState, reviewNeedsUserState:
+		*state = ""
+		if round > 0 {
+			*state = reviewReworkState
+		}
+	}
+	return true, clearWait, endedPending
+}
+
+// ResumedWorkError returns the refusal when task_review accepted answers an earlier round while newer work is unjudged.
+func ResumedWorkError(todoID string) error {
+	return fmt.Errorf("task %s cannot be accepted: its agent started a new round of work that has not been judged yet. Leave the task open and wait for the next supervision message", todoID)
+}
+
+// CloneTime returns a copy of p, or nil when p is nil.
+func CloneTime(p *time.Time) *time.Time {
+	if p == nil {
+		return nil
+	}
+	at := *p
+	return &at
+}
+
+// FormatJudgeErrorDetail formats the supervisor prompt detail when the done judge fails or is unconfigured.
+func FormatJudgeErrorDetail(notConfigured, exhausted bool, retries int) string {
+	detail := "判定模型出错" // i18n-ignore: the supervision message is the assistant's prompt
+	if exhausted {
+		detail = fmt.Sprintf("判定服务出错（自动重判 %d 次仍失败）", retries) // i18n-ignore: supervisor prompt
+	}
+	if notConfigured {
+		detail = "判定模型未配置" // i18n-ignore: the supervision message is the assistant's prompt
+	}
+	return detail + "。请根据现有报告和证据复核。当前回合仍有效时，Persona 会自动补判。" // i18n-ignore: supervisor prompt
+}
+
+// FormatJudgeStopDetail formats the supervisor prompt detail for a non-done judgment.
+func FormatJudgeStopDetail(verdictWord, reason string, rawReasonOnly, deliveryHeld bool, deliveryLabel, deliveryGate string) string {
+	if rawReasonOnly {
+		return reason
+	}
+	detail := verdictWord
+	if reason != "" {
+		detail += "：" + reason
+	}
+	if deliveryHeld {
+		detail += "（" + deliveryLabel
+		if deliveryGate != "" {
+			detail += "，卡在「" + deliveryGate + "」" // i18n-ignore: supervisor prompt
+		}
+		detail += "）"
+	}
+	return detail
+}
+
+// StaleAcceptRefusal refuses task_review accepted on an open task while resumed_at holds (#10839).
+func StaleAcceptRefusal(todoID, verdict string, openSnap, openNow bool, resumedAt *time.Time) error {
+	if verdict == "accepted" && (openSnap || openNow) && resumedAt != nil {
+		return ResumedWorkError(todoID)
+	}
+	return nil
 }
 
 // CleanDoneWhen normalizes a task's criteria: trimmed single-line, deduplicated, up to 6 entries of 200 runes.

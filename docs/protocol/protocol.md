@@ -1657,6 +1657,9 @@ Provider responses carry only the description and `has_key`, never secrets. Defa
                 // (docs/assistant/unified-entry.md "Needs you and In progress: each thing once (#3387)"); with the field absent (an older hub, or a
                 // review that began before the hub kept the time) they keep the task under Needs you. updated_at is not a stand-in: other writes move it
                 "pending_since":"...",
+                // its agent started a turn after prior judged or reviewed work (#10839, additive); absent otherwise.
+                // While present, task_review accepted on the open task is refused until the resumed work is judged.
+                "resumed_at":"...",
                 "updated_at":"..."},
  // The task's brief (#3822, docs/assistant/unified-entry.md "Briefs"): what was asked when the work was handed out, never rewritten; absent on a to-do with none.
  // Clients that don't know it show the to-do as usual.

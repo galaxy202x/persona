@@ -95,6 +95,7 @@ type Supervision struct {
 	// owner with no card they can answer (supervise_cardless.go); one hand-back per review round, nil outside
 	// pending_review and on every new review round.
 	CardlessToldAt *time.Time `json:"cardless_told_at,omitempty"`
+	ResumedAt      *time.Time `json:"resumed_at,omitempty"`
 	UpdatedAt      time.Time  `json:"updated_at"`
 	// Progress: what its agent last reported to the supervisor (report_to_supervisor, agent_control.go). A live
 	// reading kept in memory only (the next report brings it back after a restart), and apart from UpdatedAt, which
@@ -344,28 +345,14 @@ func (v *Supervision) clone() *Supervision {
 	out.AutoReviewRunning = out.AutoReview != nil && out.AutoReview.State == autoRunning
 	if v.Waits != nil {
 		w := *v.Waits
-		if v.Waits.NotifiedAt != nil {
-			at := *v.Waits.NotifiedAt
-			w.NotifiedAt = &at
-		}
-		if v.Waits.CardlessToldAt != nil {
-			at := *v.Waits.CardlessToldAt
-			w.CardlessToldAt = &at
-		}
+		w.NotifiedAt = taskapp.CloneTime(v.Waits.NotifiedAt)
+		w.CardlessToldAt = taskapp.CloneTime(v.Waits.CardlessToldAt)
 		out.Waits = &w
 	}
-	if v.PendingSince != nil {
-		at := *v.PendingSince
-		out.PendingSince = &at
-	}
-	if v.FollowedUpAt != nil {
-		at := *v.FollowedUpAt
-		out.FollowedUpAt = &at
-	}
-	if v.CardlessToldAt != nil {
-		at := *v.CardlessToldAt
-		out.CardlessToldAt = &at
-	}
+	out.PendingSince = taskapp.CloneTime(v.PendingSince)
+	out.FollowedUpAt = taskapp.CloneTime(v.FollowedUpAt)
+	out.CardlessToldAt = taskapp.CloneTime(v.CardlessToldAt)
+	out.ResumedAt = taskapp.CloneTime(v.ResumedAt)
 	out.Investigation = v.Investigation.clone()
 	out.Parked = out.parked()
 	return &out
@@ -387,20 +374,10 @@ func (v *Supervision) reviewerReworkRounds(reopenedAt *time.Time) int {
 	if v == nil {
 		return 0
 	}
-	n := 0
-	for i := len(v.Reviews) - 1; i >= 0; i-- {
+	return taskapp.ReviewerReworkRounds(reopenedAt, len(v.Reviews), func(i int) (time.Time, string, string, bool) {
 		r := v.Reviews[i]
-		if reopenedAt != nil && r.At.Before(*reopenedAt) {
-			break
-		}
-		if (r.Verdict == reviewAccepted && !r.UserCheck) || r.Verdict == reviewCancelled {
-			break
-		}
-		if r.By == reviewerBy && r.Verdict == reviewRework {
-			n++
-		}
-	}
-	return n
+		return r.At, r.Verdict, r.By, r.UserCheck
+	})
 }
 
 // resetReopenedUserCheck mirrors the store's reopen and also reads rows written before the ledger reset was atomic.
@@ -460,6 +437,9 @@ func (s *Service) restoreParkAfterSideTurn(ctx context.Context, id string, work 
 			r.Evidence != nil && r.Evidence.WakeOn != nil && r.Evidence.WakeOn.Woke != nil
 		var restored bool
 		restored, absorb = taskapp.RestoreParkAfterSideTurn(&v.State, r.Until, work, now, &r.ParkEndedAt, &r.ParkRestoredAt, blocked)
+		if restored {
+			v.ResumedAt = nil
+		}
 		return restored
 	})
 	if err != nil {
@@ -491,7 +471,7 @@ func (s *Service) supervisionDB() supervisionStore {
 
 func supervisionFromRow(r db.TodoSupervisionRow) *Supervision {
 	v := &Supervision{Supervisor: r.Supervisor, SupervisorSource: r.SupervisorSource, DoneWhen: r.DoneWhen, Criteria: r.Criteria, ExpectMinutes: r.ExpectMinutes, State: r.State, Round: r.Round,
-		PendingSince: r.PendingSince, CardlessToldAt: r.CardlessToldAt, FollowedUpAt: r.FollowedUpAt, UpdatedAt: r.UpdatedAt}
+		PendingSince: r.PendingSince, CardlessToldAt: r.CardlessToldAt, FollowedUpAt: r.FollowedUpAt, ResumedAt: r.ResumedAt, UpdatedAt: r.UpdatedAt}
 	_ = json.Unmarshal(r.Reviews, &v.Reviews)
 	if len(r.OwnerWork) > 0 {
 		_ = json.Unmarshal(r.OwnerWork, &v.OwnerWork)
@@ -561,7 +541,7 @@ func (v *Supervision) row(todoID string) db.TodoSupervisionRow {
 	}
 	row := db.TodoSupervisionRow{TodoID: todoID, InvestigationFindings: investigation, Supervisor: v.Supervisor, SupervisorSource: v.SupervisorSource, DoneWhen: v.DoneWhen, Criteria: v.Criteria, ExpectMinutes: v.ExpectMinutes,
 		State: v.State, Round: v.Round, Reviews: raw, AutoReview: auto, Waits: waits, OwnerWork: ownerWork,
-		PendingSince: v.PendingSince, CardlessToldAt: v.CardlessToldAt, FollowedUpAt: v.FollowedUpAt, UpdatedAt: v.UpdatedAt,
+		PendingSince: v.PendingSince, CardlessToldAt: v.CardlessToldAt, FollowedUpAt: v.FollowedUpAt, ResumedAt: v.ResumedAt, UpdatedAt: v.UpdatedAt,
 		StateGuard: db.TodoSupervisionGuard{PriorAt: &v.UpdatedAt}}
 	if len(v.Reviews) > 0 && v.decisionAskKey != "" {
 		last := v.Reviews[len(v.Reviews)-1]
@@ -615,7 +595,7 @@ func (s *Service) startSupervisionRound(ctx context.Context, id string) {
 	if _, _, err := s.updateSupervision(ctx, id, func(v *Supervision) bool {
 		changed := false
 		if v.State == reviewAccepted || v.State == reviewCancelled {
-			v.State, v.Round, v.StalledReworkRounds, v.Waits = "", 0, 0, nil
+			v.State, v.Round, v.StalledReworkRounds, v.Waits, v.ResumedAt = "", 0, 0, nil, nil
 			changed = true
 		}
 		// A new Agent round is distinct evidence even when a scope already cleared the terminal state, so there is no
@@ -685,6 +665,11 @@ func (s *Service) updateSupervisionWithCloseBody(ctx context.Context, id string,
 		}
 	}()
 	v, changed, err := func() (Supervision, bool, error) {
+		if closing.accepted {
+			// Serialize accepted reviews with turn starts (completionMu -> todos.writing -> supervise.writeMu).
+			s.tasks.completionMu.Lock()
+			defer s.tasks.completionMu.Unlock()
+		}
 		// Match guarded supervision writes: the to-do writer must be acquired before the ledger writer.
 		s.todos.writing.Lock()
 		defer s.todos.writing.Unlock()

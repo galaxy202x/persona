@@ -546,6 +546,11 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	}
 	if verdict == reviewAccepted { // delivery_gate: owner wait & criteria first, then PR/issue/deploy gate (supervise_review_delivery.go)
 		ctx = withFollowupWatchHints(ctx)
+		if t.Supervision != nil {
+			if err := taskapp.StaleAcceptRefusal(t.ID, verdict, t.DoneAt == nil, false, t.Supervision.ResumedAt); err != nil {
+				return "", err
+			}
+		}
 		if t.DoneAt == nil && t.Supervision != nil && t.Supervision.Waits != nil && !withdraw {
 			w := *t.Supervision.Waits
 			return "", ownerWaitError(t.ID, &w)
@@ -737,9 +742,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			return "", err
 		}
 	}
-	var findingErr error
-	var parkTargetErr error
-	var autoReviewErr error
+	var findingErr, parkTargetErr, autoReviewErr, resumedErr error
 	var reviewedAt time.Time
 	withdrawGone := false // withdraw_needs_user, but the task stopped waiting for the user meanwhile: nothing is written
 	var cancelCheckedAgents []TodoAgent
@@ -761,12 +764,12 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		deferredScopeAdvisory += s.reviewNextStepAdvisory(ctx, t, a.Note, a.Reason, a.DeferredScope, a.FollowUpTodoID)
 	}
 	if ledger {
-		var followUpInvalid bool
+		var followUpInvalid, ownerResultChanged, curOpen bool
 		var coverTargetErr error
-		var ownerResultChanged bool
 		var guard func(Todo) bool
 		if selectorsResolved || a.FollowUpTodoID != "" || coverReg.targetID != "" || verdict == reviewParked || verdict == reviewAccepted || verdict == reviewCancelled {
 			guard = func(cur Todo) bool {
+				curOpen = cur.DoneAt == nil
 				if terminating && !terminationRoundCurrent(cur, terminationAt) {
 					criteriaErr = errAskStale
 					return false
@@ -835,6 +838,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			reviewEvidence = reviewDeliveryEvidence(ctx, s, t, verdict == reviewRework)
 		}
 		reviewEvidence = delivery.withUncheckedPRs(reviewEvidence, time.Now().UTC())
+		if verdict == reviewAccepted && closing == nil {
+			s.tasks.completionMu.Lock()
+		}
 		v, ledgerChanged, err = s.updateSupervisionGuardedWithClose(ctx, t.ID, guard, func(v *Supervision) bool {
 			if rechecking {
 				pending := pendingDeliveryRecheck(v)
@@ -855,6 +861,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 				if autoReviewErr = codereview.RunningAcceptRefusal(v.AutoReview.viewInput(t.ID, time.Now().UTC()), reviewFallback); autoReviewErr != nil {
 					return false
 				}
+			}
+			if resumedErr = taskapp.StaleAcceptRefusal(t.ID, verdict, t.DoneAt == nil, curOpen, v.ResumedAt); resumedErr != nil {
+				return false
 			}
 			if verdict == reviewAccepted && t.DoneAt == nil && v.Waits != nil && !withdraw {
 				w := *v.Waits
@@ -966,6 +975,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 				r.SupersededReason = supersededReason
 			}
 			v.State, v.Waits = verdict, nil // reviewed: the supervisor answered what the judge found
+			if verdict == reviewAccepted || verdict == reviewCancelled {
+				v.ResumedAt = nil
+			}
 			v.FollowedUpAt = &r.At
 			if verdict == reviewAccepted && a.UserCheck {
 				v.State = reviewUserCheck
@@ -985,6 +997,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			}
 			return true
 		}, closing, db.TodoSupervisionGuard{Run: run, Delivery: pendingGuard})
+		if verdict == reviewAccepted && closing == nil {
+			s.tasks.completionMu.Unlock()
+		}
 		if followUpInvalid {
 			return "", deferredScopeError(a.FollowUpTodoID)
 		}
@@ -1017,6 +1032,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	}
 	if autoReviewErr != nil {
 		return "", autoReviewErr
+	}
+	if resumedErr != nil {
+		return "", resumedErr
 	}
 	if unauthorized {
 		return "", fmt.Errorf("task %s was not handed out from this conversation", t.ID)

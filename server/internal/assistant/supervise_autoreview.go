@@ -688,7 +688,7 @@ func (s *Service) endAutoReview(ctx context.Context, todoID, id string, e review
 				a.Outcome = assistantwire.AutoReviewOutcomeReworkCapReached
 				a.ReworkRound = reviewerRounds
 			}
-			v.State, v.Waits = reviewPending, nil
+			v.State, v.Waits, v.ResumedAt = reviewPending, nil, nil
 			pending = true
 		}
 		ended = *a
@@ -770,7 +770,7 @@ func (s *Service) sendAutoReviewRework(ctx context.Context, t Todo, worker proto
 			if !currentRework(v) {
 				return false
 			}
-			v.State, v.Waits = reviewPending, nil
+			v.State, v.Waits, v.ResumedAt = reviewPending, nil, nil
 			v.Round, v.StalledReworkRounds, v.Reviews = before.Round, before.StalledReworkRounds, before.Reviews
 			v.AutoReview.Error = skip
 			return true

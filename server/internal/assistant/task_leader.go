@@ -830,6 +830,11 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 			return "", err
 		}
 	}
+	if a.Verdict == reviewAccepted && t.Supervision != nil {
+		if err := taskapp.StaleAcceptRefusal(t.ID, a.Verdict, t.DoneAt == nil, false, t.Supervision.ResumedAt); err != nil {
+			return "", err
+		}
+	}
 	if a.Verdict == reviewAccepted {
 		if err := s.todoCloseDeclineError(ctx, t); err != nil {
 			return "", err
@@ -856,7 +861,7 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	}
 	verdict, note := a.Verdict, clip(a.Note, 2000)
 	over, overSafetyCap, overCount := false, false, 0
-	var criteriaErr, findingErr, autoReviewErr error
+	var criteriaErr, findingErr, autoReviewErr, resumedErr error
 	var delivery *reviewDelivery
 	if verdict == reviewAccepted {
 		var err error
@@ -882,9 +887,11 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	} else if verdict == reviewAccepted && t.DoneAt == nil {
 		staleCheckedAgents, staleWorkersGone = s.probeConfirmedStaleWorkers(ctx, t)
 	}
+	var curOpen bool
 	var guard func(Todo) bool
 	if verdict == reviewAccepted || verdict == reviewCancelled {
 		guard = func(cur Todo) bool {
+			curOpen = cur.DoneAt == nil
 			if !(verdict == reviewCancelled && staleInvestigationCancelAllowed(cur, cancelCheckedAgents, cancelWorkersGone)) {
 				findingErr = s.investigationTransitionErrorWithProbe(ctx, cur, cur.Supervision, nil, staleCheckedAgents, staleWorkersGone)
 			}
@@ -905,6 +912,9 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 			if autoReviewErr = codereview.RunningAcceptRefusal(v.AutoReview.viewInput(t.ID, time.Now().UTC()), reviewFallback); autoReviewErr != nil {
 				return false
 			}
+		}
+		if resumedErr = taskapp.StaleAcceptRefusal(t.ID, verdict, t.DoneAt == nil, curOpen, v.ResumedAt); resumedErr != nil {
+			return false
 		}
 		if verdict == reviewAccepted {
 			if modelLed {
@@ -933,6 +943,9 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 			v.applyChecks(checks, r.At, "supervisor:"+lead.SessionID)
 		}
 		v.State = verdict
+		if verdict == reviewAccepted || verdict == reviewCancelled {
+			v.ResumedAt = nil
+		}
 		v.Reviews = append(v.Reviews, r)
 		if len(v.Reviews) > 20 {
 			v.Reviews = v.Reviews[len(v.Reviews)-20:]
@@ -947,6 +960,9 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	}
 	if autoReviewErr != nil {
 		return "", autoReviewErr
+	}
+	if resumedErr != nil {
+		return "", resumedErr
 	}
 	if criteriaErr != nil {
 		return "", criteriaErr
