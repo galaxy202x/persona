@@ -1,0 +1,19 @@
+# Production Go files under server/internal/ allowed to construct an *ai.Client
+# directly (ai.New / ai.NewWith / ai.NewRun / ai.NewResolved) or invoke model
+# node RPCs (proto.MethodModelRun / proto.MethodModelHTTP) or raw model API
+# HTTP endpoints (/v1/messages, /chat/completions, :generateContent).
+#
+# Checked by server/internal/archguard/spending_cap_guard_test.go (#22316).
+# Every ai.Client path routes through internal/ai/ai.go (*Client).chat, which
+# enforces spendcap.BeginModelCall. Adding a new direct model-calling entry
+# point requires routing it through ai.Client / assistant/models or explicitly
+# accounting for it here.
+internal/ai/ai.go
+internal/assistant/aisearch/aisearch.go
+internal/assistant/models/models_resolve.go
+internal/assistant/models/models_run.go
+internal/assistant/models/models_via.go
+internal/assistant/ownerwords/triage_command.go
+internal/cachewarm/cloud_code.go
+internal/kb/compress.go
+internal/node/assistant_model_recovery.go

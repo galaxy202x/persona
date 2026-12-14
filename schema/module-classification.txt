@@ -716,6 +716,7 @@ go server/internal/shareproxy core
 go server/internal/shellcmd core
 go server/internal/shellread core
 go server/internal/slowlinksoak core
+go server/internal/spendcap core
 go server/internal/startdir core
 go server/internal/startdir/settle core
 go server/internal/streams core

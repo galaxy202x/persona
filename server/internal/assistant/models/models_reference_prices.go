@@ -16,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/netproxy"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/spendcap"
 )
 
 // Reference prices from OpenRouter's public model list (#25200, docs/integrations/launchers.md "Reference prices"). The
@@ -139,6 +140,7 @@ func (c *Component) priceOf(id string) *proto.ModelPrice {
 // UpkeepLoop runs the component's own loops until ctx ends: each machine's launchers' health (HealthLoop, in this
 // goroutine) and the reference prices (ReferencePricesLoop). The root starts it as one, so it gains no line for them.
 func (c *Component) UpkeepLoop(ctx context.Context) {
+	c.loadSpendingCapPolicy(ctx, spendcap.Default())
 	go c.ReferencePricesLoop(ctx)
 	c.HealthLoop(ctx)
 }

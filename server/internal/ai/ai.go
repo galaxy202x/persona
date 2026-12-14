@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/spendcap"
 )
 
 // Defined in the contract package aiwire (docs/server/architecture.md "Contract packages"); the old names stay.
@@ -43,6 +44,7 @@ type Client struct {
 	onResult     func(Reply, error)
 	onCallResult func(Reply, error, bool)
 	onPanic      func()
+	spendSource  string
 }
 
 // NewResolved resolves the execution configuration at the start of every request.
@@ -72,6 +74,14 @@ func (c *Client) WithCallResult(report func(reply Reply, err error, shortBudget 
 func (c *Client) WithPanicCleanup(cleanup func()) *Client {
 	copied := *c
 	copied.onPanic = cleanup
+	return &copied
+}
+
+// WithSpendSource returns a client that attributes its calls to source in the
+// global spending cap when ctx does not already carry an explicit caller source.
+func (c *Client) WithSpendSource(source string) *Client {
+	copied := *c
+	copied.spendSource = source
 	return &copied
 }
 
@@ -372,14 +382,35 @@ func (c *Client) chat(ctx context.Context, r Request) (Reply, error) {
 		}
 		return resolved.Chat(ctx, r)
 	}
+	if c.spendSource != "" {
+		if class, existing := spendcap.CallerFromContext(ctx); existing == "" {
+			ctx = spendcap.WithCaller(ctx, class, c.spendSource)
+		}
+	}
 	if c.run != nil {
+		finishCap, capErr := spendcap.BeginModelCall(ctx, c.cfg.Model, "model_cli")
+		if capErr != nil {
+			return Reply{}, capErr
+		}
+		defer finishCap("", Usage{}, false, false)
 		reply, err := c.run(ctx, r)
 		reply.Model = cmp.Or(reply.Model, c.cfg.Model)
+		ran := reply.Usage != (Usage{}) || (!IsPaused(err) && !IsNotConfigured(err) && !errors.Is(err, context.Canceled))
+		finishCap(reply.Model, reply.Usage, ran, err != nil)
 		return reply, err
 	}
 	if !c.cfg.Configured() {
 		return Reply{}, errNotConfigured
 	}
+	route := "model_api"
+	if c.cfg.ViaMachine != "" {
+		route = "model_via_node"
+	}
+	finishCap, capErr := spendcap.BeginModelCall(ctx, c.cfg.Model, route)
+	if capErr != nil {
+		return Reply{}, capErr
+	}
+	defer finishCap("", Usage{}, false, false)
 	key, err := c.key()
 	if err != nil {
 		return Reply{}, err
@@ -437,7 +468,10 @@ func (c *Client) chat(ctx context.Context, r Request) (Reply, error) {
 	if err == nil && reply.Truncated {
 		logTruncatedReply(c.cfg.API, reply.Model, r.MaxTokens, r.DisableThinking, reply, breakdown)
 	}
-	return reply, g.done(t, finding(), answered, err)
+	err = g.done(t, finding(), answered, err)
+	ran := reply.Usage != (Usage{}) || (!IsPaused(err) && !errors.Is(err, context.Canceled))
+	finishCap(reply.Model, reply.Usage, ran, err != nil)
+	return reply, err
 }
 
 // errUnwound is what the gate is told of a request a panic unwound through: it ended, with no answer to read.

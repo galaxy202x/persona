@@ -638,6 +638,7 @@ agents.read          GET /api/v1/sessions/{mid}/{sid}/screen
 -                    GET /api/v1/settings/collab/lark
 -                    GET /api/v1/settings/fleet-autonomy
 -                    GET /api/v1/settings/inbox-twin
+-                    GET /api/v1/settings/spending-cap
 -                    GET /api/v1/settings/web-fonts
 -                    GET /api/v1/sharing/site
 -                    GET /api/v1/skills
@@ -1171,6 +1172,7 @@ agents.control       POST /api/v1/sessions/{mid}/{sid}/seen
 -                    POST /api/v1/sessions/{mid}/{sid}/share-preview
 -                    POST /api/v1/sessions/{mid}/{sid}/start/continue
 -                    POST /api/v1/sessions/{mid}/{sid}/unarchive
+-                    POST /api/v1/settings/spending-cap/reset
 -                    POST /api/v1/skills/import
 -                    POST /api/v1/subscriptions
 -                    POST /api/v1/subscriptions/-/dry-run
@@ -1416,6 +1418,7 @@ push.grading         PUT /api/v1/push/grading/layer
 -                    PUT /api/v1/settings/collab/lark
 -                    PUT /api/v1/settings/fleet-autonomy
 -                    PUT /api/v1/settings/inbox-twin
+-                    PUT /api/v1/settings/spending-cap
 -                    PUT /api/v1/settings/web-fonts
 -                    PUT /api/v1/sharing/site
 -                    PUT /api/v1/subscriptions/{id}

@@ -153,6 +153,7 @@ var permanentWords = []string{
 	"invalid_request", "invalid request", "model_not_found", "model not found", "model does not exist",
 	"context length", "context window", "context_length", "prompt is too long", "too many tokens",
 	"usage limit", "usage_limit", "quota_exhausted", "insufficient_quota",
+	"spending_cap_exceeded", "spending cap exceeded",
 	"interrupted by user", "aborted by user", "user aborted", "request was aborted", "cancelled", "canceled",
 	"tool loop", "repeated tool", "user decision required",
 }

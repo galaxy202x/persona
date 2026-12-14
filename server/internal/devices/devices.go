@@ -39,6 +39,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/secretkey"
+	"github.com/nwverse/persona/server/internal/spendcap"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -162,6 +163,9 @@ type Options struct {
 	// SyncAssistantHistory performs an on-demand catch-up sync of one physical
 	// assistant conversation segment into the Manager ledger before sharing reads.
 	SyncAssistantHistory func(ctx context.Context, machine, session string)
+	// SpendCap overrides the global spending cap limiter used for Agent run
+	// admission and node usage accounting (nil uses spendcap.Default()).
+	SpendCap *spendcap.Limiter
 }
 
 // Devices is every computer the manager carries.
@@ -843,6 +847,9 @@ func (d *Devices) callNode(ctx context.Context, p devicewire.NodeCall) (json.Raw
 	if refusesHandoff(p.Method, params) { // and on what actually goes (prepareShareCall re-marshals it)
 		return nil, errHandoffRefused
 	}
+	if capErr := d.admitAgentRun(ctx, m.cfg.ID, p.Method, trustedHumanInput(p)); capErr != nil {
+		return nil, capErr
+	}
 	var snapshot *sessionSnapshot
 	if p.Method == "sessions.list" {
 		snapshot = new(sessionSnapshot)
@@ -1308,6 +1315,9 @@ func (d *Devices) CallNode(ctx context.Context, id, method string, params json.R
 			return nil, prepareErr
 		}
 		shareNC = &nc
+	}
+	if capErr := d.admitAgentRun(ctx, m.cfg.ID, method, devicewire.IsOwnerAnswer(ctx)); capErr != nil {
+		return nil, capErr
 	}
 	actor := devicewire.ModeActorOf(ctx)
 	sid, from, to, record := m.modeSetFrom(devicewire.NodeCall{Method: method, Actor: actor}, params)

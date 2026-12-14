@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/spendcap"
 )
 
 // Model calls by extensions (#6102, docs/extensions/extensions.md "Model calls"). The manager checks the models scope and hands
@@ -280,6 +281,7 @@ func CheckModelCall(p assistantwire.ModelCompleteParams) (CheckedCall, error) {
 // With a request list or the user's own candidates it tries them in order
 // instead (model_candidates.go).
 func (s *Component) RunModelCall(ctx context.Context, purpose, who, what string, c CheckedCall) (assistantwire.ModelCompleteResult, error) {
+	ctx = spendcap.WithCaller(ctx, assistantwire.SpendingCapCallerExtension, "extension:"+cmp.Or(who, purpose))
 	if chain := s.modelCandidates(ctx, purpose, c.candidates); chain != nil {
 		return s.runCandidates(ctx, purpose, who, c, chain)
 	}
@@ -426,6 +428,8 @@ func directCallFailureExplanation(l i18n.Lang, err error) string {
 func ModelCallError(ctx context.Context, l i18n.Lang, err error) error {
 	var paused *ai.PausedError
 	switch {
+	case spendcap.IsExceeded(err):
+		return &rpc.Error{Code: assistantwire.CodeSpendingCapExceeded, Message: "model.complete: " + err.Error()}
 	case errors.As(err, &paused):
 		data, _ := json.Marshal(assistantwire.ModelPause{Reason: paused.Reason, Until: paused.Until.UTC().Format(time.RFC3339)})
 		return &rpc.Error{Code: assistantwire.CodeModelPaused, Message: "model.complete: " + paused.Text(), Data: data}

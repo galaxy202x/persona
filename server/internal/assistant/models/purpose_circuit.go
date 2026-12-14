@@ -965,6 +965,8 @@ func (c *Component) PurposeHealthRoutes() {
 		}
 		apierr.WriteJSON(w, assistantwire.PurposeFallbacksResponse{Fallbacks: normalized})
 	})
+
+	c.SpendingCapRoutes()
 }
 
 func (c *Component) validatePurposeFallbacks(ctx context.Context, raw map[string][]assistantwire.PurposeFallbackBinding) (map[string][]assistantwire.PurposeFallbackBinding, error) {
