@@ -440,13 +440,9 @@ func TestStaleAcceptRefusedDuringReworkAndAllowedAfterNotDoneOrJudgeError(t *tes
 					LastText: "Added edge-case coverage.", UpdatedAt: time.Now(),
 				})
 				s.TurnEnded(ctx, assistant.SessionRef{MachineID: "box", SessionID: sid})
-				deadline := time.Now().Add(5 * time.Second)
-				for time.Now().Before(deadline) {
-					if cur := readStaleTodo(t, s, todoID); cur.Supervision.ResumedAt == nil {
-						break
-					}
-					time.Sleep(25 * time.Millisecond)
-				}
+				waitUntil(t, "resumed_at cleared after judge_error", func() bool {
+					return readStaleTodo(t, s, todoID).Supervision.ResumedAt == nil
+				})
 			} else {
 				hub.setJudge(tc.reply, false)
 				runDoneCheck(t, s, todoID)
@@ -496,27 +492,27 @@ func TestStaleAcceptRefusedForTaskLeaderWorker(t *testing.T) {
 	}
 	waitTodoWithAgent := func(title string) staleTodoDetail {
 		t.Helper()
-		deadline := time.Now().Add(5 * time.Second)
-		var lastBody []byte
-		for time.Now().Before(deadline) {
+		var found staleTodoDetail
+		waitUntil(t, "todo "+title+" with 1 agent", func() bool {
 			code, body := resumeHTTPJSON(t, s, http.MethodGet, "/api/v1/todos", nil)
-			lastBody = body
-			if code == http.StatusOK {
-				var list struct {
-					Todos []staleTodoDetail `json:"todos"`
-				}
-				if json.Unmarshal(body, &list) == nil {
-					for _, td := range list.Todos {
-						if td.Title == title && len(td.Agents) == 1 {
-							return td
-						}
-					}
+			if code != http.StatusOK {
+				return false
+			}
+			var list struct {
+				Todos []staleTodoDetail `json:"todos"`
+			}
+			if json.Unmarshal(body, &list) != nil {
+				return false
+			}
+			for _, td := range list.Todos {
+				if td.Title == title && len(td.Agents) == 1 {
+					found = td
+					return true
 				}
 			}
-			time.Sleep(20 * time.Millisecond)
-		}
-		t.Fatalf("todo %q with 1 agent not ready: %s", title, lastBody)
-		return staleTodoDetail{}
+			return false
+		})
+		return found
 	}
 
 	// Leader dispatches a worker via agent MCP task_plan (leaderTaskPlan).
