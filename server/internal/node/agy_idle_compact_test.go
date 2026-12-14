@@ -2595,24 +2595,3 @@ func TestAgyIdlePolicyConcurrentPersistenceAtomic(t *testing.T) {
 		}
 	}
 }
-
-func TestAgyIdleCompactSkipsWedgedAndUnrecoverableSessions(t *testing.T) {
-	base := proto.Session{
-		SessionID: "agy-11111111-2222-4333-8444-555555555555",
-		Status:    proto.StatusIdle,
-		State:     proto.StateIdle,
-	}
-	if !agySessionRowSafeIdle(base) {
-		t.Fatal("clean idle session should be eligible for idle compaction")
-	}
-	wedged := base
-	wedged.TurnErrorCode = proto.TurnErrorStreamIdleWedged
-	if agySessionRowSafeIdle(wedged) {
-		t.Fatal("stream_idle_wedged session must not be eligible for idle compaction")
-	}
-	unrecoverable := base
-	unrecoverable.TurnErrorKind = proto.TurnErrorUnrecoverable
-	if agySessionRowSafeIdle(unrecoverable) {
-		t.Fatal("unrecoverable session must not be eligible for idle compaction")
-	}
-}

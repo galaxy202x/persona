@@ -31,3 +31,15 @@ func TestUnrecoverableTurnErrorCodeDoesNotAllocate(t *testing.T) {
 		t.Fatalf("session-list error classification allocated %v times", allocs)
 	}
 }
+
+func TestSessionUncompactableTurnError(t *testing.T) {
+	if (Session{Status: StatusIdle}).UncompactableTurnError() {
+		t.Fatal("clean idle session must not be uncompactable")
+	}
+	if !(Session{TurnErrorCode: TurnErrorStreamIdleWedged}).UncompactableTurnError() {
+		t.Fatal("stream_idle_wedged session must be uncompactable")
+	}
+	if !(Session{TurnErrorKind: TurnErrorUnrecoverable}).UncompactableTurnError() {
+		t.Fatal("unrecoverable session must be uncompactable")
+	}
+}
