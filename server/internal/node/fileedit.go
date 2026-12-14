@@ -36,7 +36,11 @@ func errNotFound(path string) error {
 }
 
 func (n *Node) entry(path, cwd string) (editEntry, error) {
-	shown := strings.TrimSpace(path)
+	// Keep exact path bytes for names ending in whitespace; refuse only empty or whitespace-only paths (#4567).
+	if strings.TrimSpace(path) == "" {
+		return editEntry{}, errors.New("empty path")
+	}
+	shown := path
 	if s := strings.TrimRight(shown, "/"); s != "" {
 		shown = s
 	}
@@ -218,7 +222,7 @@ func (n *Node) moveFiles(paths []string, cwd, dir, conflict string) (map[string]
 	if err != nil {
 		return nil, err
 	}
-	shownDir := strings.TrimSpace(dir)
+	shownDir := dir
 	if s := strings.TrimRight(shownDir, "/"); s != "" {
 		shownDir = s
 	}

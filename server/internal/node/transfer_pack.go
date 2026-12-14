@@ -63,7 +63,10 @@ func (n *Node) filePackDone(_ context.Context, p filePackDoneParams) (map[string
 
 // filePack prepares the file or folder p names for sending.
 func (n *Node) filePack(ctx context.Context, p proto.FilePackRequest) (*proto.FilePack, error) {
-	shown := strings.TrimSpace(p.Path)
+	if strings.TrimSpace(p.Path) == "" {
+		return nil, errors.New("the path must be absolute or start with ~/")
+	}
+	shown := p.Path
 	asked := n.resolvePath(shown, p.Cwd)
 	if asked == "" {
 		return nil, errors.New("the path must be absolute or start with ~/")

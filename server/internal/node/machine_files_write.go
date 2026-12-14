@@ -81,22 +81,21 @@ func validateMachineEntryNameForOS(name string, isWin bool) (string, error) {
 	if isWin && strings.TrimRight(name, ". ") != name {
 		return "", machineBoundaryError("entry name must not end with a dot or space on Windows")
 	}
-	trimmed := strings.TrimSpace(name)
-	if trimmed == "" || trimmed == "." || trimmed == ".." {
+	if name == "." || name == ".." {
 		return "", machineBoundaryError("entry name is invalid")
 	}
-	if strings.ContainsAny(trimmed, `/\`) {
+	if strings.ContainsAny(name, `/\`) {
 		return "", machineBoundaryError("entry name must not contain path separators")
 	}
 	if isWin {
-		if strings.ContainsRune(trimmed, ':') {
+		if strings.ContainsRune(name, ':') {
 			return "", machineBoundaryError("entry name must not contain a colon on Windows")
 		}
-		if isWindowsReservedName(trimmed) {
+		if isWindowsReservedName(name) {
 			return "", machineBoundaryError("entry name uses a reserved Windows device name")
 		}
 	}
-	return trimmed, nil
+	return name, nil
 }
 
 // validateMachineUTF8Text rejects oversized or binary/non-UTF-8 text payloads.

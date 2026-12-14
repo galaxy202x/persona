@@ -34,7 +34,7 @@ func (n *Node) copyFiles(ctx context.Context, paths []string, cwd, dir, conflict
 	if err != nil {
 		return nil, err
 	}
-	shownDir := strings.TrimSpace(dir)
+	shownDir := dir
 	if s := strings.TrimRight(shownDir, "/"); s != "" {
 		shownDir = s
 	}
@@ -70,7 +70,7 @@ func (n *Node) copyFiles(ctx context.Context, paths []string, cwd, dir, conflict
 		if _, err := os.Lstat(filepath.Join(realDir, name)); err == nil && conflict == "" {
 			return nil, errExists(name)
 		}
-		sources = append(sources, source{shown: strings.TrimSpace(p), real: real, info: info})
+		sources = append(sources, source{shown: p, real: real, info: info})
 	}
 	// Everything counted first: a copy too big is refused before a byte is written.
 	files, total := 0, int64(0)

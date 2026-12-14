@@ -155,9 +155,8 @@ func validateRawMachinePathForOS(raw string, isWin bool) (string, error) {
 			return "", machineBoundaryError("path component must not end with a dot or space on Windows")
 		}
 	}
-	trimmed := strings.TrimSpace(raw)
 	if isWin {
-		slashed := strings.ReplaceAll(trimmed, `\`, `/`)
+		slashed := strings.ReplaceAll(raw, `\`, `/`)
 		// Block UNC paths (\\server\share, //127.0.0.1/C$/...) as well as device/verbatim prefixes (\\?\, \\.\, \??\).
 		if strings.HasPrefix(slashed, "//") || slashed == "/??" || strings.HasPrefix(slashed, "/??/") {
 			return "", machineBoundaryError("UNC, device, and verbatim paths are not allowed")
@@ -185,7 +184,7 @@ func validateRawMachinePathForOS(raw string, isWin bool) (string, error) {
 			}
 		}
 	}
-	return trimmed, nil
+	return raw, nil
 }
 
 // expandMachinePath expands ~ / ~/ against n.home and optionally anchors a relative path to boundaryRoot.
@@ -621,7 +620,7 @@ func (n *Node) machineFileRoots(ctx context.Context) proto.MachineFileRootsRespo
 
 // machineFileList performs a strictly single-level os.ReadDir listing (never recursive).
 func (n *Node) machineFileList(req proto.MachineFileListRequest) (*proto.MachineFileListResponse, error) {
-	path := strings.TrimSpace(req.Path)
+	path := req.Path
 	if path == "" {
 		if strings.TrimSpace(req.Root) != "" {
 			path = req.Root

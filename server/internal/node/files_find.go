@@ -67,12 +67,11 @@ func (n *Node) findFiles(ctx context.Context, dir string, limit int) (*FindResul
 	if limit <= 0 || limit > maxFindFiles {
 		limit = maxFindFiles
 	}
-	dir = strings.TrimSpace(dir)
-	switch {
-	case dir == "~" || strings.HasPrefix(dir, "~/"):
-		dir = filepath.Join(n.home, strings.TrimPrefix(dir, "~"))
-	case dir == "":
+	if strings.TrimSpace(dir) == "" {
 		return nil, fmt.Errorf("empty path")
+	}
+	if dir == "~" || strings.HasPrefix(dir, "~/") {
+		dir = filepath.Join(n.home, strings.TrimPrefix(dir, "~"))
 	}
 	asked := filepath.Clean(dir)
 	real, err := n.realPath(absPath(asked))

@@ -54,9 +54,13 @@ type FileContent struct {
 }
 
 // resolvePath turns a path as the conversation wrote it into one on this machine: ~ is the home, a relative path is
-// in cwd. "" when there is nothing to resolve it against.
+// in cwd. "" when there is nothing to resolve it against. Path bytes are kept intact so a name ending in whitespace
+// never resolves to a trimmed neighbor (#4567); whitespace-only input still returns "".
 func (n *Node) resolvePath(path, cwd string) string {
-	path = proto.ExpandHome(strings.TrimSpace(path), n.home)
+	if strings.TrimSpace(path) == "" {
+		return ""
+	}
+	path = proto.ExpandHome(path, n.home)
 	switch {
 	case path == "":
 		return ""
@@ -82,10 +86,10 @@ func (n *Node) readFile(path, cwd string, offset int64, stream bool) (*FileConte
 	if n.fileReadDeps != nil && n.fileReadDeps.isSysfs != nil {
 		isSysfs = n.fileReadDeps.isSysfs
 	}
-	asked := strings.TrimSpace(path)
-	if asked == "" {
+	if strings.TrimSpace(path) == "" {
 		return nil, fmt.Errorf("empty path")
 	}
+	asked := path
 	path = n.resolvePath(asked, cwd)
 	if path == "" {
 		path = filepath.Clean(asked) // relative with no cwd: as the node's own working directory sees it
@@ -511,12 +515,13 @@ func (n *Node) resolveDir(path, cwd string) (shown, real string, err error) {
 }
 
 // expandPath turns a path as the app gives it (~/…, relative to cwd, empty for cwd itself) into a clean one; "" when
-// there is nothing to go by. Links are not followed.
+// there is nothing to go by. Links are not followed. Path bytes are kept intact (#4567); whitespace-only input is not cwd.
 func (n *Node) expandPath(path, cwd string) string {
-	path = strings.TrimSpace(path)
 	switch {
 	case path == "":
 		path = cwd
+	case strings.TrimSpace(path) == "":
+		return ""
 	case path == "~" || strings.HasPrefix(path, "~/"):
 		path = filepath.Join(n.home, strings.TrimPrefix(path, "~"))
 	case !filepath.IsAbs(path) && cwd != "":
