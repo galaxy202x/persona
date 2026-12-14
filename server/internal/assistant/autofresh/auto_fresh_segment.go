@@ -87,7 +87,10 @@ func (s *Component) Eligible(ctx context.Context, logical segmentrotate.Ref, now
 		return segmentrotate.ActiveSegment{}, false
 	}
 	tokens := int64(row.ContextTokens) + int64(row.OutputTokensValue())
-	return segmentrotate.NewActiveSegment(phys, row.Rev, row.UpdatedAt).WithTaskBoundaryOnly(taskBoundaryOnly).WithTokens(tokens), true
+	return segmentrotate.NewActiveSegment(phys, row.Rev, row.UpdatedAt).
+		WithTaskBoundaryOnly(taskBoundaryOnly).
+		WithTokens(tokens).
+		WithWedged(row.TurnErrorCode == proto.TurnErrorStreamIdleWedged), true
 }
 
 // ProbeMetrics reads the physical segment's history position and counts compaction markers in its recent page.
@@ -160,7 +163,8 @@ func (s *Component) autoFreshEligibleSession(ctx context.Context, st ports.Logic
 		logicalrow.HasPendingInput(&row) || s.host.ConversationSwitchBusy(logicalMachine, sid, row) {
 		return row, nil, models.ConversationExecution{}, segmentrotate.Ref{}, false, false
 	}
-	if s.host.IsGuest(ctx, logicalMachine, sid) || s.host.QueuedFor(sid) > 0 || s.host.MeetingTurnNow(logicalMachine, sid) || s.host.HasPendingMainInteraction(logicalMachine, sid) {
+	wedged := row.TurnErrorCode == proto.TurnErrorStreamIdleWedged
+	if s.host.IsGuest(ctx, logicalMachine, sid) || (!wedged && s.host.QueuedFor(sid) > 0) || s.host.MeetingTurnNow(logicalMachine, sid) || s.host.HasPendingMainInteraction(logicalMachine, sid) {
 		return row, nil, models.ConversationExecution{}, segmentrotate.Ref{}, false, false
 	}
 	last := row.UpdatedAt
@@ -186,7 +190,7 @@ func (s *Component) autoFreshEligibleSession(ctx context.Context, st ports.Logic
 	fullIdle := idle >= policy.IdleDuration()
 	taskBoundaryIdle := !fullIdle && policy.TaskBoundaryIdleDuration() > 0 && idle >= policy.TaskBoundaryIdleDuration() &&
 		(policy.MinCompactions() > 0 || policy.MaxTokens() > 0)
-	if !fullIdle && !taskBoundaryIdle {
+	if !fullIdle && !taskBoundaryIdle && !wedged {
 		return row, nil, models.ConversationExecution{}, segmentrotate.Ref{}, false, false
 	}
 	c, err := st.LogicalConversation(ctx, logicalMachine, sid)

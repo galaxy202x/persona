@@ -254,3 +254,15 @@ func TestToolSetupFailureRetriesQuietlyThenTellsOnce(t *testing.T) {
 		t.Fatal("the first failure after a delivery told the owner")
 	}
 }
+
+func TestPauseRelayForWedged(t *testing.T) {
+	if !supervisequeue.PauseRelayForWedged(proto.Session{TurnErrorCode: proto.TurnErrorStreamIdleWedged}) {
+		t.Fatal("stream_idle_wedged session must pause automatic relays")
+	}
+	if supervisequeue.PauseRelayForWedged(proto.Session{TurnErrorCode: proto.TurnErrorUpstreamUnavailable}) {
+		t.Fatal("transient upstream_unavailable session must not pause relays as wedged")
+	}
+	if supervisequeue.PauseRelayForWedged(proto.Session{}) {
+		t.Fatal("healthy session must not pause relays")
+	}
+}

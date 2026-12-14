@@ -474,6 +474,7 @@ func Blocks(st ReadinessStep) bool {
 			st.Code != proto.TurnErrorToolSearchUnsupported && // the node already loads every tool there: a retry works
 			st.Code != proto.TurnErrorImagesTooLarge && // conversation pictures are over the limit, not a model-setup issue
 			st.Code != proto.TurnErrorContextTooLong && // the conversation is over the context limit; compact in the chat, not setup
+			st.Code != proto.TurnErrorStreamIdleWedged && // wedged conversation context; start fresh context, not setup (#31201)
 			st.Code != proto.TurnErrorUpstreamUnavailable && // temporary upstream outage: never lock the composer (#13372)
 			st.Code != proto.TurnErrorCapacityUnavailable // temporary capacity shortage: never lock the composer (#26409)
 	}
@@ -613,6 +614,8 @@ func (c *Component) readinessModel(ctx context.Context, lang i18n.Lang, d assist
 				action = "" // conversation pictures are over the limit; compact in the chat, not a model-settings action
 			case proto.TurnErrorContextTooLong:
 				action = "" // the conversation is over the context limit; compact or start a new chat, not a model-settings action
+			case proto.TurnErrorStreamIdleWedged:
+				action = "" // wedged conversation context; start a fresh context or rotate segment, not a model-settings action (#31201)
 			case proto.TurnErrorUpstreamUnavailable, proto.TurnErrorCapacityUnavailable:
 				action = "test_assistant" // upstream capacity outage: nothing on the computer is broken (#13372, #26409)
 			}

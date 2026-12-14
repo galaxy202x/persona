@@ -447,8 +447,8 @@ function APIErrorCard({ info, count, at, onRetry, onEditLastMessage, onCompactAn
               {t(compactingToResend ? "chat-lines.compacting_to_resend" : "chat-lines.compact_and_resend")}
             </Button>
           )}
-          {fix && fix.action !== "retry" && (
-            <Button tone="primary" size="sm" className="touch-hit" onClick={() => runAction(fix.action, { launcher: fix.launcher, onHelp: () => {}, onPickModel: fix.onPickModel })}>
+          {fix && fix.action !== "retry" && (fix.action !== "fresh_context" || fix.onFreshContext) && (
+            <Button tone="primary" size="sm" className="touch-hit" onClick={() => fix.action === "fresh_context" ? fix.onFreshContext?.() : runAction(fix.action, { launcher: fix.launcher, onHelp: () => {}, onPickModel: fix.onPickModel })}>
               {fix.label || t("chat-lines.fix_it")}
             </Button>
           )}

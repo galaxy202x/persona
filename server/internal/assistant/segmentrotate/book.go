@@ -66,6 +66,7 @@ type ActiveSegment struct {
 	updated          time.Time
 	tokens           int64
 	taskBoundaryOnly bool
+	wedged           bool
 }
 
 // NewActiveSegment constructs an ActiveSegment snapshot.
@@ -89,11 +90,18 @@ func (a ActiveSegment) WithTokens(tokens int64) ActiveSegment {
 	return a
 }
 
+// WithWedged marks an active segment stuck in repeated stream idle timeouts so Sweep can rotate it without compaction metrics (#31201).
+func (a ActiveSegment) WithWedged(v bool) ActiveSegment {
+	a.wedged = v
+	return a
+}
+
 func (a ActiveSegment) Physical() Ref          { return a.phys }
 func (a ActiveSegment) Rev() int64             { return a.rev }
 func (a ActiveSegment) Updated() time.Time     { return a.updated }
 func (a ActiveSegment) Tokens() int64          { return a.tokens }
 func (a ActiveSegment) TaskBoundaryOnly() bool { return a.taskBoundaryOnly }
+func (a ActiveSegment) Wedged() bool           { return a.wedged }
 
 // Host is the minimal surface Book.Sweep needs from the Assistant service.
 type Host interface {
@@ -286,6 +294,12 @@ func (b *Book) Sweep(ctx context.Context, host Host, now time.Time) int {
 		}
 		seg, ok := host.Eligible(sweepCtx, ref, now, policy)
 		if !ok {
+			continue
+		}
+		if seg.Wedged() {
+			if host.StartRotation(sweepCtx, ref, now, policy, "stream_idle_wedged") {
+				started++
+			}
 			continue
 		}
 		if reason := policy.TriggerReasonFor(0, 0, seg.Tokens(), seg.TaskBoundaryOnly()); reason != "" && policy.MinCompactions() == 0 {

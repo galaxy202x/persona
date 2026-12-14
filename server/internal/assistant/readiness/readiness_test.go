@@ -241,6 +241,9 @@ func TestReadinessIgnoresRuntimeVouchedTurnErrors(t *testing.T) {
 			t.Fatalf("%s: model step = %+v, want it unverified, not a problem", tc.code, m)
 		}
 	}
+	if Blocks(ReadinessStep{State: StepProblem, Code: proto.TurnErrorStreamIdleWedged}) {
+		t.Fatal("stream_idle_wedged must not block the composer as a model-setup error")
+	}
 }
 
 // An answer in the main conversation: all ready, and the first message stays done after a later failure.

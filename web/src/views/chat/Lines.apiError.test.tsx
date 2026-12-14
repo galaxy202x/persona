@@ -149,6 +149,33 @@ describe("a request the model service refused with its bare 400 (upstream_invali
   });
 });
 
+describe("a conversation wedged in repeated stream idle timeouts (stream_idle_wedged)", () => {
+  const timeout = "API Error: API error (attempt 1): request failed: stream idle timeout (10m0s): context deadline exceeded";
+
+  it("offers Start fresh context when the handler is wired and hides Retry", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const onFreshContext = vi.fn();
+    const fix = { ...turnErrorFix("stream_idle_wedged", "agy")!, onFreshContext };
+    act(() => root.render(<ErrorBanner line={line(timeout)} assistant fix={fix} turnErrorCode="stream_idle_wedged" onDismiss={() => {}} />));
+    expect(host.textContent).toContain("agy · 这段对话反复超时卡死");
+    expect(host.textContent).toContain("压缩也无法恢复");
+    const buttons = [...host.querySelectorAll("button")];
+    expect(buttons.some((b) => b.textContent === "重试")).toBe(false);
+    act(() => buttons.find((b) => b.textContent === "开启全新上下文")!.click());
+    expect(onFreshContext).toHaveBeenCalledTimes(1);
+    act(() => root.unmount());
+    host.remove();
+  });
+
+  it("omits the action button when no fresh-context callback is available", () => {
+    const html = banner(timeout, true, { fix: turnErrorFix("stream_idle_wedged", "agy"), turnErrorCode: "stream_idle_wedged" });
+    expect(html).toContain("这段对话反复超时卡死");
+    expect(html).not.toContain(">开启全新上下文</button>");
+  });
+});
+
 describe("a model the chat can't run (model_route)", () => {
   const route = "There's an issue with the selected model (x). It may not exist or you may not have access to it.";
 

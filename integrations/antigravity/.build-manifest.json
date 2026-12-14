@@ -14,15 +14,20 @@
       "out": "lib/acp.js",
       "outSha256": "931777a8bc0a8d1eaa70111faeb22d4a0f78e570c69a6154331f6744ba6f1143"
     },
+    "src/background.js": {
+      "srcSha256": "6eca0656e12b8af27af3f695ed350b9f6e44fd51fc7fd1286e85e43d9a9dd128",
+      "out": "lib/background.js",
+      "outSha256": "a59078f330c41d871a6432ed684b25627fad198db28d160f0f33337663d05169"
+    },
     "src/cold-history.ts": {
       "srcSha256": "55c6e20b7b9460023b0cd50bcfe8de6cd69e88a74e717213606014a5a26e0689",
       "out": "lib/cold-history.js",
       "outSha256": "34274cdd6fbe509510bf64fe826c85692b269043f7586f36c49f27277f4d9e80"
     },
     "src/errors.ts": {
-      "srcSha256": "51eef4c8a56bfadc360871a682895b780f735ca60ef56fc1f63d06eddf336020",
+      "srcSha256": "d3116de984efd50d10f11c9e7ee194e673a2a9503fed4a161e74411336f9f8c5",
       "out": "lib/errors.js",
-      "outSha256": "3f15c9fbad8d35d968179130a691df78cfdd7ee0268d2f3c4bf15f33f656eb6c"
+      "outSha256": "162f5e0bb6e1f7117fcc158556016e9584bc90cda8b5fff3b89b036e128302b7"
     },
     "src/file-links.ts": {
       "srcSha256": "cf7de4d7000fa95d034094102c3e796893266546fe2e270a70a0be80e63149b2",
@@ -33,6 +38,11 @@
       "srcSha256": "10e1b761e7c0e9f1baf0ecd698e1763a2c8e6ce17759dee94aa9ab6537bf6e86",
       "out": "lib/live-tps.js",
       "outSha256": "8ff9dbca456db9398cda814625360ddb041e07b7af537d7161a74a28523ad892"
+    },
+    "src/media-guard.js": {
+      "srcSha256": "63f9dd0bb0ad4ade18eaa03b12f5ef0681991a4dae0b22608bec02bba60e1280",
+      "out": "lib/media-guard.js",
+      "outSha256": "6cb3a059bab04ef6f0d9feccab30a2e0936cd4a48ce302a511102901ad855018"
     },
     "src/media.ts": {
       "srcSha256": "9a126805e4c7595227baf140196ba1ac5c4002ca02e7398e4ecf16689f5f4597",
@@ -48,6 +58,11 @@
       "srcSha256": "8e8c6a18d26801c73fc751415149c901da7d0a73104f70c0668f2f06dc64edf4",
       "out": "lib/oauth-account.js",
       "outSha256": "87b6f29e5fc2e96353e88ea70e04d5e8b2a65686b1105f0884df29e7da51410b"
+    },
+    "src/pool.js": {
+      "srcSha256": "d28b03ab058cd0b5fb2f1dc0d29cf0a41da0f759557d09d5ecf64e1caa9bb657",
+      "out": "lib/pool.js",
+      "outSha256": "cf6379fdd36b92424de6235ceb7becacef4217271773c9f6b6cb95377302df23"
     },
     "src/prompt-session.ts": {
       "srcSha256": "28fd9976192adc83c1a6b647822fdca920b4cddbb8ae428c3601ce22604a72ee",

@@ -497,6 +497,9 @@ func agySessionRowSafeIdle(row proto.Session) bool {
 	if row.Status != proto.StatusIdle && row.Status != proto.StatusDone {
 		return false
 	}
+	if row.TurnErrorKind == proto.TurnErrorUnrecoverable || row.TurnErrorCode == proto.TurnErrorStreamIdleWedged {
+		return false
+	}
 	if row.State == proto.StateWorking || row.State == proto.StateNeedsYou {
 		return false
 	}

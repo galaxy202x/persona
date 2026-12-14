@@ -44,6 +44,11 @@ const (
 	RankOther
 )
 
+// PauseRelayForWedged reports whether automatic relays into c should pause until the wedged segment recovers or rotates (#31201).
+func PauseRelayForWedged(c proto.Session) bool {
+	return c.TurnErrorCode == proto.TurnErrorStreamIdleWedged
+}
+
 // ReplyInDoubt reports whether a failed send may have landed without a clear answer.
 func ReplyInDoubt(err error) bool {
 	var re *rpc.Error

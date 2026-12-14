@@ -28,5 +28,8 @@
   "turn_tool_search_unsupported_detail": "再試行してください。",
   "turn_upstream_invalid_argument": "モデルサービスがこのリクエストを拒否しました",
   "turn_upstream_invalid_argument_detail": "設定に問題はなく、予定していた手順もまだ実行されていません。別のモデルに切り替えるか、もう一度お試しください。",
-  "turn_upstream_invalid_argument_switch": "モデルを切り替える"
+  "turn_upstream_invalid_argument_switch": "モデルを切り替える",
+  "turn_stream_idle_wedged": "この会話でタイムアウトが繰り返されています",
+  "turn_stream_idle_wedged_detail": "モデルのストリームタイムアウトが連続してコンテキストが固まっており、圧縮でも回復できません。新しいコンテキストで再開してください。会話履歴と未完了のタスクは保持されます。",
+  "turn_stream_idle_wedged_action": "新しいコンテキストを開始"
 }

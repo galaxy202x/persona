@@ -800,3 +800,26 @@ func TestWorkflowProtocolsHandoffBoundedAndAntiSnowball(t *testing.T) {
 		t.Fatalf("rendered handoff with protocols violated invariants:\n%s", rendered)
 	}
 }
+
+func TestBookSweepRotatesWedgedSegmentWithoutCompactionMetrics(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	wedgedRef := NewRef("server", "main-wedged")
+	host := &fakeHost{
+		ready:   true,
+		policy:  NewPolicy(true, 30, 3, 400, 60, 30, true, true),
+		targets: []Ref{wedgedRef},
+		eligible: map[Ref]ActiveSegment{
+			wedgedRef: NewActiveSegment(wedgedRef, 12, now).WithWedged(true),
+		},
+	}
+	var book Book
+	if got := book.Sweep(context.Background(), host, now); got != 1 {
+		t.Fatalf("expected 1 wedged rotation, got %d (%v)", got, host.started)
+	}
+	if len(host.started) != 1 || host.started[0] != "main-wedged:stream_idle_wedged" {
+		t.Fatalf("unexpected started rotations: %v", host.started)
+	}
+	if host.probeCalls[wedgedRef] != 0 {
+		t.Fatalf("wedged segment rotation should not require ProbeMetrics, got %d probes", host.probeCalls[wedgedRef])
+	}
+}

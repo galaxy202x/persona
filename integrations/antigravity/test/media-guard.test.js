@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { decide, inspectImage, installMediaGuard, stableNodePath } from '../lib/media-guard.js'
+import { clearMediaBudget, decide, inspectImage, installMediaGuard, MEDIA_BUDGET_DEFAULTS, stableNodePath } from '../lib/media-guard.js'
 
 const SCRIPT = fileURLToPath(new URL('../media-guard.mjs', import.meta.url))
 // A baseline JPEG: SOI, a quantization table, a frame header, SOS, two bytes of image data, EOI.
@@ -411,4 +411,102 @@ test('header-first reading preserves short-read loops, tiny image denial, partia
   const denied = decide({ toolCall: { name: 'read_file', args: { Path: jpgFile } } }, state, headerEof)
   assert.equal(denied.decision, 'deny')
   assert.equal(eofCalls, 2)
+})
+
+test('cumulative per-conversation image budget enforces count and byte caps, isolates sessions, and resets via clearMediaBudget (#31201)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-media-guard-budget-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const state = join(dir, 'state')
+  const convA = '11111111-2222-4333-8444-555555555555'
+  const convB = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+  const imgFile = join(dir, 'photo.jpg')
+  writeFileSync(imgFile, jpeg)
+  const cutFile = join(dir, 'cut.jpg')
+  writeFileSync(cutFile, jpeg.subarray(0, jpeg.length - 3))
+
+  // Corrupt/truncated images deny without consuming the conversation budget.
+  const cutRes = decide({ conversationId: convA, toolCall: { name: 'read_file', args: { Path: cutFile } } }, state, undefined, { maxImages: 2, maxBytes: 1024 })
+  assert.equal(cutRes.decision, 'deny')
+  assert.match(cutRes.reason, /truncated/)
+
+  // Valid reads count against maxImages; the (maxImages + 1)-th read is denied with actionable guidance.
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(
+      decide({ conversationId: convA, toolCall: { name: 'read_file', args: { Path: imgFile } } }, state, undefined, { maxImages: 2, maxBytes: 1024 }),
+      { decision: 'ask' },
+    )
+  }
+  const overCount = decide({ conversationId: convA, toolCall: { name: 'read_file', args: { Path: imgFile } } }, state, undefined, { maxImages: 2, maxBytes: 1024 })
+  assert.equal(overCount.decision, 'deny')
+  assert.match(overCount.reason, /image payload budget \(2\/2 images/)
+  assert.match(overCount.reason, /subagent|contact sheet|fresh context/)
+
+  // A different conversation keeps its own fresh budget.
+  assert.deepEqual(
+    decide({ conversationId: convB, toolCall: { name: 'read_file', args: { Path: imgFile } } }, state, undefined, { maxImages: 2, maxBytes: 1024 }),
+    { decision: 'ask' },
+  )
+
+  // Clearing the budget (e.g. after compaction or rewind) allows reads again.
+  clearMediaBudget(state, convA)
+  assert.deepEqual(
+    decide({ conversationId: convA, toolCall: { name: 'read_file', args: { Path: imgFile } } }, state, undefined, { maxImages: 2, maxBytes: 1024 }),
+    { decision: 'ask' },
+  )
+
+  // Cumulative byte budget blocks images that push total bytes over maxBytes without mutating recorded total.
+  const bigJpg = Buffer.concat([jpeg.subarray(0, jpeg.length - 2), Buffer.alloc(600, 0x11), Buffer.from([0xff, 0xd9])])
+  const bigFile = join(dir, 'big.jpg')
+  writeFileSync(bigFile, bigJpg)
+  const overBytes = decide({ conversationId: convA, toolCall: { name: 'read_file', args: { Path: bigFile } } }, state, undefined, { maxImages: 8, maxBytes: 500 })
+  assert.equal(overBytes.decision, 'deny')
+  assert.match(overBytes.reason, /image payload budget/)
+
+  // Transcript path UUID and env ANTIGRAVITY_CONVERSATION_ID fallbacks both scope the budget.
+  const convC = '22222222-3333-4444-8555-666666666666'
+  const tPath = join(dir, 'brain', convC, '.system_generated', 'logs', 'transcript.jsonl')
+  assert.deepEqual(
+    decide({ transcriptPath: tPath, toolCall: { name: 'read_file', args: { Path: imgFile } } }, state, undefined, { maxImages: 1, maxBytes: 1024 }),
+    { decision: 'ask' },
+  )
+  assert.equal(
+    decide({ toolCall: { name: 'read_file', args: { Path: imgFile } } }, state, undefined, {
+      maxImages: 1, maxBytes: 1024, env: { ANTIGRAVITY_CONVERSATION_ID: convC },
+    }).decision,
+    'deny',
+  )
+
+  // Giant > 64 MiB image file is denied via budget without reading the entire file.
+  const hugeImg = join(dir, 'huge.jpg')
+  writeFileSync(hugeImg, jpeg)
+  truncateSync(hugeImg, (65 << 20))
+  const hugeRes = decide({ conversationId: convB, toolCall: { name: 'read_file', args: { Path: hugeImg } } }, state)
+  assert.equal(hugeRes.decision, 'deny')
+  assert.match(hugeRes.reason, /image payload budget/)
+  assert.equal(MEDIA_BUDGET_DEFAULTS.maxImages, 8)
+  assert.equal(MEDIA_BUDGET_DEFAULTS.maxBytes, 6 << 20)
+})
+
+test('parallel media-guard hooks serialize per-conversation image budget enforcement without races (#31201)', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-media-guard-parallel-budget-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const state = join(dir, 'state')
+  const conv = '33333333-4444-4555-8666-777777777777'
+  const file = join(dir, 'shot.jpg')
+  writeFileSync(file, jpeg)
+  const payload = JSON.stringify({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: file } } })
+  const runAsync = () => new Promise((resolve, reject) => {
+    const child = execFile(process.execPath, [SCRIPT, '--state', state], {
+      env: { ...process.env, PERSONA_AGY_MEDIA_MAX_IMAGES: '3', PERSONA_AGY_MEDIA_MAX_BYTES: String(1 << 20) },
+    }, (err, stdout) => {
+      if (err) reject(err)
+      else resolve(JSON.parse(stdout.toString()))
+    })
+    child.stdin.end(payload)
+  })
+  const answers = await Promise.all(Array.from({ length: 6 }, runAsync))
+  assert.equal(answers.filter((a) => a.decision === 'ask').length, 3)
+  assert.equal(answers.filter((a) => a.decision === 'deny').length, 3)
+  const leftovers = readdirSync(state).filter((name) => name.endsWith('.tmp') || name.endsWith('.lock'))
+  assert.deepEqual(leftovers, [])
 })

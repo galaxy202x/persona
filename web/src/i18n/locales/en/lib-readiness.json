@@ -28,5 +28,8 @@
   "turn_tool_search_unsupported_detail": "Try again.",
   "turn_upstream_invalid_argument": "The model service refused this request",
   "turn_upstream_invalid_argument_detail": "Nothing in your setup is wrong, and the planned steps haven't run. Switch to another model or try again.",
-  "turn_upstream_invalid_argument_switch": "Switch model"
+  "turn_upstream_invalid_argument_switch": "Switch model",
+  "turn_stream_idle_wedged": "This conversation keeps timing out",
+  "turn_stream_idle_wedged_detail": "Repeated model stream timeouts have wedged this context, and compacting cannot recover it. Start a fresh context to continue; your chat history and open tasks stay intact.",
+  "turn_stream_idle_wedged_action": "Start fresh context"
 }

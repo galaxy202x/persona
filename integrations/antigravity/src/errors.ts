@@ -12,11 +12,13 @@ const CAPACITY_UNAVAILABLE_RE = /\b(?:no capacity(?:\s+available)?|at capacity|c
 // BadRequest field violation, no other words). Seen ending a turn that planned tool calls none of which ran; the same
 // conversation usually goes on when asked again, so it is not the user's to fix like a 400 that names its cause.
 const BARE_INVALID_ARGUMENT_RE = /^(?:INVALID_ARGUMENT \(code 400\): )?Request contains an invalid argument\.?$/;
+const STREAM_IDLE_TIMEOUT_RE = /\bstream idle timeout\b/i;
+const WEDGED_TIMEOUT_STREAK = 2;
 
 export interface TurnErrorInfo {
   turn_error: string;
-  turn_error_kind?: "usage_limit" | "transient" | "user";
-  turn_error_code?: "rate_limited" | "runtime_step_desync" | "capacity_unavailable" | "upstream_invalid_argument";
+  turn_error_kind?: "usage_limit" | "transient" | "user" | "unrecoverable";
+  turn_error_code?: "rate_limited" | "runtime_step_desync" | "capacity_unavailable" | "upstream_invalid_argument" | "stream_idle_wedged";
   turn_error_resets_at?: string;
 }
 
@@ -87,6 +89,19 @@ function isInterruptedErrorText(text: unknown): boolean {
 
 function isInterruptedErrorStep(step: { type?: unknown; error?: unknown; content?: unknown } | null | undefined): boolean {
   return step?.type === "ERROR_MESSAGE" && isInterruptedErrorText(step.error || step.content);
+}
+
+function isStreamIdleTimeoutText(text: unknown): boolean {
+  return typeof text === "string" && STREAM_IDLE_TIMEOUT_RE.test(text);
+}
+
+function wedgedTimeoutError(error: TurnErrorInfo | string): TurnErrorInfo {
+  const base: TurnErrorInfo = typeof error === "string" ? { turn_error: error } : error;
+  return {
+    ...base,
+    turn_error_kind: "unrecoverable",
+    turn_error_code: "stream_idle_wedged",
+  };
 }
 
 // bareInvalidArgument: the words are the service's generic 400 and nothing more. Any detail that names a cause (a
@@ -260,10 +275,13 @@ function nativeAuthError(reason: AuthRecoveryReason): NativeAuthError {
 
 export {
   STEP_DESYNC_RE as STEP_DESYNC,
+  WEDGED_TIMEOUT_STREAK,
   isAuthenticationRequired,
   isInterruptedErrorStep,
   isInterruptedErrorText,
+  isStreamIdleTimeoutText,
   nativeAuthError,
   nativeErrorStep,
   streamedErrorInfo,
+  wedgedTimeoutError,
 };

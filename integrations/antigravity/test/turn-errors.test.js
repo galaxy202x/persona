@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
-import { nativeErrorStep, streamedErrorInfo } from '../lib/errors.js'
+import { isStreamIdleTimeoutText, nativeErrorStep, streamedErrorInfo, wedgedTimeoutError } from '../lib/errors.js'
 import { stepsToItems, transcriptState } from '../lib/map.js'
 import { createAgyRuntime } from '../lib/runtime.js'
 
@@ -963,4 +963,73 @@ test('session.send succeeds when the first resume fails to read the session and 
   await until('recovered reply published', () => row()?.last_text === 'Recovered.' && idle())
   assert.equal(calls().filter((call) => call.method === 'session/resume').length, 2)
   assert.equal(calls().filter((call) => call.method === 'session/prompt').length, 1)
+})
+
+test('consecutive stream idle timeouts classify as unrecoverable stream_idle_wedged and reset after a completed reply or checkpoint (#31201)', () => {
+  const timeoutMsg = 'API error (attempt 1): request failed: stream idle timeout (10m0s): context deadline exceeded'
+  assert.equal(isStreamIdleTimeoutText(timeoutMsg), true)
+  assert.equal(isStreamIdleTimeoutText('API error: 503 unavailable'), false)
+  assert.deepEqual(wedgedTimeoutError(timeoutMsg), {
+    turn_error: timeoutMsg,
+    turn_error_kind: 'unrecoverable',
+    turn_error_code: 'stream_idle_wedged',
+  })
+
+  const timeoutStep = (step_index) => ({
+    step_index, type: 'ERROR_MESSAGE', status: 'DONE', created_at: AT, content: timeoutMsg,
+  })
+  const userStep = (step_index, content = 'Follow up') => ({
+    step_index, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: AT, content,
+  })
+  const replyStep = (step_index) => ({
+    step_index, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: AT, content: 'All good.',
+  })
+
+  // A single stream idle timeout stays unclassified/non-wedged.
+  const single = stepsToItems([userStep(0), timeoutStep(1)])
+  assert.equal(single.turnError.turn_error_code, undefined)
+  assert.equal(single.turnError.turn_error_kind, undefined)
+  assert.equal(single.idleTimeouts, 1)
+
+  // Two consecutive stream idle timeouts (including a failed /compact in between) mark the session wedged.
+  const consecutive = [userStep(0), timeoutStep(1), userStep(2, '/compact'), timeoutStep(3)]
+  const fullWedged = stepsToItems(consecutive)
+  assert.equal(fullWedged.turnError.turn_error_kind, 'unrecoverable')
+  assert.equal(fullWedged.turnError.turn_error_code, 'stream_idle_wedged')
+  assert.equal(fullWedged.idleTimeouts, 2)
+
+  // Incremental summaryOnly parsing preserves the streak across steps and matches full parsing.
+  const part1 = stepsToItems(consecutive.slice(0, 2), { full: false, summaryOnly: true })
+  assert.equal(part1.turnError.turn_error_code, undefined)
+  const part2 = stepsToItems(consecutive, { full: false, summaryOnly: true, startIndex: 2, summaryState: part1.summaryState })
+  assert.equal(part2.turnError.turn_error_kind, 'unrecoverable')
+  assert.equal(part2.turnError.turn_error_code, 'stream_idle_wedged')
+
+  // A completed assistant reply resets the streak so a later single timeout is not wedged.
+  const afterReply = stepsToItems([userStep(0), timeoutStep(1), userStep(2), replyStep(3), userStep(4), timeoutStep(5)])
+  assert.equal(afterReply.turnError.turn_error_code, undefined)
+  assert.equal(afterReply.idleTimeouts, 1)
+  const afterReplySummary = stepsToItems([userStep(0), timeoutStep(1), userStep(2), replyStep(3), userStep(4), timeoutStep(5)], { full: false, summaryOnly: true })
+  assert.equal(afterReplySummary.turnError.turn_error_code, undefined)
+
+  // A successful compaction checkpoint also resets the streak.
+  const afterCheckpoint = stepsToItems([userStep(0), timeoutStep(1), { step_index: 2, type: 'CHECKPOINT', created_at: AT }, userStep(3), timeoutStep(4)])
+  assert.equal(afterCheckpoint.turnError.turn_error_code, undefined)
+  assert.equal(afterCheckpoint.idleTimeouts, 1)
+})
+
+test('runtime marks a session stream_idle_wedged after two consecutive ACP stream idle timeout rejections (#31201)', async (t) => {
+  const timeoutMsg = 'API error (attempt 1): request failed: stream idle timeout (10m0s): context deadline exceeded'
+  const { node, row, idle } = await fixture(t, {
+    initialCount: 1,
+    promptPlan: [{ error: timeoutMsg }, { error: timeoutMsg }],
+  })
+  await node.peer.call('session.send', { session_id: SESSION, text: 'First try' })
+  await until('first timeout published without wedged code', () => row()?.turn_error === timeoutMsg && idle())
+  assert.equal(row().turn_error_code, undefined)
+  assert.notEqual(row().turn_error_kind, 'unrecoverable')
+
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Second try' })
+  await until('second consecutive timeout marks session wedged', () => row()?.turn_error_code === 'stream_idle_wedged' && idle())
+  assert.equal(row().turn_error_kind, 'unrecoverable')
 })

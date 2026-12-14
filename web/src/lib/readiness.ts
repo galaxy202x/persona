@@ -263,6 +263,7 @@ export interface TurnFix {
   /** Retry stays offered beside the action: the error may pass on another try as well as on another model. */
   retry?: boolean;
   onPickModel?: () => boolean;
+  onFreshContext?: () => void;
   back?: { label: string; run: () => void };
   /** Back to the last setup the chat finished a turn on (…/model/restore): a Persona chat whose pick the hub keeps. */
   restore?: { label: string; run: () => void };
@@ -297,6 +298,10 @@ export function turnErrorFix(code: string | undefined, launcher?: string): TurnF
       // itself. Another model for this chat (its own panel), or simply another try; never model_route's card.
       return { title: title("lib-readiness.turn_upstream_invalid_argument"), detail: t("lib-readiness.turn_upstream_invalid_argument_detail"),
         action: "pick_model", launcher: name, label: t("lib-readiness.turn_upstream_invalid_argument_switch"), retry: true };
+    case "stream_idle_wedged":
+      // Repeated stream idle timeouts have wedged this context; retrying or compacting hits the same timeout (#31201).
+      return { title: title("lib-readiness.turn_stream_idle_wedged"), detail: t("lib-readiness.turn_stream_idle_wedged_detail"),
+        action: "fresh_context", launcher: name, label: t("lib-readiness.turn_stream_idle_wedged_action") };
   }
   return null;
 }

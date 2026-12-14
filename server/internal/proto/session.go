@@ -616,6 +616,10 @@ const (
 	// Retry card when exhausted or no healthy alternative exists (docs/assistant/agent-work.md "Upstream invalid
 	// argument").
 	TurnErrorUpstreamInvalidArgument = "upstream_invalid_argument"
+	// TurnErrorStreamIdleWedged: consecutive model stream idle timeouts (such as Antigravity's 10m context deadline
+	// exceeded) or consecutive foreground deadline timeouts without a successful reply in between (#31201). Retrying
+	// or compacting hits the same timeout; recover by starting a fresh context or rotating the segment.
+	TurnErrorStreamIdleWedged = "stream_idle_wedged"
 )
 
 // Codes a call refuses with when the assistant's conversation cannot start on a machine (docs/assistant/onboarding.md 4.6, 5.2):

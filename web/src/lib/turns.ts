@@ -1421,7 +1421,7 @@ export function withSessionTurnError(
   const kind = session.turn_error_kind;
   const code = session.turn_error_code;
   let transient = parsed.transient;
-  if (kind === "unrecoverable" || kind === "user" || code === "compaction_sealed" || code === IMAGE_LIMIT_CODE || code === CONTEXT_TOO_LONG_CODE) {
+  if (kind === "unrecoverable" || kind === "user" || code === "compaction_sealed" || code === "stream_idle_wedged" || code === IMAGE_LIMIT_CODE || code === CONTEXT_TOO_LONG_CODE) {
     transient = false;
   } else if (kind === "transient" || kind === "no_output") {
     transient = true;

@@ -23,6 +23,7 @@ import { isBackgroundSupervisor } from "../../lib/background-supervisor";
 import { launcherTitle } from "../../lib/provider-names";
 import { executionMachineId } from "../../lib/mesh";
 import { ASSISTANT_MODEL_PICK_FEATURE, ASSISTANT_START_SERVICE_TIER_FEATURE, assistantModelHost, assistantPickKey, assistantPillView, assistantSetup, canonicalLauncher, findAssistantLauncher, isExternalAssistantLauncher, resolveSpaceDispatchDefault, type AssistantChat } from "../../lib/assistant-models";
+import { CLEAR_MAIN_FEATURE } from "../../lib/main-clear";
 import type { TrackDispatchDefaults } from "../../lib/tracks";
 import { isExecutionProviderId } from "../../lib/execution-id";
 import { whenFirstMessages } from "../../lib/first-screen-gate";
@@ -312,8 +313,16 @@ function followsDefaultOf(assistant: AssistantInfo | null, session: Session): bo
 export function useAssistantTurnFix(session: Session | undefined, on: boolean): TurnFix | null {
   const assistant = useStore((s) => s.assistant);
   const kept = useStore((s) => hubHas(s.features, ASSISTANT_MODEL_PICK_FEATURE));
+  const canClearMain = useStore((s) => hubHas(s.features, CLEAR_MAIN_FEATURE));
   const fix = on ? turnErrorFix(session?.turn_error_code, session?.launcher) : null;
-  if (!fix || !session || fix.action !== "pick_model") return fix;
+  if (!fix || !session) return fix;
+  if (fix.action === "fresh_context") {
+    if (assistant?.main === session.session_id && canClearMain) {
+      fix.onFreshContext = () => void import("../../lib/main-clear").then((m) => m.clearMainContext(session.session_id));
+    }
+    return fix;
+  }
+  if (fix.action !== "pick_model") return fix;
   const { machine_id: mid, session_id: sid } = session;
   fix.onPickModel = () => requestModelPicker(assistantPickerKey(mid, sid));
   if (fix.retry) return fix; // a refusal that may pass (upstream_invalid_argument): Switch model and Retry, nothing to undo

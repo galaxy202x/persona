@@ -219,3 +219,27 @@ func TestTransientErrorKeepsPermanentCauses(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamIdleWedgedPreservedAndNotTransient(t *testing.T) {
+	sess := proto.Session{
+		SessionID:     "agy-wedged",
+		Status:        proto.StatusIdle,
+		TurnError:     "API error (attempt 1): request failed: stream idle timeout (10m0s): context deadline exceeded",
+		TurnErrorKind: proto.TurnErrorUnrecoverable,
+		TurnErrorCode: proto.TurnErrorStreamIdleWedged,
+	}
+	if got := SessionTurnErrorCode(sess); got != proto.TurnErrorStreamIdleWedged {
+		t.Fatalf("SessionTurnErrorCode = %q, want %q", got, proto.TurnErrorStreamIdleWedged)
+	}
+	if TurnErrorTransient(sess) {
+		t.Fatal("TurnErrorTransient = true for stream_idle_wedged, want false")
+	}
+	if LauncherTurnFailed(sess) {
+		t.Fatal("LauncherTurnFailed = true for stream_idle_wedged, want false")
+	}
+	// Even without TurnErrorKind set on the wire, TurnErrorCode alone prevents automatic transient retries.
+	sess.TurnErrorKind = ""
+	if TurnErrorTransient(sess) {
+		t.Fatal("TurnErrorTransient = true for stream_idle_wedged without kind, want false")
+	}
+}

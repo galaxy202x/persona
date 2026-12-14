@@ -28,5 +28,8 @@
   "turn_tool_search_unsupported_detail": "请重试。",
   "turn_upstream_invalid_argument": "模型服务拒绝了这次请求",
   "turn_upstream_invalid_argument_detail": "设置没有问题，计划中的步骤也还没执行。换个模型或重试即可继续。",
-  "turn_upstream_invalid_argument_switch": "换个模型"
+  "turn_upstream_invalid_argument_switch": "换个模型",
+  "turn_stream_idle_wedged": "这段对话反复超时卡死",
+  "turn_stream_idle_wedged_detail": "连续多次模型流式超时已导致当前上下文卡死，压缩也无法恢复。请开启全新上下文继续，聊天记录和未完成任务会保留。",
+  "turn_stream_idle_wedged_action": "开启全新上下文"
 }

@@ -150,6 +150,9 @@ describe("turn errors", () => {
     expect(turnErrorFix("upstream_invalid_argument")).toMatchObject({ action: "pick_model", retry: true });
     expect(turnErrorFix("upstream_invalid_argument")?.label).toBeTruthy();
     expect(turnErrorFix("upstream_invalid_argument")?.title).not.toBe(turnErrorFix("model_route")?.title);
+    expect(turnErrorFix("stream_idle_wedged", "agy")).toMatchObject({ action: "fresh_context", launcher: "agy" });
+    expect(turnErrorFix("stream_idle_wedged")?.label).toBeTruthy();
+    expect(turnErrorFix("stream_idle_wedged")?.retry).toBeUndefined();
     expect(turnErrorFix("model_route")?.retry).toBeUndefined();
     expect(turnErrorFix("rate_limited")).toBeNull();
     expect(turnErrorFix(undefined)).toBeNull();

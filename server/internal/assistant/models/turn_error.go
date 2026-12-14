@@ -110,6 +110,10 @@ func SessionTurnErrorCode(c proto.Session) string {
 	if proto.UnrecoverableTurnErrorCode(c.TurnError) != "" {
 		return code
 	}
+	// Preserve a runtime's wedged stream-idle-timeout circuit breaker ahead of generic timeout/upstream classes (#31201).
+	if c.TurnErrorCode == proto.TurnErrorStreamIdleWedged {
+		return proto.TurnErrorStreamIdleWedged
+	}
 	if c.TurnErrorKind == proto.TurnErrorUsageLimit || code == "" && c.TurnErrorCode == proto.TurnErrorRateLimited {
 		return proto.TurnErrorRateLimited
 	}
@@ -193,7 +197,7 @@ func TurnErrorTransient(c proto.Session) bool {
 		return false
 	}
 	if code := SessionTurnErrorCode(c); safetyrefusal.BlocksAutoRetry(c, code) || code == proto.TurnErrorImagesTooLarge ||
-		code == proto.TurnErrorContextTooLong ||
+		code == proto.TurnErrorContextTooLong || code == proto.TurnErrorStreamIdleWedged ||
 		code == proto.TurnErrorModelRoute && !modelretry.GatewayOrUpstreamFailure(c.TurnError) {
 		return false
 	}

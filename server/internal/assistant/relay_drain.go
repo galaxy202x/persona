@@ -610,7 +610,7 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 			b.roleChange[id] = true
 			continue
 		}
-		if c.Status == proto.StatusWorking || c.Starting {
+		if c.Status == proto.StatusWorking || c.Starting || supervisequeue.PauseRelayForWedged(c) {
 			continue
 		}
 		if waiting && sawWork {
