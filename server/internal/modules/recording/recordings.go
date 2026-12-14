@@ -31,6 +31,8 @@ type Recordings struct {
 	minutesHandlers   map[recordingwire.CaptureKind]func(context.Context, recordingwire.Recording, recordingwire.Minutes) bool
 	docReadersMu      sync.RWMutex
 	docReaders        map[recordingwire.CaptureKind]recordingwire.CaptureDocReader
+	waitStoppersMu    sync.RWMutex
+	waitStoppers      map[recordingwire.CaptureKind]recordingwire.CaptureWaitStopper
 }
 
 // New is the module's state, reaching the core through h.

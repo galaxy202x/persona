@@ -3,6 +3,8 @@
 // recorded while one is, and the meetings so far. A web recording transcribes on the hub only (the owner's decision):
 // the page says so before the first one, and says why when the hub can't. Above it, a meeting this browser did not finish
 // (a tab closed, the hub out of reach at the end) is being finished, or how that went (recorder.ts finishKeptMeetings).
+// On a hub that lists lark_meeting_join, Sound also offers a Feishu meeting: the hub's meeting bot joins the one meeting
+// the owner picks and this browser records nothing (LarkJoin.tsx); its card takes the quick start's place meanwhile.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { formatDate, t } from "../../../i18n";
 import { api } from "../../../lib/api";
@@ -22,6 +24,8 @@ import {
 import { liveClock, sourceSupport, sourceWords } from "./meeting-parts";
 import { ElsewhereConfirm, ElsewhereRows, useRecordingsElsewhere, type RecordingNow } from "./Elsewhere";
 import { LiveAsk, useJustMeOn } from "./LiveAsk";
+import { LarkJoinCard, LarkPicker, larkPickReady, useLark, useLarkJoinOn } from "./LarkJoin";
+import { joinLark, leaveLark, meetingDigits } from "./lark-join";
 import { MeetingReminder } from "./MeetingReminder";
 import { PhotoButton, PhotoStrip, usePhotosOn } from "./LivePhotos";
 
@@ -37,6 +41,8 @@ function hasMeetingConsent(mode: MeetingTranscriptionMode): boolean {
   return mode === "hub" && localStorage.getItem(CONSENT_KEY) === "1";
 }
 const SOURCES: MeetingSource[] = ["mic", "tab", "screen"];
+/** Where a meeting's sound comes from: this browser's (a MeetingSource), or a Feishu meeting the hub's bot joins. */
+type PageSource = MeetingSource | "lark";
 /** The start refusals the page words itself; any other code (a hub problem it names) reads as "could not start". */
 const WORDED_FAILURES = new Set([
   "not_allowed", "speech_denied", "audio_capture", "model_unavailable", "no_audio", "not_hub", "unavailable", "upload", "failed",
@@ -46,9 +52,9 @@ export function useRecording(): Recording | null {
   return useSyncExternalStore(subscribeRecording, recording, recording);
 }
 
-function storedSource(): MeetingSource {
+function storedSource(): PageSource {
   const v = localStorage.getItem(SOURCE_KEY);
-  return v === "tab" || v === "screen" ? v : "mic";
+  return v === "tab" || v === "screen" || v === "lark" ? v : "mic";
 }
 
 function storedTranscribeMode(deviceSupported: boolean): MeetingTranscriptionMode {
@@ -115,7 +121,7 @@ function QuickStart({ failed, others }: { failed: string | null; others: Recordi
   const [deviceSupported] = useState(() => desktopMeetingTranscriptionSupported());
   const [elsewhere, setElsewhere] = useState<RecordingNow | null>(null);
   const [title, setTitle] = useState("");
-  const [source, setSource] = useState<MeetingSource>(storedSource);
+  const [source, setSource] = useState<PageSource>(storedSource);
   const [mode, setMode] = useState<MeetingTranscriptionMode>(() => storedTranscribeMode(deviceSupported));
   const [asking, setAsking] = useState(false);
   const [ready, setReady] = useState<boolean | null>(null);
@@ -123,6 +129,16 @@ function QuickStart({ failed, others }: { failed: string | null; others: Recordi
   const [offer, setOffer] = useState<Offer | null>(null);
   const menu = useMenu();
   const transcribeMenu = useMenu();
+  const larkOn = useLarkJoinOn();
+  const { pick, join } = useLark();
+  // the Feishu meeting only while the hub's bot can join one: before the hello lists it, or once the hub said it can't,
+  // this computer's sound
+  const lark = source === "lark" && larkOn;
+  // a picked calendar event names the meeting: the name a recording here takes, should the owner record it here after all
+  const pickedTitle = pick.event?.title.trim() ?? "";
+  useEffect(() => {
+    if (pickedTitle) setTitle(pickedTitle);
+  }, [pickedTitle]);
   const takeSetup = (s: SpeechSetup) => {
     setReady(s.meetings.ready);
     setOffer(s.meetings.offer ?? null);
@@ -143,14 +159,31 @@ function QuickStart({ failed, others }: { failed: string | null; others: Recordi
   }, []);
   const effectiveMode: MeetingTranscriptionMode = deviceSupported ? mode : "hub";
   const support = sourceSupport();
-  const effectiveSource: MeetingSource = effectiveMode === "device" ? "mic" : (support.ok[source] ? source : "mic");
-  const start = () => {
+  const deviceSource: MeetingSource = source === "lark" ? "mic" : source;
+  const effectiveSource: MeetingSource = effectiveMode === "device" ? "mic" : (support.ok[deviceSource] ? deviceSource : "mic");
+  const start = (name = title.trim()) => {
     clearRecording();
-    void startRecording(effectiveSource, title.trim(), effectiveMode);
+    void startRecording(effectiveSource, name, effectiveMode);
   };
-  const consented = () => (hasMeetingConsent(effectiveMode) ? start() : setAsking(true));
+  const consented = (name?: string) => (hasMeetingConsent(effectiveMode) ? start(name) : setAsking(true));
   // another device records a meeting now: ask first, so it is not recorded twice by mistake
-  const begin = () => (others.length ? setElsewhere(others[0]) : consented());
+  const begin = (name?: string) => (others.length ? setElsewhere(others[0]) : consented(name));
+  const joinNow = () => {
+    const event = pick.event;
+    const meeting = event ? event.meeting_no : meetingDigits(pick.number);
+    if (!meeting) return;
+    const password = pick.password.trim();
+    void joinLark({ meeting_no: meeting, ...(password ? { password } : {}), ...(event ? { event_id: event.event_id } : {}) }, event?.title.trim() ?? "");
+  };
+  // the bot couldn't join: this computer's microphone records it instead, started here when nothing has to be asked
+  // first (else the consent, or the hub's speech setup, is one tap away)
+  const recordHere = () => {
+    const name = title.trim() || (join?.title.trim() ?? "");
+    leaveLark();
+    setSource("mic");
+    setTitle(name);
+    if (!(effectiveMode === "hub" && ready === false)) begin(name);
+  };
   const items: MenuItem[] = SOURCES.map((s) => {
     const deviceOnlyMic = effectiveMode === "device" && s !== "mic";
     const words = sourceWords(s, support);
@@ -160,7 +193,7 @@ function QuickStart({ failed, others }: { failed: string | null; others: Recordi
       detail: deviceOnlyMic ? t("recording.meet_source_off_device_mode") : words.detail,
       icon: s === "mic" ? "mic" : s === "tab" ? "web" : "monitor",
       radio: true,
-      checked: s === effectiveSource,
+      checked: !lark && s === effectiveSource,
       disabled: deviceOnlyMic || !support.ok[s],
       onSelect: () => {
         setSource(s);
@@ -168,6 +201,21 @@ function QuickStart({ failed, others }: { failed: string | null; others: Recordi
       },
     };
   });
+  if (larkOn) {
+    items.push({
+      key: "lark",
+      label: t("recording.meet_source_lark"),
+      detail: t("recording.meet_source_lark_hint"),
+      icon: "video",
+      radio: true,
+      checked: lark,
+      divider: true,
+      onSelect: () => {
+        setSource("lark");
+        localStorage.setItem(SOURCE_KEY, "lark");
+      },
+    });
+  }
   const transcribeItems: MenuItem[] = [
     {
       key: "device",
@@ -194,76 +242,96 @@ function QuickStart({ failed, others }: { failed: string | null; others: Recordi
       },
     },
   ];
-  const hubBlocked = effectiveMode === "hub" && ready === false;
+  const hubBlocked = !lark && effectiveMode === "hub" && ready === false;
   const setup = hubBlocked ? offer : null;
   return (
     <>
-      <section data-testid="meeting-quick-start" className="flex flex-col gap-3 rounded-card bg-surface p-4 shadow-card">
-        <input
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          placeholder={t("recording.meet_meeting_name_placeholder")}
-          aria-label={t("recording.meet_meeting_name")}
-          className="h-9 rounded-control bg-field px-3 text-meta text-ink outline-none placeholder:text-ink-3"
-        />
-        <button type="button" onClick={menu.open} aria-haspopup="menu" className="flex items-center gap-3 rounded-control px-1 py-1.5 text-left text-meta hover:bg-hover">
-          <span className="w-16 shrink-0 text-ink-2">{t("recording.meet_sound")}</span>
-          <Icon name={effectiveSource === "mic" ? "mic" : effectiveSource === "tab" ? "web" : "monitor"} size={15} className="shrink-0 text-ink-2" />
-          <span className="min-w-0 flex-1 truncate text-ink">{sourceWords(effectiveSource, support).label}</span>
-          <Icon name="chevronRight" size={13} stroke={2.2} className="shrink-0 text-ink-3" />
-        </button>
-        {menu.anchor && <Menu anchor={menu.anchor} onClose={menu.close} width={320} items={items} />}
-        {deviceSupported ? (
-          <>
-            <button type="button" data-testid="meeting-transcribe-mode" onClick={transcribeMenu.open} aria-haspopup="menu" className="flex items-center gap-3 rounded-control px-1 py-1.5 text-left text-meta hover:bg-hover">
+      {join ? (
+        <LarkJoinCard join={join} onRecordHere={recordHere} />
+      ) : (
+        <section data-testid="meeting-quick-start" data-source={lark ? "lark" : effectiveSource} className="flex flex-col gap-3 rounded-card bg-surface p-4 shadow-card">
+          {/* the hub names the bot's recording itself (after the calendar event): nothing to type for a Feishu meeting */}
+          {!lark && (
+            <input
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder={t("recording.meet_meeting_name_placeholder")}
+              aria-label={t("recording.meet_meeting_name")}
+              className="h-9 rounded-control bg-field px-3 text-meta text-ink outline-none placeholder:text-ink-3"
+            />
+          )}
+          <button type="button" data-testid="meeting-source" onClick={menu.open} aria-haspopup="menu" className="flex items-center gap-3 rounded-control px-1 py-1.5 text-left text-meta hover:bg-hover">
+            <span className="w-16 shrink-0 text-ink-2">{t("recording.meet_sound")}</span>
+            <Icon name={lark ? "video" : effectiveSource === "mic" ? "mic" : effectiveSource === "tab" ? "web" : "monitor"} size={15} className="shrink-0 text-ink-2" />
+            <span className="min-w-0 flex-1 truncate text-ink">{lark ? t("recording.meet_source_lark") : sourceWords(effectiveSource, support).label}</span>
+            <Icon name="chevronRight" size={13} stroke={2.2} className="shrink-0 text-ink-3" />
+          </button>
+          {menu.anchor && <Menu anchor={menu.anchor} onClose={menu.close} width={320} items={items} />}
+          {lark ? (
+            <>
+              <div className="-mx-4 border-t border-line" />
+              <LarkPicker />
+            </>
+          ) : deviceSupported ? (
+            <>
+              <button type="button" data-testid="meeting-transcribe-mode" onClick={transcribeMenu.open} aria-haspopup="menu" className="flex items-center gap-3 rounded-control px-1 py-1.5 text-left text-meta hover:bg-hover">
+                <span className="w-16 shrink-0 text-ink-2">{t("recording.meet_transcribe")}</span>
+                <span className={cx("min-w-0 flex-1 truncate", setup ? "text-ink-3" : hubBlocked ? "text-orange" : "text-ink")}>
+                  {effectiveMode === "device"
+                    ? t("recording.meet_on_device_mac")
+                    : setup
+                      ? t("speech-setup.no_service")
+                      : hubBlocked
+                        ? t("recording.meet_hub_not_ready")
+                        : t("recording.meet_on_the_hub")}
+                </span>
+                <Icon name="chevronRight" size={13} stroke={2.2} className="shrink-0 text-ink-3" />
+              </button>
+              {transcribeMenu.anchor && <Menu anchor={transcribeMenu.anchor} onClose={transcribeMenu.close} width={340} items={transcribeItems} />}
+            </>
+          ) : (
+            <div className="flex items-center gap-3 px-1 text-meta">
               <span className="w-16 shrink-0 text-ink-2">{t("recording.meet_transcribe")}</span>
-              <span className={cx("min-w-0 flex-1 truncate", setup ? "text-ink-3" : hubBlocked ? "text-orange" : "text-ink")}>
-                {effectiveMode === "device"
-                  ? t("recording.meet_on_device_mac")
-                  : setup
-                    ? t("speech-setup.no_service")
-                    : hubBlocked
-                      ? t("recording.meet_hub_not_ready")
-                      : t("recording.meet_on_the_hub")}
+              <span className={cx("min-w-0 flex-1 truncate", setup ? "text-ink-3" : ready === false ? "text-orange" : "text-ink")}>
+                {setup ? t("speech-setup.no_service") : ready === false ? t("recording.meet_hub_not_ready") : t("recording.meet_on_the_hub")}
               </span>
-              <Icon name="chevronRight" size={13} stroke={2.2} className="shrink-0 text-ink-3" />
-            </button>
-            {transcribeMenu.anchor && <Menu anchor={transcribeMenu.anchor} onClose={transcribeMenu.close} width={340} items={transcribeItems} />}
-          </>
-        ) : (
-          <div className="flex items-center gap-3 px-1 text-meta">
-            <span className="w-16 shrink-0 text-ink-2">{t("recording.meet_transcribe")}</span>
-            <span className={cx("min-w-0 flex-1 truncate", setup ? "text-ink-3" : ready === false ? "text-orange" : "text-ink")}>
-              {setup ? t("speech-setup.no_service") : ready === false ? t("recording.meet_hub_not_ready") : t("recording.meet_on_the_hub")}
-            </span>
-          </div>
-        )}
-        {setup ? (
-          <>
-            <div className="-mx-4 border-t border-line" />
-            <SpeechSetupOffer offer={setup} post={setUpMeetingsSpeech} onDone={takeSetup} />
-            <Button
-              tone="quiet"
-              size="sm"
-              testId="speech-setup-other-service"
-              onClick={() => navigate(integrationHref({ kind: "list" }))}
-              className="self-start"
-            >
-              {t("speech-setup.other_service")}
+            </div>
+          )}
+          {setup ? (
+            <>
+              <div className="-mx-4 border-t border-line" />
+              <SpeechSetupOffer offer={setup} post={setUpMeetingsSpeech} onDone={takeSetup} />
+              <Button
+                tone="quiet"
+                size="sm"
+                testId="speech-setup-other-service"
+                onClick={() => navigate(integrationHref({ kind: "list" }))}
+                className="self-start"
+              >
+                {t("speech-setup.other_service")}
+              </Button>
+            </>
+          ) : (
+            <p className="px-1 text-label text-ink-3">
+              {lark ? t("recording.meet_lark_info") : effectiveMode === "device" ? t("recording.meet_device_privacy") : t("recording.meet_hub_privacy")}
+            </p>
+          )}
+          {failed && !lark && (
+            <p role="alert" data-testid="meeting-failed" className="rounded-control bg-inset px-3 py-2 text-label text-orange">
+              {t(`recording.meet_failed_${WORDED_FAILURES.has(failed) ? failed : "other"}`)}
+            </p>
+          )}
+          {lark ? (
+            <Button tone="primary" icon="video" testId="meeting-start" data-mode="lark" onClick={joinNow} disabled={!larkPickReady(pick)} className="h-10 w-full">
+              {t("recording.meet_lark_join")}
             </Button>
-          </>
-        ) : (
-          <p className="px-1 text-label text-ink-3">{effectiveMode === "device" ? t("recording.meet_device_privacy") : t("recording.meet_hub_privacy")}</p>
-        )}
-        {failed && (
-          <p role="alert" data-testid="meeting-failed" className="rounded-control bg-inset px-3 py-2 text-label text-orange">
-            {t(`recording.meet_failed_${WORDED_FAILURES.has(failed) ? failed : "other"}`)}
-          </p>
-        )}
-        <Button tone={setup ? "secondary" : "primary"} icon="mic" testId="meeting-start" onClick={begin} disabled={hubBlocked} className="h-10 w-full">
-          {t("recording.meet_start_meeting")}
-        </Button>
-      </section>
+          ) : (
+            <Button tone={setup ? "secondary" : "primary"} icon="mic" testId="meeting-start" onClick={() => begin()} disabled={hubBlocked} className="h-10 w-full">
+              {t("recording.meet_start_meeting")}
+            </Button>
+          )}
+        </section>
+      )}
       <ElsewhereConfirm
         other={elsewhere}
         onClose={() => setElsewhere(null)}

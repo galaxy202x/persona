@@ -35,6 +35,9 @@ var configureScopes = []string{
 	"vc:meeting.meetingevent:read",
 	"vc:meeting:readonly",
 	"vc:meeting.bot.realtime:write",
+	// The bot's one line in the meeting chat when it joins a meeting the owner picked (meetingbot meeting_join.go);
+	// without it the bot joins all the same and only the participant list shows it.
+	"vc:meeting.message:write",
 }
 var configureEvents = []string{
 	"im.message.receive_v1",

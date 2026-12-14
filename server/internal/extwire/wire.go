@@ -44,6 +44,11 @@ var Routes = []string{
 	"/api/v1/connectors",
 	"/api/v1/connectors/",
 	"/api/v1/bots/",
+	// The meeting the owner sends the Feishu meeting bot into (feature lark_meeting_join).
+	"POST /api/v1/meetings/lark/join",
+	"GET /api/v1/meetings/lark/join/{id}",
+	"GET /api/v1/meetings/lark/upcoming",
+	"POST /api/v1/meetings/lark/calendar-grant",
 	"/api/v1/channels/{id}/bind",
 	"/api/v1/mail/",
 	"GET /api/v1/settings/inbox-twin",

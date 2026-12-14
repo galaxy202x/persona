@@ -63,6 +63,11 @@ const (
 	auditBotMeetingConfigure = "bot_meeting_configure"
 	// {meeting_id, inviter_open_id}: a non-owner tried to invite the bot to a meeting and was declined.
 	auditBotMeetingInviteDeclined = "bot_meeting_invite_declined"
+	// {state, reason?, calendar}: the owner sent the bot into a meeting they picked (bots_meeting_join.go); calendar says
+	// it was picked from their Feishu calendar rather than typed. Never the number, title or password.
+	auditBotMeetingJoin = "bot_meeting_join"
+	// {}: the owner asked to let the bot's app read their Feishu calendar (bots_meeting_join.go).
+	auditBotMeetingCalendarGrant = "bot_meeting_calendar_grant"
 )
 
 // botRecord is an audit record of the bot's, written once its lock is let go.

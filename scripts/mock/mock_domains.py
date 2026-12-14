@@ -83,6 +83,7 @@ DOMAINS = [
     "dock_mock",  # more of the main conversation's tasks waiting in the To Decide pager (#12831), MOCK_DOCK
     "meeting_finishing_mock",  # a meeting's final pass in progress for shots of the minutes line (#13461), MOCK_MEETING_FINISHING
     "recordings_now_mock",  # meetings recorded now (GET /api/v1/recordings?now=1, #21156), MOCK_RECORDING_NOW
+    "lark_meeting_join_mock",  # the Feishu meeting bot joins a meeting the owner picks (/api/v1/meetings/lark/…), MOCK_LARK_MEETING_JOIN; before recording_stop_mock, whose stop it hands a recording
     "recording_stop_mock",  # stopping a meeting from any device (…/stop, #22551) and its reminders (…/keep, #22603), MOCK_STOP_GRACE
     "weekly_review_mock",  # a ready weekly review with its meeting booked and its call (#19127), MOCK_WEEKLY_REVIEW
     "live_calls_mock",  # the calls going on now on the owner's devices (#21320), MOCK_LIVE_CALLS

@@ -887,6 +887,7 @@ func (h *Manager) unpairBot(ctx context.Context) error {
 		h.auditBot(ctx, botRecord{action: auditBotUnpaired})
 	}
 	_ = h.notifyAssistant(assistantwire.EventFeishuOwner, assistantwire.FeishuOwner{})
+	h.sendReport() // without an owner the bot joins no meeting (lark_meeting_join)
 	return nil
 }
 

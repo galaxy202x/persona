@@ -550,6 +550,8 @@ machines.read        GET /api/v1/machines/{mid}/stat
 -                    GET /api/v1/machines/{mid}/toolchain
 -                    GET /api/v1/managers
 -                    GET /api/v1/managers/{id}/navigation/placements
+-                    GET /api/v1/meetings/lark/join/{id}
+-                    GET /api/v1/meetings/lark/upcoming
 -                    GET /api/v1/messaging
 -                    GET /api/v1/messaging/{source}/conversations/{id}/senders
 -                    GET /api/v1/metrics
@@ -1096,6 +1098,8 @@ agents.control       POST /api/v1/interactions/{id}/resolve
 -                    POST /api/v1/managers/{id}/machines
 -                    POST /api/v1/managers/{id}/restart
 -                    POST /api/v1/managers/{id}/sources
+-                    POST /api/v1/meetings/lark/calendar-grant
+-                    POST /api/v1/meetings/lark/join
 -                    POST /api/v1/messaging/{source}/conversations/{id}/outbound
 -                    POST /api/v1/model-config/overrides/reset
 -                    POST /api/v1/model-config/overrides/restore

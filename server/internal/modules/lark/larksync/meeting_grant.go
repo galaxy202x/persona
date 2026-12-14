@@ -24,9 +24,13 @@ import (
 // the meeting's scope only, plus offline_access and the scopes the owner's own binding already has, and polls it in
 // the background while a meeting waits for it. A binding it makes is not synced daily until the owner turns that on.
 //
-// The authorization is kept as a pending binding (ownerAskKey: the device code and its page sealed, whose it is, when
-// it runs out), so a hub restarted while it runs polls the same one again for the meetings it recovers (AwaitOwner),
-// and the page on a card already sent still completes it. Each waiting meeting holds its place for as long as its
+// The same grant reads the owner's Feishu calendar for the meetings they may send the bot to (the meeting bot's
+// calendar scope, meeting_join.go there): OwnerToken and AskOwner take the scope a caller needs, and an authorization
+// under way is shared only by callers whose scope it asks for.
+//
+// The authorization is kept as a pending binding (ownerAskKey: the device code and its page sealed, whose it is, the
+// scopes it asks for, when it runs out), so a hub restarted while it runs polls the same one again for the meetings it
+// recovers (AwaitOwner), and the page on a card already sent still completes it. Each waiting meeting holds its place for as long as its
 // context lives; when the last one ends the polling stops (the pending binding stays until it runs out, and the
 // remind sweep drops it then).
 
@@ -47,10 +51,11 @@ const (
 	ownerShareMin = 2 * time.Minute
 )
 
-// ownerAsk is the owner's device authorization this hub polls: its page, whose it is, when it runs out, the meetings
-// waiting for it (by a number of their own), and how to stop polling it.
+// ownerAsk is the owner's device authorization this hub polls: its page, whose it is, the scopes it asks for, when it
+// runs out, the meetings waiting for it (by a number of their own), and how to stop polling it.
 type ownerAsk struct {
 	link, owner      string
+	scopes           []string
 	started, expires time.Time
 	waiters          map[int]func()
 	stop             context.CancelFunc
@@ -96,10 +101,10 @@ func (st *syncState) ownerBinding(ownerOpenID string) *syncBinding {
 	return nil
 }
 
-// AskOwner starts the owner's authorization of the primary bot's app for scope, or joins the one under way, and gives
-// the page that completes it with one tap. done is called once the grant is in (on its own goroutine) while ctx, the
-// waiting meeting's life, has not ended; when ctx ends the meeting stops waiting. It fails when the device flow is not
-// offered.
+// AskOwner starts the owner's authorization of the primary bot's app for scope, or joins the one under way when it asks
+// for scope too, and gives the page that completes it with one tap. done is called once the grant is in (on its own
+// goroutine) while ctx, the waiting meeting's life, has not ended; when ctx ends the meeting stops waiting. It fails
+// when the device flow is not offered.
 func (s *Service) AskOwner(ctx context.Context, ownerOpenID, scope string, done func()) (string, error) {
 	if !s.available() {
 		return "", errUnavailable
@@ -107,7 +112,7 @@ func (s *Service) AskOwner(ctx context.Context, ownerOpenID, scope string, done 
 	if s.getUserAuth() == nil || strings.TrimSpace(ownerOpenID) == "" {
 		return "", errUnavailable
 	}
-	if link, ok := s.joinOwnerAsk(ctx, ownerOpenID, done, ownerShareMin); ok {
+	if link, ok := s.joinOwnerAsk(ctx, ownerOpenID, scope, done, ownerShareMin); ok {
 		return link, nil
 	}
 	st, err := s.load(ctx)
@@ -120,15 +125,24 @@ func (s *Service) AskOwner(ctx context.Context, ownerOpenID, scope string, done 
 	}
 	// Only what is needed: the meeting's scope and a refresh token, plus what the owner's own grant on this app already
 	// holds, so authorizing again never narrows what the daily sync reads with (another account's scopes are not the
-	// owner's to ask for).
+	// owner's to ask for), and what an authorization of the owner still under way asks for (the calendar's while a
+	// meeting's runs, say), so whichever of the two completes last leaves both granted.
 	scopes := []string{scope, scopeOffline}
-	if b := st.ownerBinding(ownerOpenID); b != nil && b.authorized() {
-		for _, sc := range b.GrantedScopes {
+	add := func(more []string) {
+		for _, sc := range more {
 			if !slices.Contains(scopes, sc) {
 				scopes = append(scopes, sc)
 			}
 		}
 	}
+	if b := st.ownerBinding(ownerOpenID); b != nil && b.authorized() {
+		add(b.GrantedScopes)
+	}
+	s.ownerMu.Lock()
+	if a := s.ownerAsk; a != nil && a.owner == ownerOpenID {
+		add(a.scopes)
+	}
+	s.ownerMu.Unlock()
 	if app.Tokens != nil {
 		return "", errTokensFromExtension
 	}
@@ -154,14 +168,14 @@ func (s *Service) AskOwner(ctx context.Context, ownerOpenID, scope string, done 
 	}
 	if err := s.putPending(ctx, syncBinding{Key: ownerAskKey, BotID: larksyncwire.PrimaryBot, AuthMode: modeDevice,
 		AuthStartedAt: now, AuthDeviceEnc: sealedCode, AuthLinkEnc: sealedLink, AuthOwner: ownerOpenID,
-		AuthInterval: interval, AuthExpiresAt: now.Add(expires)}); err != nil {
+		AuthInterval: interval, AuthExpiresAt: now.Add(expires), AuthScopes: scopes}); err != nil {
 		return "", err
 	}
 	s.host.Audit(ctx, auditAuthorize, map[string]any{"bot_id": larksyncwire.PrimaryBot, "mode": modeDevice, "purpose": "meeting"})
 	// One about to run out is left to run out on its own (a card may still show its page); this one is the one new
 	// meetings share from now on.
 	s.ownerMu.Lock()
-	a := &ownerAsk{link: ch.URL, owner: ownerOpenID, started: now, expires: now.Add(expires), waiters: map[int]func(){}}
+	a := &ownerAsk{link: ch.URL, owner: ownerOpenID, scopes: scopes, started: now, expires: now.Add(expires), waiters: map[int]func(){}}
 	id := s.addOwnerWaiterLocked(a, done) // before the poller starts: it never finds the ask without its first meeting
 	s.startOwnerPollLocked(a, app, ch.DeviceCode, time.Duration(interval)*time.Second)
 	s.ownerMu.Unlock()
@@ -169,22 +183,46 @@ func (s *Service) AskOwner(ctx context.Context, ownerOpenID, scope string, done 
 	return a.link, nil
 }
 
-// AwaitOwner joins the owner's authorization under way without starting one: the meeting recovered after a restart,
-// or a second session of a meeting that already asked, waits for the page it was sent. false when none is under way.
+// CanAskOwner reports whether AskOwner can start an authorization of the owner here: the user authorization is offered
+// and the primary bot's app runs it with its own secret (an app whose tokens an extension gives cannot).
+func (s *Service) CanAskOwner(ctx context.Context) bool {
+	if !s.available() {
+		return false
+	}
+	st, err := s.load(ctx)
+	if err != nil {
+		return false
+	}
+	app, err := s.app(ctx, &st, larksyncwire.PrimaryBot)
+	return err == nil && app.Tokens == nil
+}
+
+// AwaitOwner joins the owner's authorization for the meeting's scope under way without starting one: the meeting
+// recovered after a restart, or a second session of a meeting that already asked, waits for the page it was sent.
+// false when none is under way.
 func (s *Service) AwaitOwner(ctx context.Context, ownerOpenID string, done func()) bool {
 	if !s.available() || s.getUserAuth() == nil || strings.TrimSpace(ownerOpenID) == "" {
 		return false
 	}
-	_, ok := s.joinOwnerAsk(ctx, ownerOpenID, done, 0)
+	_, ok := s.joinOwnerAsk(ctx, ownerOpenID, MeetingScope, done, 0)
 	return ok
 }
 
-// joinOwnerAsk adds done to the owner's authorization under way with at least left to run: the one this hub polls,
-// or the one a restart left kept (polled again from here). It gives its page.
-func (s *Service) joinOwnerAsk(ctx context.Context, ownerOpenID string, done func(), left time.Duration) (string, bool) {
+// askedScopes are the scopes a kept authorization asks for: one an older hub kept names none, and asked for the
+// meeting's scope only.
+func askedScopes(p *syncBinding) []string {
+	if len(p.AuthScopes) == 0 {
+		return []string{MeetingScope}
+	}
+	return p.AuthScopes
+}
+
+// joinOwnerAsk adds done to the owner's authorization under way that asks for scope with at least left to run: the
+// one this hub polls, or the one a restart left kept (polled again from here). It gives its page.
+func (s *Service) joinOwnerAsk(ctx context.Context, ownerOpenID, scope string, done func(), left time.Duration) (string, bool) {
 	now := s.clock()
 	s.ownerMu.Lock()
-	if a := s.ownerAsk; a != nil && a.owner == ownerOpenID && now.Add(left).Before(a.expires) {
+	if a := s.ownerAsk; a != nil && a.owner == ownerOpenID && slices.Contains(a.scopes, scope) && now.Add(left).Before(a.expires) {
 		// Joined under the lock that stopping the ask takes too: a meeting never waits on one that was stopped.
 		id := s.addOwnerWaiterLocked(a, done)
 		s.ownerMu.Unlock()
@@ -201,7 +239,7 @@ func (s *Service) joinOwnerAsk(ctx context.Context, ownerOpenID string, done fun
 		return "", false
 	}
 	p := st.binding(ownerAskKey)
-	if p == nil || p.AuthOwner != ownerOpenID || !now.Add(left).Before(p.AuthExpiresAt) {
+	if p == nil || p.AuthOwner != ownerOpenID || !slices.Contains(askedScopes(p), scope) || !now.Add(left).Before(p.AuthExpiresAt) {
 		return "", false
 	}
 	code, err := s.open(p.AuthDeviceEnc)
@@ -219,7 +257,7 @@ func (s *Service) joinOwnerAsk(ctx context.Context, ownerOpenID string, done fun
 	s.ownerMu.Lock()
 	a := s.ownerAsk
 	if a == nil || a.owner != ownerOpenID || a.link != link {
-		a = &ownerAsk{link: link, owner: ownerOpenID, started: p.AuthStartedAt, expires: p.AuthExpiresAt, waiters: map[int]func(){}}
+		a = &ownerAsk{link: link, owner: ownerOpenID, scopes: slices.Clone(askedScopes(p)), started: p.AuthStartedAt, expires: p.AuthExpiresAt, waiters: map[int]func(){}}
 		id := s.addOwnerWaiterLocked(a, done)
 		s.startOwnerPollLocked(a, app, code, time.Duration(max(p.AuthInterval, registerInterval))*time.Second)
 		s.ownerMu.Unlock()

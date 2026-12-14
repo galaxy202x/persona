@@ -333,5 +333,6 @@ func (h *Manager) finishFeishuRegistration(ctx context.Context, reg botRegistrat
 	b.mu.Unlock()
 	// The chat starts afresh; the greeting is already there.
 	_ = h.notifyAssistant(assistantwire.EventFeishuOwner, assistantwire.FeishuOwner{Paired: true, Greeted: true})
+	h.sendReport() // a paired bot may join meetings now (lark_meeting_join)
 	return name, nil
 }

@@ -826,6 +826,9 @@ func (h *Manager) botPair(api botport.Client, openID, chatID, text string) {
 	if record != nil { // done in the chat: the Feishu account that sent the message did it
 		h.audit(context.Background(), channel.Feishu, record.action, botChatActor(openID), record.detail)
 	}
+	if ok {
+		h.sendReport() // a paired bot may join meetings now (lark_meeting_join)
+	}
 	if !ok {
 		h.botSendNote(api, chatID, i18n.T(h.userLang(), noteKey, noteArgs))
 		return

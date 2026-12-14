@@ -309,6 +309,41 @@ func (c capturePort) RegisterDocReader(kind recordingwire.CaptureKind, fn record
 	c.s.docReadersMu.Unlock()
 }
 
+func (c capturePort) RegisterWaitStopper(kind recordingwire.CaptureKind, fn recordingwire.CaptureWaitStopper) {
+	if c.s == nil || kind == "" {
+		return
+	}
+	c.s.waitStoppersMu.Lock()
+	if c.s.waitStoppers == nil {
+		c.s.waitStoppers = map[recordingwire.CaptureKind]recordingwire.CaptureWaitStopper{}
+	}
+	if fn == nil {
+		delete(c.s.waitStoppers, kind)
+	} else {
+		c.s.waitStoppers[kind] = fn
+	}
+	c.s.waitStoppersMu.Unlock()
+}
+
+// stopWaiting asks the registered capture kinds to end recording id, one they hold before it is written: whether one
+// did.
+func (s *Recordings) stopWaiting(ctx context.Context, id string) bool {
+	s.waitStoppersMu.RLock()
+	stoppers := make([]recordingwire.CaptureWaitStopper, 0, len(s.waitStoppers))
+	for _, fn := range s.waitStoppers {
+		if fn != nil {
+			stoppers = append(stoppers, fn)
+		}
+	}
+	s.waitStoppersMu.RUnlock()
+	for _, fn := range stoppers {
+		if fn(ctx, id) {
+			return true
+		}
+	}
+	return false
+}
+
 // readCaptureDoc invokes registered read-only document readers (preferring rec's capture kind first) to read rawURL.
 func (s *Recordings) readCaptureDoc(ctx context.Context, rec recordingwire.Recording, rawURL string, allowOwnerFallback bool) (recordingwire.CaptureDoc, bool, error) {
 	preferred := captureKindForRecording(rec)

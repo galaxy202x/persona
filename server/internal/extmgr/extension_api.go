@@ -90,6 +90,9 @@ func (h *Manager) features() []string {
 	if h.collabOnNow() {
 		out = append(out, messagingFeature) // the first-party collab source (collab_host.go)
 	}
+	if h.larkMeetingJoinOn() {
+		out = append(out, larkMeetingJoinFeature) // the meeting bot joins the meeting the owner picks (bots_meeting_join.go)
+	}
 	if h.extensions == nil {
 		return out
 	}

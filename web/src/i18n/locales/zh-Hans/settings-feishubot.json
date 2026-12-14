@@ -161,7 +161,7 @@
   "group_access_allow": "允许",
   "group_access_block": "屏蔽",
   "feature_meetings_title": "加入线上会议",
-  "feature_meetings_detail": "允许 Persona 在你本人发出会议邀请时加入并记录会议；默认关闭，他人的邀请会被拒绝。",
+  "feature_meetings_detail": "允许 Persona 在你本人发出会议邀请，或你在 Persona 里按会议号、从飞书日历选中某场会议时，加入并记录会议；默认关闭，他人的邀请会被拒绝，Persona 也不会自行加入任何会议。",
   "meetings_configure_title": "开通会议能力",
   "meetings_configure_detail": "为已配对的飞书应用补齐会议权限与事件订阅，并提交版本发布。",
   "meetings_configure_button": "开通会议能力",

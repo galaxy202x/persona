@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "lark-meeting-join.schema.json",
+  "title": "Joining a Feishu meeting the owner picks",
+  "description": "The meeting bot joins one Feishu / Lark online meeting the owner picks in Persona, by its meeting number or from their Feishu calendar, without being invited from inside the meeting (docs/protocol/protocol.md \"Joining a Feishu meeting the owner picks\"). The hub reports the lark_meeting_join feature while it can. It never joins a meeting on its own because the owner is in it.",
+  "x-out": {
+    "go": "server/internal/larkmeetingwire/meeting_join_gen.go",
+    "ts": "web/src/lib/lark-meeting-join-wire.ts"
+  },
+  "x-guard": ["swift", "kotlin", "arkts"],
+  "$defs": {
+    "LarkCalendarEventID": {
+      "type": "string",
+      "x-id": "LarkCalendarEventID",
+      "description": "One occurrence of an event in the owner's Feishu calendar, as Feishu names it (a repeating event's occurrences each have their own). Opaque: never parsed."
+    },
+    "LarkJoinRecordingID": {
+      "type": "string",
+      "x-id": "LarkJoinRecordingID",
+      "description": "The recording a join writes: the id the recordings routes take (GET /api/v1/kb/recordings/{id}, POST /api/v1/recordings/{id}/stop). While a join waits for its meeting to start the recording does not exist yet; stopping it cancels the wait."
+    },
+    "LarkMeetingJoinRequest": {
+      "description": "POST /api/v1/meetings/lark/join. meeting_no is the meeting's 9-digit number, with spaces or dashes if the owner typed them, or a pasted meeting link whose path ends in /j/<9 digits>; the hub reads and checks it either way. password only for a meeting that asks for one. event_id is the calendar event the owner picked from GET /api/v1/meetings/lark/upcoming: the hub names the recording after it and waits for the meeting until the event ends (2 hours for a typed number).",
+      "type": "object",
+      "required": ["meeting_no"],
+      "properties": {
+        "meeting_no": { "type": "string" },
+        "password": { "type": "string" },
+        "event_id": { "$ref": "#/$defs/LarkCalendarEventID" }
+      }
+    },
+    "LarkMeetingJoinState": {
+      "description": "Where a join is. joined: the bot is in the meeting (or was: the recording goes on as any meeting recording), recording_id names its recording; waiting: the meeting has not started, the hub tries again every minute until give_up_at; failed: the bot could not join, reason says why; cancelled: the owner stopped the wait.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["joined", "waiting", "failed", "cancelled"]
+    },
+    "LarkMeetingJoinReason": {
+      "description": "Why a join waits or failed, for the client to choose what to offer next (the message says it in words). not_started: the meeting has not started (waiting). meeting_not_found: no meeting has this number now (a wrong or expired number, or another organization's meeting). bot_busy: the bot is in another meeting; it can be in one at a time. meeting_full, meeting_locked, not_allowed (this meeting does not let the bot in), security_blocked (a security policy forbids it). password_required, password_wrong, password_attempts (too many wrong passwords). agents_not_allowed: the host has not turned on AI Summary and Allow agents to join meetings. no_permission: the bot's app lacks the meeting permission (offer Enable meeting permissions). meeting_unavailable: the meeting cannot be joined in its state (ended or cancelled). rate_limited: Feishu asked to slow down. not_started_timeout: the meeting did not start before the hub stopped waiting. join_failed: anything else (the network, Feishu unavailable).",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": [
+        "not_started",
+        "meeting_not_found",
+        "bot_busy",
+        "meeting_full",
+        "meeting_locked",
+        "not_allowed",
+        "security_blocked",
+        "password_required",
+        "password_wrong",
+        "password_attempts",
+        "agents_not_allowed",
+        "no_permission",
+        "meeting_unavailable",
+        "rate_limited",
+        "not_started_timeout",
+        "join_failed"
+      ]
+    },
+    "LarkMeetingJoin": {
+      "description": "What POST /api/v1/meetings/lark/join and GET /api/v1/meetings/lark/join/{id} answer. recording_id: absent only when the join failed at once. reason: why it waits or failed (absent when joined or cancelled). message: the reason in the owner's words, in the request's language. give_up_at: while waiting, when the hub stops waiting.",
+      "type": "object",
+      "required": ["state"],
+      "properties": {
+        "recording_id": { "$ref": "#/$defs/LarkJoinRecordingID" },
+        "state": { "$ref": "#/$defs/LarkMeetingJoinState" },
+        "reason": { "$ref": "#/$defs/LarkMeetingJoinReason" },
+        "message": { "type": "string" },
+        "give_up_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "LarkCalendarAccess": {
+      "description": "Whether the hub can read the owner's Feishu calendar. ready: events lists what it found; needs_grant: the owner has not let the bot's app read their calendar yet (POST /api/v1/meetings/lark/calendar-grant starts the one-tap authorization); unavailable: this hub cannot ask for it (the app's tokens come from an extension, or the user authorization is not offered), so the owner types the meeting number.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["ready", "needs_grant", "unavailable"]
+    },
+    "LarkUpcomingMeeting": {
+      "description": "One Feishu video meeting in the owner's primary calendar, going on now or starting in the next 12 hours. meeting_no is read from the event's meeting link (its last 9 digits). organizer_name only when someone else organizes it. private: the event is private in the owner's calendar.",
+      "type": "object",
+      "required": ["event_id", "title", "start", "end", "meeting_no", "is_organizer", "in_progress", "private"],
+      "properties": {
+        "event_id": { "$ref": "#/$defs/LarkCalendarEventID" },
+        "title": { "type": "string" },
+        "start": { "type": "string", "format": "date-time" },
+        "end": { "type": "string", "format": "date-time" },
+        "meeting_no": { "type": "string" },
+        "is_organizer": { "type": "boolean" },
+        "organizer_name": { "type": "string" },
+        "in_progress": { "type": "boolean" },
+        "private": { "type": "boolean" }
+      }
+    },
+    "LarkUpcomingMeetings": {
+      "description": "GET /api/v1/meetings/lark/upcoming: the owner's Feishu video meetings going on now or starting in the next 12 hours, those going on first, then by start, at most 5. events is empty unless calendar is ready.",
+      "type": "object",
+      "required": ["calendar", "events"],
+      "properties": {
+        "calendar": { "$ref": "#/$defs/LarkCalendarAccess" },
+        "events": { "type": "array", "items": { "$ref": "#/$defs/LarkUpcomingMeeting" } }
+      }
+    },
+    "LarkCalendarGrant": {
+      "description": "POST /api/v1/meetings/lark/calendar-grant: the Feishu page that lets the bot's app read the owner's calendar in one tap. The client opens it and reads GET /api/v1/meetings/lark/upcoming again until calendar is no longer needs_grant.",
+      "type": "object",
+      "required": ["link"],
+      "properties": {
+        "link": { "type": "string" }
+      }
+    }
+  }
+}

@@ -35,6 +35,8 @@ type fakeFeishuServer struct {
 	joinCalls          []map[string]any
 	joinErrCode        int
 	joinErrMsg         string
+	joinErrFn          func(call int) int                                // a code per join call (0: joined), when set
+	extra              func(w http.ResponseWriter, r *http.Request) bool // more routes (meeting_join_test.go), tried first
 	leaveCalls         []string
 	leaveCode          int
 	meetingStatus      int
@@ -102,6 +104,12 @@ func (f *fakeFeishuServer) client() *feishubot.Client {
 
 func (f *fakeFeishuServer) handle(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+	f.mu.Lock()
+	extra := f.extra
+	f.mu.Unlock()
+	if extra != nil && extra(w, r) {
+		return
+	}
 	switch {
 	case r.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal":
 		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "tenant_access_token": "tok", "expire": 7200})
@@ -120,6 +128,9 @@ func (f *fakeFeishuServer) handle(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.joinCalls = append(f.joinCalls, body)
 		code, msg, mid := f.joinErrCode, f.joinErrMsg, f.joinMeetingID
+		if f.joinErrFn != nil {
+			code = f.joinErrFn(len(f.joinCalls))
+		}
 		f.mu.Unlock()
 		if code != 0 {
 			w.WriteHeader(http.StatusBadRequest)
@@ -472,6 +483,7 @@ type fakeCapturePort struct {
 	liveTitle      map[string]string
 	liveRooms      map[string]*recordingwire.RoomView
 	attendanceSet  map[string]string
+	waitStopper    recordingwire.CaptureWaitStopper
 }
 
 func newFakeCapturePort(hubReady bool) *fakeCapturePort {
@@ -695,6 +707,12 @@ func (c *fakeCapturePort) LiveSnapshot(_ context.Context, id string) (recordingw
 }
 
 func (c *fakeCapturePort) RegisterMinutesHandler(_ recordingwire.CaptureKind, _ func(context.Context, recordingwire.Recording, recordingwire.Minutes) bool) {
+}
+
+func (c *fakeCapturePort) RegisterWaitStopper(_ recordingwire.CaptureKind, fn recordingwire.CaptureWaitStopper) {
+	c.mu.Lock()
+	c.waitStopper = fn
+	c.mu.Unlock()
 }
 
 func (c *fakeCapturePort) RegisterDocReader(_ recordingwire.CaptureKind, _ recordingwire.CaptureDocReader) {

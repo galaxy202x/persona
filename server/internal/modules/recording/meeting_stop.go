@@ -2,6 +2,7 @@ package recording
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -21,7 +22,9 @@ import (
 // {"state": "stopping"}. One with no socket, or that has not ended stopGrace later (an older client that ignores the
 // frame), is ended by the hub (hubEnd): complete with what the hub holds (writers.StopRecording), its live run stopped
 // with recording_stopped (the job closed: nothing more is billed), the minutes and the final pass woken, answered
-// {"state": "ended"}. A meeting already over answers ended too, so asking twice is harmless.
+// {"state": "ended"}. A meeting already over answers ended too, so asking twice is harmless. An id that is no recording
+// yet but a capture kind holds before writing it (the meeting bot's join waiting for its meeting to start,
+// RegisterWaitStopper) has its wait ended and answers ended as well.
 
 // codeRecordingStopped: the hub ended this meeting (POST …/stop). The audio socket's fatal error, and the refusal of
 // a new socket and of audio past the end.
@@ -61,6 +64,9 @@ func (s *Recordings) stopRoute(w http.ResponseWriter, r *http.Request) {
 func (s *Recordings) stopMeeting(ctx context.Context, e *kb.Engine, id string) (recordingwire.CaptureStopState, error) {
 	_, rec, err := writersOf(e).MeetingRead(id)
 	if err != nil {
+		if errors.Is(err, kbwire.ErrNotFound) && s.stopWaiting(ctx, id) {
+			return recordingwire.CaptureStopEnded, nil
+		}
 		return "", err
 	}
 	if !s.meetingWritable(ctx, e) {

@@ -224,6 +224,7 @@ var _ interface {
 	OwnerToken(ctx context.Context, ownerOpenID, scope, refused string) (string, bool, error)
 	AskOwner(ctx context.Context, ownerOpenID, scope string, done func()) (string, error)
 	AwaitOwner(ctx context.Context, ownerOpenID string, done func()) bool
+	CanAskOwner(ctx context.Context) bool
 } = (*Service)(nil)
 
 // newOwnerWorld is a service world whose device authorizations are polled every few milliseconds and counted.

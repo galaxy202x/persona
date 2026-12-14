@@ -161,7 +161,7 @@
   "group_access_allow": "Allow",
   "group_access_block": "Block",
   "feature_meetings_title": "Join online meetings",
-  "feature_meetings_detail": "Allow Persona to join online meetings when you invite it. Off by default; invitations from anyone else are declined.",
+  "feature_meetings_detail": "Allow Persona to join an online meeting when you invite it, or when you pick one in Persona by its meeting number or from your Feishu calendar. Off by default; invitations from anyone else are declined, and Persona never joins a meeting on its own.",
   "meetings_configure_title": "Meeting permissions",
   "meetings_configure_detail": "Add the meeting permissions and events to your paired app and submit a version for publishing.",
   "meetings_configure_button": "Enable meeting permissions",

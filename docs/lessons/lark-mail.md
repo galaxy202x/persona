@@ -355,7 +355,9 @@ refusing the meeting's live audio to the bot: every call for the rest of the mee
 and `MeetingGet` keep working. Reading it as "meeting not found" in a shared classifier logged a meeting-state error
 thousands of times a meeting and let the extension ask once a second. Classify a Feishu code per endpoint, never
 once for all of them, and give a refusal that will not change on retry its own slow schedule and a typed reason the
-owner sees.
+owner sees. Per call site too: the same `bots/join` answering a join the owner picked by number (#32149) means a wrong or
+expired number, since no invite came first, so that path asks once (`BotJoinByNumber`) and says so, while the invite
+path keeps its retry.
 
 ## One holder per Feishu user grant (#28706)
 
@@ -365,7 +367,10 @@ other out, and the loser's next refresh gets `20064` and must authorize again. W
 user token for the same app, as the meeting bot does when Feishu refuses its app identity, borrow the existing holder's
 refresh: here the user sync's `accessToken`, under the binding's one refresh lock. Never keep a second copy, and never
 read lark-cli's config. An authorization that only one feature needs should not switch on the others: a meeting-only
-grant makes a sync binding with the daily sync off.
+grant makes a sync binding with the daily sync off. When two features ask the owner for different scopes (the meeting's
+realtime audio, the calendar for the meetings the owner picks, #32149), share an authorization under way only with a
+caller whose scope it asks for, and let a new one ask for the scopes of the one under way too: otherwise the page the
+owner taps grants one feature and the other asks again, or the last one completed drops the other's scope.
 
 ## Message search: the last page is not the end (#28799)
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/nwverse/persona/server/internal/larkmeetingwire"
 	"github.com/nwverse/persona/server/internal/larksyncwire"
 	"github.com/nwverse/persona/server/internal/mailwire"
 )
@@ -70,6 +71,8 @@ var sealedSettings = []SealedSetting{
 	{Key: larksyncwire.SettingPrefs, Fields: larksyncwire.SealedPrefsFields},
 	{Key: larksyncwire.SettingBots, List: true, Fields: larksyncwire.SealedBotsFields},
 	{Key: larksyncwire.SettingBindings, List: true, Fields: larksyncwire.SealedBindingsFields},
+	// internal/modules/lark/meetingbot: the joins the owner picked that wait for their meeting, with its password.
+	{Key: larkmeetingwire.SettingMeetingJoins, List: true, Fields: larkmeetingwire.SealedMeetingJoinFields},
 	// internal/assistant: the managed channels (storedChannel), the channel ledger's points (ledgerChannel) and the
 	// launchers a channel replaced, kept for a rollback (ledgerLauncher).
 	{Key: "execution.channels", List: true, Fields: []string{"key_sealed", "headers_sealed", "key_reference_sealed"}},

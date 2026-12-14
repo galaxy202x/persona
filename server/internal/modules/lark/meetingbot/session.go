@@ -28,6 +28,10 @@ type captionEntry struct {
 
 // session owns one active Feishu meeting's lifecycle, event polling, caption uploads, and wrap-up.
 type session struct {
+	// keepRecordingID: the recording id was given before the join (a join the owner picked that waited for its
+	// meeting), so binding the live meeting id does not derive it from the meeting id.
+	keepRecordingID bool
+
 	svc     *Service
 	client  meetingClient
 	capture recordingwire.Capture

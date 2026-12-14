@@ -278,7 +278,15 @@ type Capture interface {
 	UpsertArtifact(ctx context.Context, id string, in ArtifactUpsert) (Artifact, bool, error)
 	// Artifacts returns the shared artifacts already stored on recording id (used on restart recovery).
 	Artifacts(ctx context.Context, id string) ([]Artifact, error)
+	// RegisterWaitStopper registers what ends a recording capture kind holds before it is written: POST
+	// /api/v1/recordings/{id}/stop (and Stop) asks it when id is no recording yet, so the owner stops a join that waits
+	// for its meeting the way they stop the meeting. A nil fn removes it.
+	RegisterWaitStopper(kind CaptureKind, fn CaptureWaitStopper)
 }
+
+// CaptureWaitStopper ends a recording its capture kind holds before the recording is written (a meeting bot's join
+// waiting for its meeting to start): true when id was one of its own and the wait is over now.
+type CaptureWaitStopper func(ctx context.Context, id string) bool
 
 // CaptureDoc is the read-only text of a cloud document fetched by a capture module for a live meeting room.
 // UsedOwnerToken is true when the document was fetched through the owner's read-only user grant fallback

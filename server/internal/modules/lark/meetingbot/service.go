@@ -3,6 +3,7 @@ package meetingbot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/url"
 	"slices"
@@ -115,6 +116,8 @@ type Service struct {
 
 	// owners: the meetings whose owner was asked to authorize realtime audio (owner_identity.go).
 	owners ownerAsked
+	// joins: the meetings the owner picked for the bot, those waiting to start and how each went (meeting_join.go).
+	joins joinBook
 
 	startOnce sync.Once
 	wg        sync.WaitGroup
@@ -153,6 +156,7 @@ func (s *Service) ensureMinutesHandler(capPort recordingwire.Capture) {
 	}
 	capPort.RegisterMinutesHandler(recordingwire.CaptureKindLark, s.OnMinutesReady)
 	capPort.RegisterDocReader(recordingwire.CaptureKindLark, s.readDocForRoom)
+	capPort.RegisterWaitStopper(recordingwire.CaptureKindLark, s.stopWaitingJoin)
 }
 
 type userSharedDocClient interface {
@@ -436,6 +440,9 @@ func (s *Service) Start(ctx context.Context) {
 		s.mu.Unlock()
 		s.ensureMinutesHandler(s.host.Capture())
 		s.recoverActive(ctx)
+		if s.joinsOn() {
+			s.loadWaiting(ctx) // the joins that waited for their meeting before a restart wait again
+		}
 	})
 }
 
@@ -447,69 +454,137 @@ func (s *Service) OnInvite(ctx context.Context, inv larkmeetingwire.Invite) {
 	if !s.host.MeetingsEnabled() || s.host.IsMember() {
 		return
 	}
-	client, ownerOpenID, _, hostBotOpenID, ok := s.host.BotClient()
-	if !ok || client == nil {
-		s.logf("meetingbot: ignoring invite because Feishu bot client is unavailable")
-		return
-	}
-	if ownerOpenID != "" && inv.InviterOpenID != "" && string(inv.InviterOpenID) != ownerOpenID {
+	_, ownerOpenID, _, _, ok := s.host.BotClient()
+	if ok && ownerOpenID != "" && inv.InviterOpenID != "" && string(inv.InviterOpenID) != ownerOpenID {
 		s.logf("meetingbot: ignoring invite from non-owner")
 		return
 	}
+	if _, err := s.join(ctx, joinSpec{invite: inv}); err != nil && !errors.Is(err, errJoinedAlready) {
+		s.logf("meetingbot: invite join meeting_no=%s: %v", larkmeetingwire.MeetingNoTail(inv.MeetingNo), err)
+	}
+}
+
+// joinSpec is one join: an invite's (with its call_id) or the owner's pick of a meeting (byOwner: no call_id, its
+// password, the paired owner as the one who asked, and the recording id a join that waited for its meeting already
+// gave the owner).
+type joinSpec struct {
+	invite      larkmeetingwire.Invite
+	byOwner     bool
+	password    string
+	recordingID string
+}
+
+var (
+	// errRecordingUnavailable: the meeting's recording could not be kept (it expired or was stopped); the bot left.
+	errRecordingUnavailable = errors.New("the meeting's recording is unavailable")
+	// errJoinedAlready: the bot is in that meeting already (an invite or a pick before this one); join answers its
+	// recording.
+	errJoinedAlready = errors.New("already in this meeting")
+	// errJoinUnavailable: the bot, the meetings feature or the recording capture is not there to join with.
+	errJoinUnavailable = errors.New("meeting joins are unavailable")
+)
+
+// join joins one meeting and starts its capture session: the body an invite (OnInvite) and the owner's pick
+// (JoinByNumber, meeting_join.go) share, with the same per-meeting dedup (a slot by meeting number and meeting id taken
+// before the join, so two at once collapse into one session). It answers the session's recording id once the session
+// runs; with errJoinedAlready, the recording of the session already in that meeting; else the join's error (a
+// *botcard.APIError from bots/join, whose code the caller reads as its call site means it).
+func (s *Service) join(ctx context.Context, spec joinSpec) (string, error) {
+	client, ownerOpenID, _, hostBotOpenID, ok := s.host.BotClient()
+	if !ok || client == nil {
+		return "", errJoinUnavailable
+	}
+	inv := spec.invite
 	meetingNo := strings.TrimSpace(inv.MeetingNo)
 	if meetingNo == "" {
-		s.logf("meetingbot: ignoring invite without meeting_no")
-		return
+		return "", errors.New("no meeting number")
 	}
 	capPort := s.host.Capture()
 	if capPort == nil {
-		s.logf("meetingbot: ignoring invite because recording capture port is unavailable")
-		return
+		return "", errJoinUnavailable
 	}
 	s.ensureMinutesHandler(capPort)
 
 	runCtx := s.baseContext(ctx)
-	if runCtx.Err() != nil {
-		return
+	if err := runCtx.Err(); err != nil {
+		return "", err
 	}
 
-	// Reserve a slot by meeting_no (and invite meeting_id when present) before BotJoin so
-	// duplicate concurrent invites collapse into one session.
+	// Reserve a slot by meeting_no (and invite meeting_id when present) before the join so duplicate concurrent
+	// invites and picks collapse into one session.
 	placeholder := newSession(s, client, capPort, meetingNo, strings.TrimSpace(string(inv.MeetingID)), strings.TrimSpace(inv.Topic))
+	if spec.recordingID != "" {
+		placeholder.recordingID = spec.recordingID
+		placeholder.keepRecordingID = true
+	}
 	if !s.reserveSlot(placeholder) {
-		s.logf("meetingbot: already active for meeting_no=%s", meetingNo)
-		return
+		return s.activeRecordingID(strings.TrimSpace(string(inv.MeetingID)), meetingNo), errJoinedAlready
 	}
 
 	joinCtx, cancelJoin := context.WithTimeout(runCtx, meetingCallTimeout)
-	liveMeetingID, err := client.BotJoin(joinCtx, meetingNo, string(inv.CallID))
+	var liveMeetingID string
+	var err error
+	if nc, isNumberClient := client.(numberJoinClient); spec.byOwner && isNumberClient {
+		liveMeetingID, err = nc.BotJoinByNumber(joinCtx, meetingNo, spec.password)
+	} else {
+		liveMeetingID, err = client.BotJoin(joinCtx, meetingNo, string(inv.CallID))
+	}
 	cancelJoin()
 	if err != nil {
 		s.releaseSlot(placeholder)
-		s.logf("meetingbot: join failed meeting_no=%s: %v", meetingNo, err)
-		return
+		return "", err
 	}
 	liveMeetingID = strings.TrimSpace(liveMeetingID)
 	if !s.bindMeetingID(placeholder, liveMeetingID) {
 		s.releaseSlot(placeholder)
-		s.logf("meetingbot: duplicate active session for meeting_id=%s", liveMeetingID)
-		return
+		return s.activeRecordingID(liveMeetingID, ""), errJoinedAlready
 	}
 
 	botOpenID := s.resolveBotOpenID(runCtx, client, hostBotOpenID, string(inv.BotOpenID))
 	var existing *recordingwire.ActiveCapture
 	if actives, err := capPort.ActiveCaptures(runCtx, recordingwire.CaptureKindLark); err == nil {
+		// The meeting's recording that is still open: the one its meeting id names, or one a join that waited gave
+		// its own id (its capture says the meeting).
 		recID := RecordingID(liveMeetingID)
 		for i := range actives {
-			if string(actives[i].ID) == recID {
+			if string(actives[i].ID) == recID || strings.TrimSpace(string(actives[i].Capture.MeetingID)) == liveMeetingID {
 				ac := actives[i]
 				existing = &ac
 				break
 			}
 		}
 	}
+	if spec.byOwner {
+		inv.MeetingID = larkmeetingwire.MeetingID(liveMeetingID)
+		inv.InviterOpenID = larkmeetingwire.OpenID(ownerOpenID)
+		inv.InviterName = s.ownerName(runCtx, client, ownerOpenID)
+	}
+	if err := s.launchSession(runCtx, placeholder, inv, botOpenID, existing); err != nil {
+		return "", err
+	}
+	if spec.byOwner {
+		// Nobody invited the bot from inside: it says in the meeting chat whose assistant it is (meeting_join.go).
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.announce(runCtx, client, liveMeetingID, inv.InviterName)
+		}()
+	}
+	placeholder.mu.Lock()
+	recID := placeholder.recordingID
+	placeholder.mu.Unlock()
+	return recID, nil
+}
 
-	s.launchSession(runCtx, placeholder, inv, botOpenID, existing)
+// activeRecordingID is the recording of the session in the meeting meetingID or meetingNo names ("" when none).
+func (s *Service) activeRecordingID(meetingID, meetingNo string) string {
+	sess := s.findSession(meetingID, meetingNo)
+	if sess == nil {
+		return ""
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	return sess.recordingID
 }
 
 // OnEnded signals an active session that Feishu delivered vc.bot.meeting_ended_v1.
@@ -564,7 +639,9 @@ func (s *Service) bindMeetingID(sess *session, liveMeetingID string) bool {
 	}
 	sess.mu.Lock()
 	sess.meetingID = liveMeetingID
-	sess.recordingID = RecordingID(liveMeetingID)
+	if !sess.keepRecordingID {
+		sess.recordingID = RecordingID(liveMeetingID)
+	}
 	sess.mu.Unlock()
 	s.byMeetingID[liveMeetingID] = sess
 	return true
@@ -715,7 +792,7 @@ func (s *Service) launchSession(
 	inv larkmeetingwire.Invite,
 	botOpenID string,
 	existing *recordingwire.ActiveCapture,
-) {
+) error {
 	now := s.clock().UTC()
 	transcription, attendance := s.resolveMeetingPreferences(runCtx)
 
@@ -758,13 +835,13 @@ func (s *Service) launchSession(
 		s.logf("meetingbot: initial recording upload failed meeting_id=%s: %v", meetingID, err)
 		s.leaveBestEffort(runCtx, sess.client, meetingID)
 		s.releaseSlot(sess)
-		return
+		return fmt.Errorf("initial recording upload: %w", err)
 	}
 	if put.Status == recordingwire.RecordingExpired || put.Stopped {
 		s.logf("meetingbot: recording %s unavailable after initial upload (status=%s stopped=%v); leaving", sess.recordingID, put.Status, put.Stopped)
 		s.leaveBestEffort(runCtx, sess.client, meetingID)
 		s.releaseSlot(sess)
-		return
+		return errRecordingUnavailable
 	}
 
 	sess.mu.Lock()
@@ -809,7 +886,7 @@ func (s *Service) launchSession(
 				s.logf("meetingbot: recording %s stopped before feed opened; leaving", recID)
 				s.leaveBestEffort(runCtx, sess.client, meetingID)
 				s.releaseSlot(sess)
-				return
+				return errRecordingUnavailable
 			}
 			if !errors.Is(err, recordingwire.ErrNotHub) {
 				s.logf("meetingbot: open capture feed failed recording=%s: %v", recID, err)
@@ -823,6 +900,7 @@ func (s *Service) launchSession(
 		defer s.releaseSlot(sess)
 		sess.run(runCtx)
 	}()
+	return nil
 }
 
 // recoverActive resumes or wraps up any unfinished Lark meeting captures persisted before a restart.
@@ -918,7 +996,7 @@ func (s *Service) recoverOne(
 			s.finalizeRecoveredEnded(ctx, client, capPort, ac, info)
 			return
 		}
-		s.logf("meetingbot: recovery join failed meeting_id=%s meeting_no=%s: %v", meetingID, meetingNo, err)
+		s.logf("meetingbot: recovery join failed meeting_id=%s meeting_no=%s: %v", meetingID, larkmeetingwire.MeetingNoTail(meetingNo), err)
 		return
 	}
 	if liveMeetingID = strings.TrimSpace(liveMeetingID); liveMeetingID != "" && liveMeetingID != meetingID {
@@ -936,7 +1014,7 @@ func (s *Service) recoverOne(
 
 	botOpenID := s.resolveBotOpenID(ctx, client, string(ac.Capture.BotOpenID), hostBotOpenID)
 	acCopy := ac
-	s.launchSession(ctx, sess, larkmeetingwire.Invite{MeetingNo: meetingNo, MeetingID: larkmeetingwire.MeetingID(meetingID), Topic: topic}, botOpenID, &acCopy)
+	_ = s.launchSession(ctx, sess, larkmeetingwire.Invite{MeetingNo: meetingNo, MeetingID: larkmeetingwire.MeetingID(meetingID), Topic: topic}, botOpenID, &acCopy) // it logs its failure
 }
 
 func (s *Service) finalizeRecoveredEnded(

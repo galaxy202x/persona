@@ -161,7 +161,7 @@
   "group_access_allow": "許可",
   "group_access_block": "ブロック",
   "feature_meetings_title": "オンライン会議に参加",
-  "feature_meetings_detail": "あなたが招待したときに Persona がオンライン会議へ参加して記録できるようにします。既定ではオフで、他の人からの招待は拒否されます。",
+  "feature_meetings_detail": "あなたが招待したとき、または Persona で会議番号や Feishu カレンダーから会議を選んだときに、Persona がオンライン会議に参加して記録できるようにします。既定ではオフで、他の人からの招待は拒否され、Persona が自分から会議に参加することはありません。",
   "meetings_configure_title": "会議権限の有効化",
   "meetings_configure_detail": "ペアリング済みのアプリに会議権限とイベント購読を追加し、公開申請を送信します。",
   "meetings_configure_button": "会議権限を有効にする",

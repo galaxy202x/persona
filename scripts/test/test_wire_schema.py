@@ -327,6 +327,12 @@ def live_calls_values():
         yield c["expected"]["definition"], f"{where}.expected.value", c["expected"]["value"]
 
 
+def lark_meeting_join_values():
+    """(definition, sample) of every value of joining a Feishu meeting the owner picks."""
+    for where, c in domain_cases("lark-meeting-join"):
+        yield c["expected"]["definition"], f"{where}.expected.value", c["expected"]["value"]
+
+
 def map_tiles():
     """(definition, sample) of every answer GET /api/v1/map-tiles gives for a manager.json map-tiles pins (#20774)."""
     for c in cases("map-tiles/descriptors.json"):
@@ -425,6 +431,7 @@ SAMPLES = {"agent-engine-switch.schema.json": agent_engine_switch,
            "hub-upgrade.schema.json": hub_upgrade_statuses,
            "inbox-offers.schema.json": inbox_offers, "inbox-sources.schema.json": inbox_sources,
            "integrations-projection.schema.json": integrations_projections, "live-calls.schema.json": live_calls_values,
+           "lark-meeting-join.schema.json": lark_meeting_join_values,
            "machine-handoff.schema.json": machine_handoffs, "map-tiles.schema.json": map_tiles, "memory-dream.schema.json": memory_dream_statuses, "memory-dream-proposals.schema.json": memory_dream_proposals, "plan-start.schema.json": plan_starts, "prompt-cache.schema.json": prompt_caches,
            "model-inheritance.schema.json": model_inheritance,
            "model-switch-all.schema.json": model_switch_all,
