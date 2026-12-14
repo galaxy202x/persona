@@ -51,12 +51,31 @@ func (client *Client) provider(ctx context.Context) (extmgr.Installation, bool) 
 	return extmgr.Installation{}, false
 }
 
+// Available waits for the extension host, as a review call does.
 func (client *Client) Available(ctx context.Context) bool {
-	_, ok := client.Tool(ctx)
+	_, ok := client.tool(ctx)
 	return ok
 }
 
+// Tool is the review tool for a tool list. A list never waits for the extension host (#30586, #32110): until the
+// host is ready it offers no review tool, and the host's tool-change notice once it is ready lists the tool again.
 func (client *Client) Tool(ctx context.Context) (proto.Tool, bool) {
+	if !client.hostReady() {
+		return proto.Tool{}, false
+	}
+	return client.tool(ctx)
+}
+
+// hostReady asks the host without waiting; a host that cannot say is asked for the installation as before.
+func (client *Client) hostReady() bool {
+	if client == nil || client.extensions == nil {
+		return true
+	}
+	host, ok := client.extensions().(interface{ Available() bool })
+	return !ok || host.Available()
+}
+
+func (client *Client) tool(ctx context.Context) (proto.Tool, bool) {
 	slot, ok := client.installation(ctx)
 	if !ok {
 		return proto.Tool{}, false

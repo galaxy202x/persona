@@ -98,20 +98,51 @@ func testReviewProvider(test *testing.T, marketID string) {
 	var mux *http.ServeMux
 	var client *secondopinionadapt.Client
 	var stop func()
+	var listedOnNotice chan struct{}
 	start := func() {
 		test.Helper()
 		if stop != nil {
 			stop()
 		}
 		var manager *extmgr.Manager
+		notice := make(chan struct{}, 1)
 		mux = http.NewServeMux()
 		client = secondopinionadapt.Bind(storedHost{fake, store}, func() any { return manager }, func(context.Context) i18n.Lang { return i18n.En }, func(pattern string, handler http.HandlerFunc) { mux.HandleFunc(pattern, handler) })
 		manager = extmgr.New(extmgr.Options{
 			Dir: dir, Config: config, Store: store, ScopedReview: client, Lang: func() i18n.Lang { return i18n.En },
 			BuiltinBootstraps: map[string]extension.BuiltinBootstrap{reviewID: db.BootstrapDefaultOnBuiltin}, BuiltinModuleAliases: []string{reviewID},
+			MCPToolsChanged: func() {
+				select {
+				case notice <- struct{}{}:
+				default:
+				}
+			},
 		})
 		market.host = manager
 		run, cancel := context.WithCancel(ctx)
+		// Before the host is ready, a tool list neither waits for it nor offers the review tool (#30586, #32110).
+		quick, cancelQuick := context.WithTimeout(ctx, time.Second)
+		_, listed := client.Tool(quick)
+		waited := quick.Err() != nil
+		cancelQuick()
+		if listed || waited {
+			test.Fatalf("tool list before the host was ready: listed=%t, waited=%t", listed, waited)
+		}
+		// The assistant's discovery lists again on each of the host's tool-change notices (mcpChanges); this does the same.
+		listedOnNotice = make(chan struct{})
+		go func(client *secondopinionadapt.Client, listed chan struct{}) {
+			for {
+				select {
+				case <-run.Done():
+					return
+				case <-notice:
+					if tool, ok := client.Tool(run); ok && tool.Name == secondopinionadapt.Alias {
+						close(listed)
+						return
+					}
+				}
+			}
+		}(client, listedOnNotice)
 		done := make(chan error, 1)
 		go func() { done <- manager.Run(run) }()
 		stop = sync.OnceFunc(func() { cancel(); checkReview(test, <-done) })
@@ -250,6 +281,12 @@ func testReviewProvider(test *testing.T, marketID string) {
 			test.Fatalf("legacy quota changed: %+v %v", quota, err)
 		}
 		return
+	}
+	// Once the host is ready, a list it wakes offers the review tool, without waiting for the discovery's heartbeat.
+	select {
+	case <-listedOnNotice:
+	case <-time.After(15 * time.Second):
+		test.Fatal("no tool-change notice after the host was ready led to a tool list with the review tool")
 	}
 	ready()
 	test.Run("Caller", func(t *testing.T) { checkReviewCaller(t, mux) })
