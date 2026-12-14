@@ -405,7 +405,7 @@ func (s *Service) publishRuntimeStage(id string, st todoStage) {
 	if t := s.todos.todos[id]; t != nil {
 		s.todos.indexTodoLocked(t, false)
 		st.applyRuntime(t)
-		t.Stage, t.StageKind, t.Delivery = st.Stage, st.Kind, st.Delivery
+		t.Stage, t.StageKind, t.Delivery, t.Check = st.Stage, st.Kind, st.Delivery, st.Check
 		t.PRURL, t.PRs, t.PRStatus, t.OtherPRs = st.PR, st.PRs, st.PRStatus, st.otherPRFacts()
 		s.todos.indexTodoLocked(t, true)
 	}

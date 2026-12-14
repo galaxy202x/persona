@@ -373,6 +373,33 @@ func TestReplyCitationsAreNotDeliveryTargets(t *testing.T) {
 	}
 }
 
+func TestResolveTargetPRsRespectsExclusionsAndFallback(t *testing.T) {
+	const excluded = "https://github.com/o/r/pull/4"
+	const delivery = "https://github.com/o/r/pull/5"
+	primary, prs := deliveryverify.ResolveTargetPRs("", excluded, []string{excluded}, nil, nil)
+	if primary != "" || len(prs) != 0 || deliveryverify.HasTargetSources(primary, prs, nil, nil) {
+		t.Fatalf("excluded stage PR leaked into targets: primary=%q prs=%v", primary, prs)
+	}
+	primary, prs = deliveryverify.ResolveTargetPRs("", excluded, []string{excluded}, []string{delivery}, nil)
+	var reads []string
+	host := func(_ context.Context, url string) (deliveryverify.PRHost, string) {
+		reads = append(reads, url)
+		return fakeHost{status: repository.ReviewStatus{State: repository.ReviewMerged}}, "GitHub"
+	}
+	deliveryverify.CheckSources(context.Background(), nil, host, primary, prs, nil, nil, nil, time.Now())
+	if len(reads) != 1 || reads[0] != delivery {
+		t.Fatalf("read %v, want only %s", reads, delivery)
+	}
+	primary, prs = deliveryverify.ResolveTargetPRs(delivery, excluded, nil, nil, nil)
+	if primary != delivery || len(prs) != 0 {
+		t.Fatalf("explicit primary lost: primary=%q prs=%v", primary, prs)
+	}
+	primary, prs = deliveryverify.ResolveTargetPRs("", excluded, []string{delivery}, nil, errors.New("store down"))
+	if primary != excluded || len(prs) != 1 || prs[0] != delivery {
+		t.Fatalf("fallback on read error failed: primary=%q prs=%v", primary, prs)
+	}
+}
+
 func TestNonPRLinksDoNotBecomeTargetsAndCustomPRURLsKeepNumber(t *testing.T) {
 	prose := "Tracked in https://github.com/example/project/issues/42, see https://docs.example.com/guide/setup and https://ci.example.com/runs/123."
 	if deliveryverify.HasTarget("", nil, prose) {

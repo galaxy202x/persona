@@ -478,8 +478,7 @@ func (s *Service) forgetTaskPR(ctx context.Context, id, pr, replacement string) 
 		cur.PR = replacement
 		if replacement != "" {
 			cur.PRs = slices.DeleteFunc(cur.PRs, func(p string) bool { return p == replacement })
-		}
-		if cur.PR == "" {
+		} else {
 			cur.PRs = nil
 		}
 		if cur.PRStatus != nil && (cur.PR == "" || cur.PRStatus.URL == pr) {
@@ -493,14 +492,14 @@ func (s *Service) forgetTaskPR(ctx context.Context, id, pr, replacement string) 
 	if removedWatch {
 		cur.Deploy, changed = nil, true
 	}
-	if (removed || removedWatch) && cur.Delivery != nil &&
-		(cur.Delivery.State == deliveryPR || cur.Delivery.State == deliveryMerged) {
+	if (removed || removedWatch) && cur.Delivery != nil && (cur.Delivery.State == deliveryPR || cur.Delivery.State == deliveryMerged) {
 		cur.Delivery = nil
 	}
 	if !changed {
 		b.mu.Unlock()
 		return nil
 	}
+	cur.Check = clearCheckEvidence(cur.Check)
 	cur.pruneDeployments()
 	if err := s.keepTodoStageLocked(ctx, id, cur); err != nil {
 		b.mu.Unlock()

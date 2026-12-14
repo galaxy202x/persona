@@ -77,6 +77,19 @@ type repoIdentity struct {
 	canonical string
 }
 
+// ResolveTargetPRs picks the primary and earlier PR URLs for verification. When the task's
+// repository-backed delivery list was read (linkedErr == nil), it is authoritative so excluded
+// legacy stage PRs are not re-injected as primary.
+func ResolveTargetPRs(primary, stagePR string, stagePRs, linkedPRs []string, linkedErr error) (string, []string) {
+	if linkedErr == nil {
+		return primary, linkedPRs
+	}
+	if primary == "" {
+		primary = stagePR
+	}
+	return primary, stagePRs
+}
+
 // HasTarget reports whether the result names a PR or commit worth checking.
 func HasTarget(primary string, earlierPRs []string, claimText string) bool {
 	return HasTargetSources(primary, earlierPRs, []string{claimText}, nil)
