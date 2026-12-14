@@ -847,6 +847,55 @@ class GroupRoutingTest {
         assertSame(source, source.inGroup(primary))
     }
 
+    @Test fun anotherGroupsConversationProjectTranslatesSessionKeyAndMachineId() = runBlocking<Unit> {
+        val reads = mutableListOf<SessionKey>()
+        val writes = mutableListOf<Pair<SessionKey, String>>()
+        val source = object : AssistantManagement {
+            override suspend fun warm() = Unit
+            override suspend fun endConversation(session: SessionKey) = Unit
+            override suspend fun conversationProject(session: SessionKey): ConversationProject {
+                reads += session
+                return ConversationProject(
+                    conversationId = session.sessionId,
+                    machineId = "macbook",
+                    project = "",
+                    suggestions = listOf(ConversationProjectSuggestion("release", "Release train")),
+                )
+            }
+            override suspend fun setConversationProject(session: SessionKey, project: String): ConversationProject {
+                writes += session to project
+                return ConversationProject(
+                    conversationId = session.sessionId,
+                    machineId = "macbook",
+                    project = project,
+                    name = if (project.isNotEmpty()) "Release train" else "",
+                )
+            }
+            override suspend fun tasks(): List<ScheduledTask> = emptyList()
+            override suspend fun saveTask(task: ScheduledTask): ScheduledTask = task
+            override suspend fun deleteTask(id: String) = Unit
+            override suspend fun runTask(id: String): SessionKey = error("unused")
+            override suspend fun freshTask(id: String): ScheduledTask = error("unused")
+            override suspend fun runs(): List<Run> = emptyList()
+            override suspend fun notes() = AssistantNotes()
+            override suspend fun setNotes(text: String) = Unit
+            override suspend fun memory(): List<MemoryFile> = emptyList()
+            override suspend fun saveMemory(name: String, content: String) = Unit
+            override suspend fun deleteMemory(name: String) = Unit
+        }
+        val grouped = source.inGroup(other)
+        val key = SessionKey("macbook~g0a1b2c3d", "side-1")
+        val loaded = grouped.conversationProject(key)
+        assertEquals("macbook~g0a1b2c3d", loaded?.machineId)
+        assertEquals(listOf(SessionKey("macbook", "side-1")), reads)
+
+        val saved = grouped.setConversationProject(key, "release")
+        assertEquals("macbook~g0a1b2c3d", saved.machineId)
+        assertEquals("release", saved.project)
+        assertEquals(listOf(SessionKey("macbook", "side-1") to "release"), writes)
+        assertSame(source, source.inGroup(primary))
+    }
+
     @Test fun selfCheckAndBrowserReachTheMachinesGroupAndUsageEveryGroupsHub() = runBlocking<Unit> {
         val home = FakeMachines("home")
         val work = FakeMachines("work")

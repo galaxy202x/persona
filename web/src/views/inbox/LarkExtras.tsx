@@ -516,8 +516,8 @@ export function ProfileDialog({
         <div className="min-w-0 flex-1">
           <p className="flex items-center gap-1.5">
             <span className="truncate text-[16px] font-semibold text-ink">{name}</span>
-            {bot && <span className="shrink-0 rounded-chip bg-field px-1 text-[10px] text-ink-3">{t("inbox-larkthread.bot")}</span>}
-            {p?.relation?.external && <span className="shrink-0 rounded-chip bg-orange-tint px-1 text-[10px] text-orange">{t("inbox-larkthread.external")}</span>}
+            {bot && <span className="shrink-0 rounded-chip bg-field px-1 text-label text-ink-3">{t("inbox-larkthread.bot")}</span>}
+            {p?.relation?.external && <span className="shrink-0 rounded-chip bg-orange-tint px-1 text-label text-orange">{t("inbox-larkthread.external")}</span>}
           </p>
           {subtitle && <p className="truncate text-label text-ink-3">{subtitle}</p>}
           {p?.customStatus?.title && <p className="mt-0.5 truncate text-label text-ink-2">{p.customStatus.title}</p>}
@@ -526,21 +526,21 @@ export function ProfileDialog({
       {!p && !error && <div className="pt-3"><Loading /></div>}
       {error && (
         <div className="flex items-center gap-2 pt-3">
-          <p className="min-w-0 flex-1 text-tree-row text-red">{t("inbox-larkthread.profile_failed", { error })}</p>
+          <p className="min-w-0 flex-1 text-meta text-red">{t("inbox-larkthread.profile_failed", { error })}</p>
           <Button tone="quiet" icon="retry" onClick={() => setRound((n) => n + 1)}>{t("inbox-larkthread.retry")}</Button>
         </div>
       )}
-      {p?.description && <p className="mt-3 text-tree-row leading-relaxed whitespace-pre-wrap text-ink-2">{p.description}</p>}
+      {p?.description && <p className="mt-3 text-meta leading-relaxed whitespace-pre-wrap text-ink-2">{p.description}</p>}
       {(rows.length > 0 || p?.relation?.tenantName) && (
         <dl className="mt-3 divide-y divide-line rounded-card bg-inset px-3 shadow-hairline">
           {p?.relation?.tenantName && (
-            <div className="flex gap-3 py-2 text-tree-row">
+            <div className="flex gap-3 py-2 text-meta">
               <dt className="w-16 shrink-0 text-ink-3">{t("inbox-larkthread.field_tenant")}</dt>
               <dd className="min-w-0 flex-1 break-words text-ink">{p.relation.tenantName}</dd>
             </div>
           )}
           {rows.map((r, i) => (
-            <div key={i} className="flex gap-3 py-2 text-tree-row">
+            <div key={i} className="flex gap-3 py-2 text-meta">
               <dt className="w-16 shrink-0 text-ink-3">{r.label}</dt>
               <dd className="min-w-0 flex-1 break-words text-ink">
                 {r.url ? <a href={r.url} target="_blank" rel="noopener noreferrer" className="text-accent-ink hover:underline">{r.value}</a> : r.value}

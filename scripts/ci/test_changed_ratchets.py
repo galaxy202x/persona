@@ -1201,7 +1201,7 @@ class CoreUIGovernanceTests(CommandCase):
             (registry.GO_LABS, 'type UILabs struct {', 'type UILabs struct {\n Extra LabChoice `json:"new_trial"`', 'new_trial'),
             (registry.GO_LABS, 'return LabUnset', 'return LabOn', 'must not default on'),
             (registry.UI_LAB_SOURCE, 'default: false', 'default: true', 'must not default on'),
-            (registry.UI_LAB_SOURCE, 'raw ?? localUILabEnabled(id)', 'raw ?? true', 'must not default on'),
+            (registry.UI_LAB_SOURCE, 'raw ?? local ?? false', 'raw ?? true', 'must not default on'),
             ('web/src/lib/labs-review-report.ts', 'default: false', 'default: true', 'review-report'),
             ('spec/ui-governance/core/settings.json', '"settings:appearance"', '"settings:general"', 'duplicate ID'),
             ('spec/ui-governance/core/experiments.json', '"trial"', '"invalid"', 'invalid value'),

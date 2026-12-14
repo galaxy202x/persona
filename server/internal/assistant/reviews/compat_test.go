@@ -415,8 +415,10 @@ func TestWeeklyCompatArchiveAndRoutes(test *testing.T) {
 	if err := client.Switch(ctx, assistantwire.ModuleSwitchUpdate{Module: WeeklyID, State: "enabled"}, "test"); err != nil {
 		test.Fatal(err)
 	}
-	if err := slot.Dispatch(httptest.NewRecorder(), httptest.NewRequest("GET", collection, nil), collection); err == nil {
-		test.Fatal("stale installation dispatched")
+	req := httptest.NewRequest("GET", collection, nil)
+	req.Header.Set(assistantwire.RoleHeader, "full")
+	if err := slot.Dispatch(httptest.NewRecorder(), req, collection); !errors.Is(err, storage.ErrStale) {
+		test.Fatalf("stale installation dispatch: %v", err)
 	}
 	var started assistantwire.WeeklyReview
 	if err := json.Unmarshal(client.send(test, "POST", collection, "", "full", 202), &started); err != nil || started.State != assistantwire.WeeklyReviewStatePreparing {

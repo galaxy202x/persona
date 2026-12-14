@@ -23,6 +23,17 @@ confirmation. The node fetches empty catalogs again so a transient empty respons
 the legacy proxy return an empty list when discovery finds zero tools. Guest and Inbox workers complete
 attestation before any Persona MCP setup.
 
+## agy's own model retries live only in its transcript (#30411)
+
+When agy's model stream stops, agy waits and retries by itself, and the ACP updates say nothing in between. The
+transcript has an `ERROR_MESSAGE` whose `error` (not `content`) reads `API error (attempt N): …`, after a
+`PLANNER_RESPONSE` with status `ERROR`. Over about 72 hours on one hub, agy logged 99 of them, and every run of them
+ended in a successful retry. The cut-off ones usually came 150–175 s into the request; agy's own stream idle timeout
+is 5 minutes. A stream that only slows down leaves no error at all. Before blaming Persona for a reply that stops
+moving, read these steps; the native log under `/tmp/persona-agy-*` is deleted with its process. A Persona
+conversation on the web shows live status only in the turn capsule (the dock bar is off there), so a new live state
+must reach the capsule too.
+
 ## A node that has just started has not looked yet: no live Agent is not a stopped one (#25955)
 
 A node restart (an update) leaves the host's server and the Agents in its panes running, but the new node's agent

@@ -397,6 +397,27 @@ describe("model request retries (#887)", () => {
     expect(html).not.toContain("Build release");
   });
 
+  it("shows a runtime retry with no known maximum as which retry it is, in everyday words (#30411)", () => {
+    // The Antigravity runtime reports agy's own retry: the attempt now running, no maximum (agy does not say one).
+    const live = { verb: "Generating", elapsed_s: 200, retry_error: "stream reading error: unexpected EOF", retry_attempt: 2 };
+    const agents = render({ live, working: true });
+    expect(agents).toContain("正在重试（第 1 次）· 和模型服务的连接断了…");
+    expect(agents).not.toMatch(/\d\/\d/);
+    expect(agents).toContain("text-orange");
+    expect(agents).toContain(statusIcon("retry", "text-status-working"));
+    // Agents keep the observed error as the detail; a Persona conversation never shows it.
+    expect(agents).toContain('title="stream reading error: unexpected EOF"');
+    const plain = render({ live, working: true, plain: true });
+    expect(plain).toContain("正在重试（第 1 次）· 和模型服务的连接断了…");
+    expect(plain).not.toContain("stream");
+    expect(plain).not.toContain("EOF");
+    // A later attempt counts on; a known maximum keeps the attempt out of it.
+    expect(render({ live: { ...live, retry_attempt: 4 }, working: true })).toContain("正在重试（第 3 次）");
+    expect(render({ live: { ...live, retry_max: 10 }, working: true })).toContain("正在重试（2/10）· 和模型服务的连接断了…");
+    // Not while the turn is over.
+    expectNoRetry(render({ live, working: false }));
+  });
+
   it("never infers a retry from elapsed time or attempt numbers without an observed error", () => {
     const live = { verb: "Frosting", elapsed_s: 975, retry_attempt: 5, retry_max: 10 };
     const html = render({ live, working: true, step: tool("Bash") });

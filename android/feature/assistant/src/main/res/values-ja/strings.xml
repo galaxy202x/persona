@@ -360,4 +360,17 @@
     <string name="assistant_delete_confirm">会話を削除</string>
     <string name="assistant_deleted">削除しました</string>
     <string name="assistant_delete_unavailable">この会話は処理中または応答待ちのため、削除できません。</string>
+    <!-- Conversation knowledge-base project binding -->
+    <string name="assistant_conversation_project_title">プロジェクト</string>
+    <string name="assistant_conversation_project_menu">プロジェクト…</string>
+    <string name="assistant_conversation_project_explain">このチャットをナレッジベースのプロジェクトに入れます。ここから作るタスクと ToDo はそのプロジェクトに入ります。</string>
+    <string name="assistant_conversation_project_search">プロジェクトを検索</string>
+    <string name="assistant_conversation_project_loading">読み込み中…</string>
+    <string name="assistant_conversation_project_none">プロジェクトが見つかりません</string>
+    <string name="assistant_conversation_project_suggested">おすすめ</string>
+    <string name="assistant_conversation_project_current">現在</string>
+    <string name="assistant_conversation_project_remove">プロジェクトから外す</string>
+    <string name="assistant_conversation_project_saved">%1$s に入れました</string>
+    <string name="assistant_conversation_project_cleared">プロジェクトから外しました</string>
+    <string name="assistant_conversation_project_unsupported">この Persona サーバーはまだチャットのプロジェクト設定に対応していません。</string>
 </resources>

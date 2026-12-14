@@ -22,10 +22,11 @@ type Remote struct {
 	name      func() string
 	call      func(context.Context, string, any, any) error
 
-	mu     sync.Mutex
-	status wire.ConnectorStatus
-	via    string
-	poke   chan struct{}
+	mu       sync.Mutex
+	status   wire.ConnectorStatus
+	via      string
+	poke     chan struct{}
+	watchNow chan struct{}
 
 	// location is the user's time zone, for the times the models read (the hub's userLocation).
 	location func() *time.Location
@@ -39,7 +40,8 @@ type Remote struct {
 }
 
 func NewRemote(id, machine string, call func(context.Context, string, any, any) error) *Remote {
-	c := &Remote{machineID: id, name: func() string { return machine }, call: call, poke: make(chan struct{}, 1), contexts: map[string]string{},
+	c := &Remote{machineID: id, name: func() string { return machine }, call: call, poke: make(chan struct{}, 1),
+		watchNow: make(chan struct{}, 1), contexts: map[string]string{},
 		status: wire.ConnectorStatus{State: wire.ConnectorStateError, Error: "正在问 " + machine + "…"}}
 	c.ai.Store(true)
 	return c
@@ -73,6 +75,7 @@ func (c *Remote) Machine() string { return c.machineID }
 func (c *Remote) MachineOnline(id string) {
 	if id == c.machineID {
 		c.Refresh()
+		c.wakeWatch()
 	}
 }
 

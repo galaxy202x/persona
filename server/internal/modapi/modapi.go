@@ -155,11 +155,9 @@ type Host interface {
 	OwnerUtterances() OwnerUtterancePort
 }
 
-// FullDeviceRequest reports whether the hub relayed a request with full device credentials. An omitted role is
-// allowed for in-process callers, as on the legacy to-do routes.
+// FullDeviceRequest reports whether the hub relayed a request with full device credentials.
 func FullDeviceRequest(r *http.Request) bool {
-	role := r.Header.Get(assistantwire.RoleHeader)
-	return role == "" || role == "full"
+	return r.Header.Get(assistantwire.RoleHeader) == "full" && assistantwire.DeviceRequest(r)
 }
 
 // BackgroundJob is a loop registered by the host under its owning module. Run inherits the manager's lifetime

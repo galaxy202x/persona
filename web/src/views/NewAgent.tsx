@@ -1378,8 +1378,8 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
               <div className="flex items-start gap-2.5">
                 <Icon name="machine" size={15} className="mt-0.5 shrink-0 text-ink-3" />
                 <div className="flex min-w-0 flex-col gap-0.5">
-                  <span className="text-[13px] font-medium text-ink">{t("newagent.no_computer_title")}</span>
-                  <span className="text-[12.5px] leading-relaxed text-ink-2">{t("newagent.no_computer_body")}</span>
+                  <span className="text-meta font-medium text-ink">{t("newagent.no_computer_title")}</span>
+                  <span className="text-meta leading-relaxed text-ink-2">{t("newagent.no_computer_body")}</span>
                 </div>
               </div>
               <Button
@@ -1493,13 +1493,13 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                 rows={3}
                 aria-label={t("newagent.first_message")}
                 placeholder={keys ? t("newagent.prompt_placeholder_keys", { keys }) : t("newagent.prompt_placeholder")}
-                className="w-full resize-none bg-transparent px-3 py-2 text-[13px] leading-relaxed text-ink outline-none placeholder:text-ink-3"
+                className="w-full resize-none bg-transparent px-3 py-2 text-meta leading-relaxed text-ink outline-none placeholder:text-ink-3"
               />
               <div className="flex items-center gap-2 px-2 pb-2">
                 <input ref={fileInput} type="file" multiple hidden onChange={(e) => { if (e.currentTarget.files) addFiles(e.currentTarget.files); e.currentTarget.value = ""; }} />
                 <button type="button" aria-label={t("newagent.add_files")} title={t("newagent.add_files")} onClick={() => fileInput.current?.click()} className="flex size-7 shrink-0 items-center justify-center rounded-control text-ink-3 hover:bg-hover hover:text-ink"><Icon name="plus" size={16} stroke={2} /></button>
                 {/* the hint gives way to the model pill (on a phone it is only the + button's tooltip) */}
-                <span title={t("newagent.attach_hint")} className="min-w-0 flex-1 truncate text-[11.5px] text-ink-3 max-sm:hidden">{t("newagent.attach_hint")}</span>
+                <span title={t("newagent.attach_hint")} className="min-w-0 flex-1 truncate text-submeta text-ink-3 max-sm:hidden">{t("newagent.attach_hint")}</span>
                 <span className="ml-auto flex min-w-0 shrink justify-end" data-testid="new-agent-model">
                   <NewAgentModel
                     mid={mid}
@@ -1584,7 +1584,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                 // what runs this time can't start here (#1643): one flow of words that wraps (a phone has no hover), the link a unit
                 <Note data-testid="new-agent-blocked" icon="warning" tone="orange">
                   <Pill tone="orange">{t("newagent.runs_this_time")}</Pill>{" "}
-                  <ProviderName of={namedLauncher(runs, names)} className="text-ink-2" idClassName="text-[11px]" /> <span className="text-ink-3">{runsBlock.reason}</span>{" "}
+                  <ProviderName of={namedLauncher(runs, names)} className="text-ink-2" idClassName="text-submeta" /> <span className="text-ink-3">{runsBlock.reason}</span>{" "}
                   <button
                     type="button"
                     aria-expanded={helpFor === runs}
@@ -1634,8 +1634,8 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
             <Icon name="todo" className="shrink-0" />
             <span className="min-w-0 break-words">{t("chat-chatview.todo_label", { title: continuationTodo.title })}</span>
           </p>}
-          {presetUnavailable && <p role="alert" className="text-xs text-red">{t("newagent.desktop_unavailable", { app: presetSource === "codex_app" ? "Codex" : "Claude" })}</p>}
-          {presetProject && !desktopProjectId && <p role="status" className="text-xs text-ink-3">{t("newagent.desktop_project_detached")}</p>}
+          {presetUnavailable && <p role="alert" className="text-submeta text-red">{t("newagent.desktop_unavailable", { app: presetSource === "codex_app" ? "Codex" : "Claude" })}</p>}
+          {presetProject && !desktopProjectId && <p role="status" className="text-submeta text-ink-3">{t("newagent.desktop_project_detached")}</p>}
           {cards.length > 0 && !presetFolder && (
             <RecentSetups
               names={names}
@@ -1696,14 +1696,14 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
               data-testid="new-agent-workspace"
               data-start-blocker-field={workspaceHighlighted ? "workspace" : undefined}
               className={cx(
-                "flex min-w-0 flex-col gap-1.5 rounded-control bg-inset px-3 py-2.5 text-[12.5px] text-ink",
+                "flex min-w-0 flex-col gap-1.5 rounded-control bg-inset px-3 py-2.5 text-meta text-ink",
                 workspaceHighlighted ? "shadow-[0_0_0_1px_var(--red)]" : "shadow-hairline",
               )}
             >
               <span className="font-medium [overflow-wrap:anywhere]">{workspace.label || baseName(workspace.cwd) || t("newagent-workspace.destination")}</span>
               <span className="font-mono text-ink-2 [overflow-wrap:anywhere]">{workspace.cwd}</span>
               <span className="text-ink-2 [overflow-wrap:anywhere]">{engineName(workspace.host, picked)}</span>
-              <p className="text-[11.5px] text-ink-3">{t("newagent-workspace.existing_hint")}</p>
+              <p className="text-submeta text-ink-3">{t("newagent-workspace.existing_hint")}</p>
               {!workspaceCurrent && <p role="alert" className="text-red">{t("newagent-workspace.owner_changed")}</p>}
               <Button tone="quiet" onClick={clearWorkspace}>{t("newagent-workspace.choose_folder")}</Button>
             </div>
@@ -1898,13 +1898,13 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
             >
               <div className="flex items-center gap-2">
                 <Icon name="branch" size={13} stroke={2.2} className="shrink-0 text-ink-2" />
-                <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-ink">{t("newagent.worktree")}</span>
+                <span className="min-w-0 flex-1 truncate text-meta font-medium text-ink">{t("newagent.worktree")}</span>
                 <Switch on={inWorktree} onChange={setInWorktree} label={t("newagent.worktree")} />
               </div>
-              <p className="mt-1 pl-[21px] text-[11.5px] leading-snug text-ink-3">{t("newagent.worktree_hint")}</p>
+              <p className="mt-1 pl-[21px] text-submeta leading-snug text-ink-3">{t("newagent.worktree_hint")}</p>
               {inWorktree && (
                 <label className="mt-1.5 flex items-center gap-2 pl-[21px]">
-                  <span className="shrink-0 text-[11.5px] text-ink-3">{t("newagent.worktree_branch")}</span>
+                  <span className="shrink-0 text-submeta text-ink-3">{t("newagent.worktree_branch")}</span>
                   <input
                     ref={worktreeBranchRef}
                     value={wtBranch}
@@ -1920,7 +1920,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                 </label>
               )}
               {inWorktree && repo?.checkouts && (
-                <p data-worktree-path className="mt-1 truncate pl-[21px] font-mono text-[11px] text-ink-3">
+                <p data-worktree-path className="mt-1 truncate pl-[21px] font-mono text-submeta text-ink-3">
                   {t("newagent.worktree_path", { path: shortPath(suggestedPath(repo.checkouts, wtBranch.trim() || agentBranch(agentNameHint(prompt, cwd)))) })}
                 </p>
               )}
@@ -1937,7 +1937,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                   {runTimes > 1 && <p className="mt-1 text-submeta leading-snug text-ink-3">{t("newagent.runs_hint", { count: runTimes })}</p>}
                 </div>
               )}
-              {wtError && <p role="alert" className="mt-1 pl-[21px] text-[11.5px] leading-snug text-red">{t("newagent.worktree_failed", { error: wtError })}</p>}
+              {wtError && <p role="alert" className="mt-1 pl-[21px] text-submeta leading-snug text-red">{t("newagent.worktree_failed", { error: wtError })}</p>}
             </div>
           )}
 
@@ -1966,7 +1966,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                   </Choice>
                 ))}
               </div>
-              <p className={cx("mt-1.5 text-[11.5px]", resolvedClaudeMode === BYPASS_MODE ? "text-red" : "text-ink-3")}>
+              <p className={cx("mt-1.5 text-submeta", resolvedClaudeMode === BYPASS_MODE ? "text-red" : "text-ink-3")}>
                 {effectiveClaudeMode === BYPASS_MODE
                   ? bypassWarning()
                   : effectiveClaudeMode
@@ -2048,7 +2048,7 @@ function ModelNotes({ children }: { children: React.ReactNode }) {
 
 function Note({ icon, tone, children, ...rest }: { icon: "info" | "warning" | "layers"; tone?: "orange"; children: React.ReactNode; "data-testid"?: string }) {
   return (
-    <p {...rest} className={cx("flex min-w-0 items-start gap-1.5 text-[11.5px] leading-snug", tone === "orange" ? "text-orange" : "text-ink-3")}>
+    <p {...rest} className={cx("flex min-w-0 items-start gap-1.5 text-submeta leading-snug", tone === "orange" ? "text-orange" : "text-ink-3")}>
       <Icon name={icon} size={12} className={cx("mt-px shrink-0", tone === "orange" && "text-orange")} />
       <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
     </p>
@@ -2058,7 +2058,7 @@ function Note({ icon, tone, children, ...rest }: { icon: "info" | "warning" | "l
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div>
-      <div className="mb-1.5 text-[12px] font-medium text-ink-2">{label}</div>
+      <div className="mb-1.5 text-label font-medium text-ink-2">{label}</div>
       {children}
     </div>
   );
@@ -2074,7 +2074,7 @@ function RecentSetups({ cards, machines, names, picked, onPick, onForget, onClea
   return (
     <div data-testid="recent-setups">
       <div className="mb-1.5 flex h-[18px] items-center justify-between gap-2">
-        <span className="text-[12px] font-medium text-ink-2">{t("newagent.recent_setups")}</span>
+        <span className="text-label font-medium text-ink-2">{t("newagent.recent_setups")}</span>
         <IconButton icon="more" size={22} iconSize={14} label={t("newagent.recent_options")} onClick={menu.open} active={Boolean(menu.anchor)} />
         {menu.anchor && (
           <Menu
@@ -2123,12 +2123,12 @@ function RecentSetups({ cards, machines, names, picked, onPick, onForget, onClea
                 on ? "bg-accent-tint shadow-[0_0_0_1.5px_var(--accent)]" : "bg-surface shadow-btn enabled:hover:bg-hover",
               )}
             >
-              <span className="flex min-w-0 items-baseline gap-1 text-[12.5px] leading-snug">
+              <span className="flex min-w-0 items-baseline gap-1 text-meta leading-snug">
                 <span className={cx("min-w-0 shrink truncate font-medium", on ? "text-accent-ink" : "text-ink")}>{folder(s)}</span>
                 <span className="shrink-0 text-ink-3">·</span>
                 <span className="min-w-0 shrink-[2] truncate text-ink-2">{machines.find((m) => m.id === s.machine)?.name ?? s.machine}</span>
               </span>
-              <span className="line-clamp-2 text-[11.5px] leading-snug text-ink-3">
+              <span className="line-clamp-2 text-submeta leading-snug text-ink-3">
                 {parts.map((p, i) => (
                   <span key={i}>
                     {i > 0 && " · "}

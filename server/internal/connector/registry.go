@@ -228,17 +228,31 @@ func CheckSwitch(c Connector) error {
 
 // StartOff marks a connector not registered yet as switched off, so adding it after Start does not run it first.
 func (r *Registry) StartOff(id string) {
+	r.startOff(id)
+}
+
+// StartOffAndWait keeps the slot registered for an atomic replacement, but
+// joins the old Run and Watch first. Serialize with enabling the same id.
+func (r *Registry) StartOffAndWait(id string) {
+	if running := r.startOff(id); running != nil {
+		running.workers.Wait()
+	}
+}
+
+func (r *Registry) startOff(id string) *connectorRun {
 	r.mu.Lock()
 	r.off[id] = true
 	r.archiveRevision[id]++
 	if c := r.currentLocked(id); comparableConnector(c) {
 		switchedOff.Store(c, true)
 	}
+	running := r.running[id]
 	cancel := r.takeCancelLocked(id)
 	r.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
+	return running
 }
 
 // Enabled says whether a connector is switched on (every one is, until SetEnabled says otherwise).

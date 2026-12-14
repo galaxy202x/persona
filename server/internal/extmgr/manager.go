@@ -215,13 +215,15 @@ type Manager struct {
 	//	providerReader.mu, kbPostsMu).
 	//
 	// addExtensionConnector and removeExtensionConnector hold connectorChange(imessage).mu and deliberately do not
-	// take imessageSettingsMu; removeExtensionConnector re-runs applyIMessage only after releasing that lock. The
+	// take imessageSettingsMu. The runtime reconciler publishes the reader after the old process stops. The
 	// preference reconciler (retryConnectorPreferences, listedConnectors) runs under ch.mu and never takes
 	// imessageSettingsMu, the runtime lock or ch.restart. AI paths never restart the extension, so they never take
 	// the runtime lock. Lock-free readers (the nodes.call content gate, imessageHeld, the connectors presentation,
 	// extension contributions) take no lock beyond connectorOnForProgram's registering.
 	imessageSettingsMu imessageContextLock
 	imessageArchive    imessageArchiveFence
+	imessageReads      sync.RWMutex // joins node calls before the next reader starts
+	imessageEpoch      atomic.Uint64
 	imessageAIPending  atomic.Bool
 	// imessageProvider is the host-side reader bridge for the approved official imessage package row (#16271,
 	// T16271-6): it asks the picked Mac directly with the scoped list/chats/older reads and serves the same

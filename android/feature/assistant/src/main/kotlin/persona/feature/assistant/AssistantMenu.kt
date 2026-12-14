@@ -37,7 +37,9 @@ internal enum class AssistantMenuItem(val icon: PhIcon, @StringRes val label: In
     Share(PersonaIcons.share, R.string.assistant_share),
     ConnectionDetails(PersonaIcons.offline, R.string.assistant_connection_details), Knowledge(PersonaIcons.knowledge, R.string.assistant_info_knowledge),
     Details(PersonaIcons.person, R.string.assistant_details),
-    BackToMain(PersonaIcons.home, R.string.assistant_back_to_main), CopyDirectory(PersonaIcons.folder, R.string.assistant_copy_directory),
+    BackToMain(PersonaIcons.home, R.string.assistant_back_to_main),
+    Project(PersonaIcons.folder, R.string.assistant_conversation_project_menu),
+    CopyDirectory(PersonaIcons.folder, R.string.assistant_copy_directory),
     CopyInfo(PersonaIcons.copy, R.string.assistant_copy_info), CopySessionId(PersonaIcons.id, R.string.assistant_copy_session_id),
     CopyDiagnostics(PersonaIcons.diagnostics, R.string.assistant_copy_diagnostics), Compact(PersonaIcons.compactContext, R.string.assistant_compact),
     // Clear context takes the web's mark for it (#5095): the icon set has no meaning of iOS's eraser.
@@ -86,13 +88,17 @@ internal fun assistantMenu(
     delete: Boolean = false,
     sessionInfo: Boolean = true,
     share: Boolean = false,
+    project: Boolean = false,
 ): List<List<AssistantMenuEntry>> = listOf(
     listOfNotNull(
         AssistantMenuItem.Share.takeIf { share && active != null },
         AssistantMenuItem.ConnectionDetails.takeIf { offline },
         AssistantMenuItem.Knowledge.takeIf { knowledge },
         AssistantMenuItem.Details,
-    ) + modules.map(::ModuleItem) + listOfNotNull(AssistantMenuItem.BackToMain.takeIf { main != null && main != active }),
+    ) + modules.map(::ModuleItem) + listOfNotNull(
+        AssistantMenuItem.BackToMain.takeIf { main != null && main != active },
+        AssistantMenuItem.Project.takeIf { project && active != null && (main == null || active != main) },
+    ),
     listOfNotNull(
         AssistantMenuItem.ClearContext.takeIf { clear },
         AssistantMenuItem.NewMain.takeIf { newMain },
@@ -227,6 +233,8 @@ internal fun AssistantTitleMenu(
     onConnectionDetails: () -> Unit,
     canDelete: Boolean = false,
     onDelete: ((Session) -> Unit)? = null,
+    canProject: Boolean = false,
+    onProject: (() -> Unit)? = null,
     showSessionInfo: Boolean = true,
     onShare: (() -> Unit)? = null,
     shareEnabled: Boolean = true,
@@ -254,6 +262,7 @@ internal fun AssistantTitleMenu(
         delete = canDelete && shown != null && onDelete != null,
         sessionInfo = showSessionInfo,
         share = onShare != null,
+        project = canProject && onProject != null,
     )
     fun rawAction(item: AssistantMenuItem, separator: Boolean): JAction = when (item) {
         AssistantMenuItem.Share -> JAction(resources.getString(item.label), enabled = shareEnabled, separatorBefore = separator,
@@ -270,6 +279,8 @@ internal fun AssistantTitleMenu(
         // In place of the home page's Home (#4339 C11), as iOS's menu has it: off the main conversation only.
         AssistantMenuItem.BackToMain -> JAction(resources.getString(item.label), PersonaIcons.home,
             separatorBefore = separator, onClick = { snapshot.mainSession?.let(onOpenConversation) })
+        AssistantMenuItem.Project -> JAction(resources.getString(item.label), PersonaIcons.folder,
+            separatorBefore = separator, onClick = { onProject?.invoke() })
         AssistantMenuItem.CopyDirectory -> JAction(resources.getString(item.label), separatorBefore = separator,
             onClick = { copy(copyText.cwd, resources.getString(R.string.assistant_directory_copied)) })
         AssistantMenuItem.CopyInfo -> JAction(resources.getString(item.label), separatorBefore = separator,

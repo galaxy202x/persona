@@ -212,6 +212,7 @@ fun AssistantScreen(
     composerUpload: persona.feature.chat.ComposerAttachmentUpload? = null,
     composerState: persona.feature.chat.ChatComposerState? = null,
     agentShares: persona.core.contracts.api.AgentSharesProvider? = LocalAssistantHost.current?.agentShares,
+    knowledge: persona.core.contracts.api.KnowledgeConnection? = LocalAssistantHost.current?.knowledge,
 ) = PersonaTheme {
     AssistantScreenContent(
         AssistantScreenInputs(
@@ -253,6 +254,7 @@ fun AssistantScreen(
             composerUpload = composerUpload,
             composerState = composerState,
             agentShares = agentShares,
+            knowledge = knowledge,
         ),
     )
 }
@@ -297,6 +299,7 @@ private class AssistantScreenInputs(
     val composerUpload: persona.feature.chat.ComposerAttachmentUpload?,
     val composerState: persona.feature.chat.ChatComposerState?,
     val agentShares: persona.core.contracts.api.AgentSharesProvider?,
+    val knowledge: persona.core.contracts.api.KnowledgeConnection?,
 )
 
 @Stable
@@ -313,6 +316,7 @@ private class AssistantPageFlags {
     val menu = mutableStateOf(false)
     val developerMenu = mutableStateOf(false)
     val sharing = mutableStateOf<persona.core.contracts.api.AgentShares?>(null)
+    val projectSession = mutableStateOf<SessionKey?>(null)
     val readinessHelp = mutableStateOf<persona.core.designsystem.ReadinessHelp?>(null)
     val mainClearAsk = mutableStateOf<(() -> Unit)?>(null)
     val mentionOpen = mutableStateOf(false)
@@ -1706,6 +1710,9 @@ private fun AssistantOverlaysAndDialogs(ctx: AssistantPageContext, headerActions
     LaunchedEffect(ctx.active, inputs.agentShares) {
         flags.sharing.value = null
     }
+    LaunchedEffect(ctx.active, pageManagement) {
+        flags.projectSession.value = null
+    }
     val openConnectionDetails = persona.core.designsystem.rememberConnectionDetails(
         inputs.connection ?: persona.core.contracts.api.ConnectionState.Online,
         { inputs.navigator.navigate(persona.core.navigation.ConnectionSettingsRoute) },
@@ -1715,6 +1722,10 @@ private fun AssistantOverlaysAndDialogs(ctx: AssistantPageContext, headerActions
         val shown = ctx.active?.let { key -> ctx.snapshot.conversations.firstOrNull { it.key == key } }
         val canDeleteActive = shown != null && conversationDeleteAllowed(
             shown, deleteSupported, ctx.snapshot.mainSession, ctx.snapshot.backgroundSupervisor,
+        )
+        val projectSupported = pageManagement != null && !inputs.demo
+        val canProjectActive = conversationProjectAllowed(
+            shown, projectSupported, ctx.snapshot.mainSession, ctx.snapshot.backgroundSupervisor,
         )
         val shareProvider = inputs.agentShares
         val shareFailure = stringResource(persona.feature.chat.R.string.chat_agent_share_authority)
@@ -1757,6 +1768,8 @@ private fun AssistantOverlaysAndDialogs(ctx: AssistantPageContext, headerActions
             onConnectionDetails = openConnectionDetails,
             canDelete = canDeleteActive,
             onDelete = if (deleteSupported) ctx.history::requestDelete else null,
+            canProject = canProjectActive,
+            onProject = if (canProjectActive && activeKey != null) ({ flags.projectSession.value = activeKey }) else null,
             showSessionInfo = headerActions.inMore(HeaderAction.Overview),
             onShare = onShare,
             shareEnabled = shareEnabled,
@@ -1795,6 +1808,22 @@ private fun AssistantOverlaysAndDialogs(ctx: AssistantPageContext, headerActions
                 onDismiss = { flags.sharing.value = null },
                 title = titleText,
                 computerName = machineName,
+            )
+        }
+    }
+    flags.projectSession.value?.let { targetSession ->
+        if (pageManagement != null) {
+            val knowledgeRepo = inputs.knowledge?.current?.collectAsStateWithLifecycle()?.value
+            ConversationProjectDialog(
+                session = targetSession,
+                management = pageManagement,
+                knowledge = knowledgeRepo,
+                managerId = ctx.managerChoice.shown,
+                onDismiss = { flags.projectSession.value = null },
+                onSaved = { _, notice ->
+                    flags.projectSession.value = null
+                    ctx.say(notice)
+                },
             )
         }
     }

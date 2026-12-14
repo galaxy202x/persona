@@ -37,6 +37,12 @@ func approvedIMessageProvider(rec extension.Record, specOf func(string) (string,
 	return rec.ID == imessagewire.ID && officialPackage(rec, specOf)
 }
 
+// The same source and read-only contract govern registration, the Mac
+// program, host RPCs, and direct Inbox admission, including on trimmed builds.
+func (h *Manager) approvedIMessageReader(rec extension.Record, m *extension.Manifest) bool {
+	return m != nil && approvedIMessageProvider(rec, h.marketSpec) && builtinHandoffShape(imessagewire.ID, m)
+}
+
 func (h *Manager) applyIMessageProvider(machine string, revision time.Time) {
 	reader := h.imessageProvider.Load()
 	if reader != nil && reader.machineID == machine && reader.revision.Equal(revision) {
@@ -72,8 +78,11 @@ func (h *Manager) imessageProviderMachineOnline(machine string) {
 		return
 	}
 	defer h.imessageSettingsMu.unlock()
-	if p := h.imessageProvider.Load(); p != nil {
+	if p := h.imessageProvider.Load(); p != nil && p.Machine() == machine {
+		h.imessageArchive.rotate()
 		p.MachineOnline(machine)
+	} else if r := h.imessage(); r != nil && r.Machine() == machine {
+		h.imessageArchive.rotate()
 	}
 }
 
@@ -81,10 +90,10 @@ func (h *Manager) imessageProviderMachineOnline(machine string) {
 // machine-online paths); the pointer itself is atomic so lock-free readers never see a torn or half-replaced value.
 // The old reader's status loop is stopped so a replaced or removed provider never keeps polling the Mac.
 func (h *Manager) replaceIMessageProviderLocked(next *providerReader) {
-	if old := h.imessageProvider.Load(); old != nil {
+	if old := h.imessageProvider.Swap(next); old != nil {
 		old.stop()
+		<-old.done
 	}
-	h.imessageProvider.Store(next)
 }
 
 // Messages connector regimes classify which kind of connector currently holds id imessage, because the
@@ -141,7 +150,7 @@ func (h *Manager) imessageRegimeOf(c connector.Connector) (int, imessageSurface)
 	if owner == nil || row == nil || owner.id != row.Record.ID || row.Record.Source == extension.SourceBuiltin || !owner.recordUpdatedAt.Equal(row.Record.UpdatedAt) {
 		return imessageRegimeOutgoing, nil
 	}
-	if !approvedIMessageProvider(row.Record, h.marketSpec) {
+	if !h.approvedIMessageReader(row.Record, row.Manifest) {
 		return imessageRegimeOther, nil
 	}
 	reader := h.imessageProvider.Load()
@@ -151,7 +160,7 @@ func (h *Manager) imessageRegimeOf(c connector.Connector) (int, imessageSurface)
 	return imessageRegimePackage, reader
 }
 
-func (h *Manager) imessageArchiveAllowed(c connector.Connector) bool {
+func (h *Manager) imessageSharingAllowed(c connector.Connector) bool {
 	_, reader := h.imessageRegimeOf(c)
 	return reader != nil && reader.AI()
 }

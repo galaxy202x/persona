@@ -368,6 +368,21 @@ func (s *Service) a2aSessionsOn(ctx context.Context, machine string) []proto.Ses
 	return list
 }
 
+// a2aResumeSave reports whether the latest event leaves a human-input/auth wait.
+// The store may queue that resume behind newer work, so a2aSave refreshes the row.
+func a2aResumeSave(t *a2aTask) bool {
+	if t.State != a2aSubmitted && t.State != a2aWorking {
+		return false
+	}
+	for i := len(t.Events) - 2; i >= 0; i-- {
+		if t.Events[i].State == "" {
+			continue
+		}
+		return t.Events[i].State == a2aInput || t.Events[i].State == a2aAuth
+	}
+	return false
+}
+
 func (s *Service) a2aSave(ctx context.Context, st a2aStore, t *a2aTask) error {
 	raw, err := json.Marshal(t.a2aBody)
 	if err != nil {
@@ -396,8 +411,19 @@ func (s *Service) a2aSave(ctx context.Context, st a2aStore, t *a2aTask) error {
 	if !ok {
 		return errA2AConflict
 	}
-	t.Revision++
-	if relaypriority.A2ATerminal(t.State) {
+	if a2aResumeSave(t) {
+		stored, getErr := st.A2AGet(ctx, t.ID)
+		if getErr != nil {
+			return getErr
+		}
+		if stored == nil {
+			return errA2AConflict
+		}
+		t.A2ARow = *stored
+	} else {
+		t.Revision++
+	}
+	if relaypriority.A2ATerminal(t.State) || t.State == a2aInput || t.State == a2aAuth {
 		s.a2aSignal()
 	}
 	return nil

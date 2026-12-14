@@ -2155,11 +2155,11 @@ chat (#5033), where the panel only offers models and says plainly which one the 
   its engine, so it asks nothing.
 - "Switch Agent?" (web, #5054, `web/src/views/chat/EngineSwitchDialog.tsx`, `docs/web/web.md` "Switching an Agent between
   Claude Code and Codex"): a pick of the other engine's model asks first, unless that engine is already the waiting
-  switch's (Cindy's rule). Persona's `Dialog` with no title bar (named by `labelledBy` / `describedBy`), 400 px wide,
-  padding 16: the title 18 / 28 medium `ink`, the text 16 / 24 `ink-2` 8 px under it, a "Don't remind me again" checkbox
-  (13 px, a 14 px native box in the accent) 16 px under that, the footer 24 px lower, right-aligned with a 10 px gap:
-  **Switch Agent** (primary) first, then **Keep Current Agent** (secondary), each at least 96 px and one line. A sheet on
-  phones; Escape, the backdrop and Back keep things as they were. The model panel stays open under it (held below the
+  switch's (Cindy's rule). Laid out as every other confirmation (`ui/confirm.tsx`, #32076): Persona's `Dialog` at its
+  default width with its title bar (the 14 px semibold title and the close button), the text in `text-meta` `ink-2` with
+  relaxed leading, a "Don't remind me again" checkbox (`text-meta`, a 14 px native box) 12 px under it, and the shared
+  footer: **Keep Current Agent** (secondary), then **Switch Agent** (primary), the primary action last. A sheet on
+  phones; the close button, Escape, the backdrop and Back keep things as they were. The model panel stays open under it (held below the
   backdrop) and closes once the switch is recorded. The pending pill names the engine and the target model with that
   model's own effort.
 - Android engine handoff (#5302, `docs/android/android.md` “Switching between Claude Code and Codex”): Glass

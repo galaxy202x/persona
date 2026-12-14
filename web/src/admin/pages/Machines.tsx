@@ -475,7 +475,7 @@ function AddLink({ open, onClose, existing, onAdded }: { open: boolean; onClose:
         <PairPanel machine={added} onClose={close} />
       ) : (
         <form onSubmit={submit} className="space-y-3.5">
-          <p className="text-tree-row leading-relaxed text-ink-2">
+          <p className="text-meta leading-relaxed text-ink-2">
             {t("admin-pages-machines.add_link_body")}
           </p>
           <MachineFields example={{ id: "laptop", name: t("admin-pages-machines.icon_laptop") }} id={id} setId={setId} name={name} setName={setName} icon={icon} setIcon={setIcon} existing={existing} autoFocus />
@@ -519,17 +519,17 @@ function PairPanel({ machine, onClose }: { machine: AdminMachine; onClose: () =>
   if (error)
     return (
       <div className="flex flex-wrap items-center gap-3 py-3">
-        <p className="min-w-0 flex-1 text-tree-row text-red">{errorText(error)}</p>
+        <p className="min-w-0 flex-1 text-meta text-red">{errorText(error)}</p>
         <Button icon="retry" onClick={() => setRound((r) => r + 1)}>
           {t("admin-pages-machines.retry")}
         </Button>
       </div>
     );
-  if (!pair) return <div className="py-8 text-center text-tree-row text-ink-3">{t("admin-pages-machines.making_pair_link")}</div>;
+  if (!pair) return <div className="py-8 text-center text-meta text-ink-3">{t("admin-pages-machines.making_pair_link")}</div>;
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <p className="min-w-0 flex-1 text-tree-row leading-relaxed text-ink-2">
+        <p className="min-w-0 flex-1 text-meta leading-relaxed text-ink-2">
           {left
             ? tRich("admin-pages-machines.pair_left", { left: <span className="font-mono text-ink tabular-nums">{left}</span> })
             : tRich("admin-pages-machines.pair_expired", { expired: <span className="text-red">{t("admin-pages-machines.expired")}</span> })}
@@ -539,7 +539,7 @@ function PairPanel({ machine, onClose }: { machine: AdminMachine; onClose: () =>
         </Button>
       </div>
       <div className={cx("rounded-control bg-inset p-2.5 shadow-hairline transition-opacity", !left && "opacity-50")}>
-        <div className="mb-1 text-[11px] font-medium text-ink-3">{t("admin-pages-machines.pair_link")}</div>
+        <div className="mb-1 text-label font-medium text-ink-3">{t("admin-pages-machines.pair_link")}</div>
         <CopyValue value={pair.pair_url} label={t("admin-pages-machines.copy_pair_link")} />
       </div>
       <div>
@@ -553,7 +553,7 @@ function PairPanel({ machine, onClose }: { machine: AdminMachine; onClose: () =>
             { value: "windows", label: "Windows" },
           ]}
         />
-        <div className="mt-2.5 text-tree-row leading-relaxed text-ink-2" style={{ animation: "fade-in 160ms ease-out both" }} key={platform}>
+        <div className="mt-2.5 text-meta leading-relaxed text-ink-2" style={{ animation: "fade-in 160ms ease-out both" }} key={platform}>
           {platform === "mac" && (
             <ol className="list-decimal space-y-1 pl-4 marker:text-ink-3">
               <li>{t("admin-pages-machines.mac_step1")}</li>
@@ -679,8 +679,8 @@ function AddService({ open, onClose, existing, onAdded }: { open: boolean; onClo
             <AdminIcon name="check" size={17} stroke={2.4} />
           </span>
           <div className="min-w-0 flex-1">
-            <div className="text-[13.5px] font-medium text-ink">{t("admin-pages-machines.paired_with", { name: added.name || added.id })}</div>
-            <p className="mt-0.5 text-tree-row leading-relaxed text-ink-2">{t("admin-pages-machines.paired_connecting")}</p>
+            <div className="text-meta font-medium text-ink">{t("admin-pages-machines.paired_with", { name: added.name || added.id })}</div>
+            <p className="mt-0.5 text-meta leading-relaxed text-ink-2">{t("admin-pages-machines.paired_connecting")}</p>
             {added.address && (
               <p className="mt-1.5 text-submeta text-ink-3">
                 {tRich("admin-pages-machines.address_value", { value: <span className="font-mono text-ink-2">{added.address}</span> })}
@@ -697,7 +697,7 @@ function AddService({ open, onClose, existing, onAdded }: { open: boolean; onClo
       ) : (
         <form onSubmit={submit} className="space-y-3.5">
           <div>
-            <p className="mb-2 text-tree-row leading-relaxed text-ink-2">{t("admin-pages-machines.add_service_body")}</p>
+            <p className="mb-2 text-meta leading-relaxed text-ink-2">{t("admin-pages-machines.add_service_body")}</p>
             <CodeBlock value="persona-link pair --listen" copyLabel={t("admin-pages-machines.copy_command")} />
             <p className="mt-1.5 text-submeta leading-relaxed text-ink-3">
               {t("admin-pages-machines.add_service_note")}
@@ -725,7 +725,7 @@ function AddService({ open, onClose, existing, onAdded }: { open: boolean; onClo
               </div>
             </Collapse>
           </div>
-          {busy && <p className="text-tree-row text-ink-3">{t("admin-pages-machines.pairing_long")}</p>}
+          {busy && <p className="text-meta text-ink-3">{t("admin-pages-machines.pairing_long")}</p>}
           {error && <FormError text={error} />}
           <button type="submit" hidden />
         </form>
@@ -784,12 +784,12 @@ function RepairDialog({ machine, onClose, onDone }: { machine: AdminMachine | nu
       }
     >
       <form onSubmit={submit} className="space-y-3.5">
-        <p className="text-tree-row leading-relaxed text-ink-2">
+        <p className="text-meta leading-relaxed text-ink-2">
           {tRich("admin-pages-machines.repair_body", { command: <code className="font-mono text-label text-ink">persona-link pair --listen</code> })}
         </p>
         <ConnectorLinkField value={link} onChange={setLink} autoFocus />
         <Field label={t("admin-pages-machines.address_optional")} hint={t("admin-pages-machines.repair_address_hint")} value={address} onChange={setAddress} placeholder={machine?.address || "192.0.2.30:18663"} mono error={addrErr || undefined} />
-        {busy && <p className="text-tree-row text-ink-3">{t("admin-pages-machines.pairing")}</p>}
+        {busy && <p className="text-meta text-ink-3">{t("admin-pages-machines.pairing")}</p>}
         {error && <FormError text={error} />}
         <button type="submit" hidden />
       </form>
@@ -799,7 +799,7 @@ function RepairDialog({ machine, onClose, onDone }: { machine: AdminMachine | nu
 
 function FormError({ text }: { text: string }) {
   return (
-    <div role="alert" className="flex items-start gap-2 rounded-control bg-red-tint px-3 py-2 text-tree-row leading-relaxed break-words text-red" style={{ animation: "fade-in 160ms ease-out both" }}>
+    <div role="alert" className="flex items-start gap-2 rounded-control bg-red-tint px-3 py-2 text-meta leading-relaxed break-words text-red" style={{ animation: "fade-in 160ms ease-out both" }}>
       <AdminIcon name="alert" size={14} className="mt-0.5 shrink-0" />
       <span className="min-w-0">{text}</span>
     </div>

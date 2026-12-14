@@ -26,7 +26,7 @@ type archiveStore interface {
 // Live weeks take precedence. Earlier generations are visible only to the
 // owner's clients, never to a new installation, even while it is running.
 func (bridge WeeklyCompat) archive(out http.ResponseWriter, req *http.Request, slot extmgr.Installation, live []byte) error {
-	if !weeklyCallerAllowed(req) {
+	if !assistantwire.DeviceRequest(req) {
 		apierr.Write(out, http.StatusForbidden, i18n.Err("http-status.forbidden"))
 		return nil
 	}

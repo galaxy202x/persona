@@ -521,6 +521,24 @@ class HttpAssistantManagement private constructor(
             put("tags", JsonArray(tags.map(::JsonPrimitive)))
         })
     }
+    override suspend fun conversationProject(session: SessionKey): ConversationProject? {
+        require(session.sessionId.isNotBlank())
+        return try {
+            JsonCodec.decodeFromJsonElement(
+                assistant("GET", "conversations", session.sessionId, "project"),
+            )
+        } catch (failure: HubFailure) {
+            if (failure.status == 404 || failure.status == 405 || failure.status == 501) null else throw failure
+        }
+    }
+    override suspend fun setConversationProject(session: SessionKey, project: String): ConversationProject {
+        require(session.sessionId.isNotBlank())
+        return JsonCodec.decodeFromJsonElement(
+            assistant("PUT", "conversations", session.sessionId, "project", body = buildJsonObject {
+                put("project", project)
+            }),
+        )
+    }
     override suspend fun saveConversationGroups(
         groups: List<ConversationGroup>,
         expected: List<ConversationGroup>,

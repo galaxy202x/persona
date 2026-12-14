@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import persona.core.contracts.AssistantNotificationAck
 import persona.core.contracts.AssistantNotificationRecord
 import persona.core.contracts.PushIntercept
 import persona.core.contracts.api.InboxHistoryApi
@@ -185,7 +186,11 @@ internal class InboxHistoryController(
         val currentApi = api ?: return
         if (!entry.canAck || entry.id in busyIds) return
         val targetHandled = !entry.isHandled
-        val previous = records
+        val previousAck = records.firstOrNull { it.id == entry.id }?.ack
+            ?: entry.record?.ack
+            ?: AssistantNotificationAck(
+                state = if (entry.isHandled) AssistantNotificationAck.HANDLED else AssistantNotificationAck.UNHANDLED,
+            )
         busyIds = busyIds + entry.id
         ackError = false
         records = InboxHistoryLogic.applyAckUpdate(records, entry.id, targetHandled, at = clock.instant().toString())
@@ -198,7 +203,7 @@ internal class InboxHistoryController(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                records = previous
+                records = InboxHistoryLogic.restoreAck(records, entry.id, previousAck)
                 recomputeEntries()
                 ackError = true
             } finally {

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strings"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -24,10 +23,7 @@ func (client *Client) serve(out http.ResponseWriter, req *http.Request) {
 		http.NotFound(out, req)
 		return
 	}
-	roles := req.Header.Values(assistantwire.RoleHeader)
-	read := req.Method == http.MethodGet || req.Method == http.MethodHead
-	trusted := len(roles) == 0 || len(roles) == 1 && (strings.TrimSpace(roles[0]) == "full" || read && roles[0] == "answer")
-	if !trusted || len(req.Header.Values(assistantwire.ExtensionHeader)) != 0 || strings.HasPrefix(req.Header.Get(assistantwire.DeviceIDHeader), "extension:") {
+	if !assistantwire.DeviceRequest(req) {
 		apierr.Write(out, http.StatusForbidden, errors.New("review not allowed"))
 		return
 	}

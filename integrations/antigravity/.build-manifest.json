@@ -24,6 +24,11 @@
       "out": "lib/cold-history.js",
       "outSha256": "34274cdd6fbe509510bf64fe826c85692b269043f7586f36c49f27277f4d9e80"
     },
+    "src/desktop.js": {
+      "srcSha256": "12ab5241cf075451fbdd9dd70ac931d8eec15ff417130b9f8aa0661da3b01b8b",
+      "out": "lib/desktop.js",
+      "outSha256": "949411f38e56204e252989dec11fb69a623012040ae3d37d762b027d47d434d9"
+    },
     "src/errors.ts": {
       "srcSha256": "d3116de984efd50d10f11c9e7ee194e673a2a9503fed4a161e74411336f9f8c5",
       "out": "lib/errors.js",
@@ -34,10 +39,20 @@
       "out": "lib/file-links.js",
       "outSha256": "30a3552e8ca55e65524c49220994ecfb9d5212b36b470b01a89b0b579930d44e"
     },
+    "src/file-versions.js": {
+      "srcSha256": "8c1d70a33a3d487b9c7db3f5286712519af1c418cd1d9eb91a6356c5cd849c4e",
+      "out": "lib/file-versions.js",
+      "outSha256": "5f6b8508ef06ffd9cab19da59d2a8ee3eae3aefc26316b8a9a7856f19feb3aa5"
+    },
+    "src/history.js": {
+      "srcSha256": "e965f22ac4ae5a7ca2dd171f4ae23f4fddf104511022342c8bb98ccc221cf17a",
+      "out": "lib/history.js",
+      "outSha256": "140c773ace30aa62bb75cac6c31f88806f534a30eac552b9d24021003cf1f53b"
+    },
     "src/live-tps.ts": {
-      "srcSha256": "10e1b761e7c0e9f1baf0ecd698e1763a2c8e6ce17759dee94aa9ab6537bf6e86",
+      "srcSha256": "c4622d76aceccd9ef2b154d5fc6ba8d0dd9a561b5ca1337390c158af3d311aa4",
       "out": "lib/live-tps.js",
-      "outSha256": "8ff9dbca456db9398cda814625360ddb041e07b7af537d7161a74a28523ad892"
+      "outSha256": "10a242b57a79b6c0a6979f85c02d79d20cb0affa239c2dc21d674dc06d8e29e1"
     },
     "src/media-guard.js": {
       "srcSha256": "63f9dd0bb0ad4ade18eaa03b12f5ef0681991a4dae0b22608bec02bba60e1280",

@@ -369,4 +369,17 @@
     <string name="assistant_delete_confirm">Delete chat</string>
     <string name="assistant_deleted">Deleted</string>
     <string name="assistant_delete_unavailable">This chat cannot be deleted while it is working or waiting for a response.</string>
+    <!-- Conversation knowledge-base project binding -->
+    <string name="assistant_conversation_project_title">Project</string>
+    <string name="assistant_conversation_project_menu">Project…</string>
+    <string name="assistant_conversation_project_explain">Put this chat in a knowledge-base project. New tasks and to-dos from it go into that project.</string>
+    <string name="assistant_conversation_project_search">Find a project</string>
+    <string name="assistant_conversation_project_loading">Loading…</string>
+    <string name="assistant_conversation_project_none">No projects found</string>
+    <string name="assistant_conversation_project_suggested">Suggested</string>
+    <string name="assistant_conversation_project_current">Current</string>
+    <string name="assistant_conversation_project_remove">Remove from project</string>
+    <string name="assistant_conversation_project_saved">Moved to %1$s</string>
+    <string name="assistant_conversation_project_cleared">Removed from its project</string>
+    <string name="assistant_conversation_project_unsupported">This Persona server does not support conversation projects yet.</string>
 </resources>

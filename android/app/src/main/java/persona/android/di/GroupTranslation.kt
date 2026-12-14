@@ -468,6 +468,14 @@ internal fun AssistantManagement.inGroup(names: GroupNames): AssistantManagement
         override suspend fun unarchiveConversation(session: SessionKey) = source.unarchiveConversation(names.raw(session))
         override suspend fun deleteConversation(session: SessionKey) = source.deleteConversation(names.raw(session))
         override suspend fun setConversationTags(session: SessionKey, tags: List<String>) = source.setConversationTags(names.raw(session), tags)
+        override suspend fun conversationProject(session: SessionKey) =
+            source.conversationProject(names.raw(session))?.let { view ->
+                view.copy(machineId = view.machineId.takeIf(String::isNotBlank)?.let(names::machineId).orEmpty())
+            }
+        override suspend fun setConversationProject(session: SessionKey, project: String) =
+            source.setConversationProject(names.raw(session), project).let { view ->
+                view.copy(machineId = view.machineId.takeIf(String::isNotBlank)?.let(names::machineId).orEmpty())
+            }
         override suspend fun saveConversationGroups(
             groups: List<ConversationGroup>,
             expected: List<ConversationGroup>,

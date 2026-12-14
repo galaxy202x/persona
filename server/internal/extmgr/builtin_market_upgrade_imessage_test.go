@@ -87,6 +87,7 @@ func TestBuiltinMarketUpgradeIMessageReaderContract(t *testing.T) {
 		{"wrong picker OS", func(manifest *extension.Manifest) {
 			manifest.Configuration = bytes.Replace(manifest.Configuration, []byte(`"darwin"`), []byte(`"linux"`), 1)
 		}},
+		{"unleased reader", func(manifest *extension.Manifest) { manifest.Node.KeepRunning = "always" }},
 		{"hub HTTP", func(manifest *extension.Manifest) { manifest.Runtime.HTTP = true }},
 		{"full hub", func(manifest *extension.Manifest) { manifest.Permissions = extension.Permissions{HubAPI: true} }},
 		{"more scopes", func(manifest *extension.Manifest) {
@@ -259,10 +260,13 @@ func TestIMessageArchiveFollowsSelectedReader(t *testing.T) {
 			if err := archiveReservation(t, h, assistantwire.ConnectorsArchiveBegin, before, admitted); err != nil {
 				t.Fatal(err)
 			}
-			selectMac(next)
-			if err := archiveReservation(t, h, assistantwire.ConnectorsArchiveEnd, before, admitted); err != nil {
-				t.Fatalf("lost a previously admitted commit: %v", err)
+			config := json.RawMessage(`{"machines":[]}`)
+			if next != "" {
+				config = mustIMessageMachinesJSON(t, next)
 			}
+			switchWithIMessageCommit(t, h, before, admitted, func() error {
+				return h.extensions.reg.SetConfig(ctx, imessagewire.ID, config, "test")
+			})
 			reject := func(generation string) {
 				t.Helper()
 				token := randomHex(16)

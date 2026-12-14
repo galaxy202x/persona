@@ -812,7 +812,7 @@ internal fun PersonaShell(session: ShellSession, openNavigation: MutableState<((
         session = session,
         navigator = navigator,
         feedback = shell.feedback,
-        onOpenInboxHistory = { focus -> inboxLandings.getValue(AppTab.Persona).openHistory(focus) },
+        onOpenInboxHistory = { focus -> inboxLandings.getValue(selected).openHistory(focus) },
     ) {
         val uriHandler = LocalUriHandler.current
         // Each page shows the connection state in its own title, so the shell adds no banner above it.

@@ -43,6 +43,8 @@ data class AssistantHostBindings(
     val connection: persona.core.contracts.api.HubConnection? = null,
     /** Authority-bound sharing API provider for Persona conversations. */
     val agentShares: persona.core.contracts.api.AgentSharesProvider? = null,
+    /** The selected hub's knowledge-base connection, used by conversation-project binding. */
+    val knowledge: persona.core.contracts.api.KnowledgeConnection? = null,
 )
 
 val LocalAssistantHost = staticCompositionLocalOf<AssistantHostBindings?> { null }

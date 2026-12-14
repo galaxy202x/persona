@@ -23,6 +23,8 @@ func TestManagerProtocol(t *testing.T) {
 		}
 		return wire.MachinesStatusResult{MachineID: "mac", Name: "Example Mac", Exists: true, Online: true, NodeOnline: true}, nil
 	})
+	last := time.Now().UTC().Format(time.RFC3339)
+	polls := make(chan struct{}, 1)
 	h.Answer("nodes.call", func(raw json.RawMessage) (any, error) {
 		var q struct {
 			Machine, Method string
@@ -39,7 +41,11 @@ func TestManagerProtocol(t *testing.T) {
 		}
 		switch q.Method {
 		case "connector.chats":
-			return json.RawMessage(`{"chats":[{"id":"imessage-0123456789ab","name":"Chat","last":"` + time.Now().UTC().Format(time.RFC3339) + `","preview":"verification code 867530"}]}`), nil
+			select {
+			case polls <- struct{}{}:
+			default:
+			}
+			return json.RawMessage(`{"chats":[{"id":"imessage-0123456789ab","name":"Chat","last":"` + last + `","preview":"verification code 867530"}]}`), nil
 		case "connector.changes":
 			if q.Params.Cursor != "17" {
 				t.Errorf("lost cursor: %s", raw)
@@ -76,6 +82,23 @@ func TestManagerProtocol(t *testing.T) {
 	call("inbox.collect", p, &inbox)
 	if len(inbox.Things) != 1 || inbox.Things[0].CanReply || inbox.Things[0].Thread != "imessage-0123456789ab" || !strings.Contains(inbox.Things[0].Preview, "••••") {
 		t.Fatalf("inbox: %+v", inbox)
+	}
+	<-polls
+	before := len(h.Events())
+	call("machines.online", wire.ConnectorMachineParams{Contribution: ID, Machine: "other"}, nil)
+	if len(h.Events()) != before {
+		t.Fatal("a different Mac woke the reader")
+	}
+	call("machines.online", wire.ConnectorMachineParams{Contribution: ID, Machine: "mac"}, nil)
+	select {
+	case <-polls:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reconnect did not wake the watcher")
+	}
+	var change wire.ConnectorChangedEvent
+	events := h.Events()[before:]
+	if len(events) != 1 || json.Unmarshal(events[0].Params, &change) != nil || change.Scope != wire.ConnectorScopeChats {
+		t.Fatalf("expected only an archive refresh for the same conversation: %+v", events)
 	}
 	var page wire.ConnectorChangesResult
 	call("archive.changes", wire.ConnectorChangesParams{Contribution: "imessage", Cursor: "17"}, &page)

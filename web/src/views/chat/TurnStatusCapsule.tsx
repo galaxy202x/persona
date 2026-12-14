@@ -18,6 +18,8 @@ export interface TurnStatusCapsuleProps {
   meta?: ReactNode;
   metaDivider?: boolean;
   metaOpen?: boolean;
+  /** In a narrow chat column the steps done and the time give their place to the label (a model retry and its reason, #30411). */
+  metaYields?: boolean;
   disclosure?: ReactNode;
   opens?: boolean;
   open?: boolean;

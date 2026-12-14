@@ -50,6 +50,7 @@ func ManagerProgram() ext.Program {
 	var remote *Remote
 	var watch sync.Once
 	var startWatch func()
+	var changed func(string)
 	handle := ext.Methods{
 		"manifest": ext.Method(func(_ context.Context, _ wire.ConnectorParams) (wire.ConnectorManifest, error) {
 			return ConnectorManifest(), nil
@@ -65,6 +66,12 @@ func ManagerProgram() ext.Program {
 		"machines.online": ext.Method(func(ctx context.Context, p wire.ConnectorMachineParams) (wire.Empty, error) {
 			if p.Machine == remote.Machine() {
 				remote.Check(ctx)
+				if remote.Status(ctx).State == wire.ConnectorStateOk {
+					// The host caches status. Ask it to refresh and resume the
+					// archive even when the newest conversation has not changed.
+					remote.wakeWatch()
+					changed(wire.ConnectorScopeChats)
+				}
 			}
 			return wire.Empty{}, nil
 		}),
@@ -124,9 +131,8 @@ func ManagerProgram() ext.Program {
 			if zone, err := time.LoadLocation(in.Hub.Timezone); err == nil {
 				remote.SetZone(func() *time.Location { return zone })
 			}
-			startWatch = func() {
-				go remote.Watch(ctx, func(scope string) { _ = hub.ConnectorChanged(ID, scope) })
-			}
+			changed = func(scope string) { _ = hub.ConnectorChanged(ID, scope) }
+			startWatch = func() { go remote.Watch(ctx, changed) }
 			return nil, nil
 		},
 		Namespaces: map[string]ext.Handler{ext.ConnectorNamespace: func(ctx context.Context, method string, raw json.RawMessage) (any, error) {

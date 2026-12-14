@@ -129,6 +129,14 @@ func (ps *extensions) keepNodeStateLocked(id, version, machine string, st proto.
 	if !nodeRevisionActive(current, st.Revision) || version != "" && current.Record.Version != version {
 		return
 	}
+	if id == imessageExtensionID {
+		if imessageRowPickedMac(current) != machine {
+			return
+		}
+		if st.State == "lease_expired" && ps.nodes.states[id][machine].State != st.State {
+			ps.h.imessageArchive.rotate()
+		}
+	}
 	ps.nodes.set(id, machine, st)
 }
 
@@ -735,13 +743,17 @@ func (h *Manager) syncExtensionNode(ctx context.Context, p *extension.Extension,
 		// an older node keeps its built-in reader and the row shows the existing update-personad state.
 		blocked := proto.PluginNodeState{ID: proto.PluginNodeExtensionID(id), Version: p.Record.Version, Revision: extensionNodeRevision(p)}
 		switch {
-		case !approvedIMessageProvider(p.Record, h.marketSpec):
+		case !h.approvedIMessageReader(p.Record, p.Manifest):
 			blocked.State, blocked.Error = "error", i18n.T(h.contextLang(ctx), "hub-imessage.reader_not_official")
 			ps.keepNodeState(id, p.Record.Version, m.cfg.ID, blocked)
 			return nil
 		case !m.handsOff(id):
 			blocked.State, blocked.Error = extensionNodeOutdated, i18n.T(h.contextLang(ctx), "hub-extension_nodes.node_outdated")
 			ps.keepNodeState(id, p.Record.Version, m.cfg.ID, blocked)
+			return nil
+		}
+		reader := h.imessageProvider.Load()
+		if reader == nil || reader.Machine() != m.cfg.ID || !reader.revision.Equal(p.Record.UpdatedAt) {
 			return nil
 		}
 	}
@@ -1004,6 +1016,9 @@ func (h *Manager) confirmRenewals(ctx context.Context, m *Machine, pending map[s
 		}
 		switch st.State {
 		case "lease_expired":
+			if id == imessageExtensionID {
+				ps.keepNodeStateLocked(id, st.Version, m.cfg.ID, st)
+			}
 			expired = true
 		case "running", "starting":
 			pn.grant(id, m.cfg.ID, now.Add(extensionLease))
@@ -1097,7 +1112,8 @@ func (h *Manager) extensionNodeEvent(m *Machine, event string, params json.RawMe
 			return
 		}
 		id := e.ID.String()
-		if !nodeRevisionActive(h.extensions.reg.SnapshotExact(id), e.Revision) {
+		// The Messages node only answers reads. It cannot originate events.
+		if id == imessageExtensionID || !nodeRevisionActive(h.extensions.reg.SnapshotExact(id), e.Revision) {
 			return
 		}
 		if hp := h.extensions.get(id); hp != nil && hp.proc != nil && hp.proc.Spec().RPC {
@@ -1117,7 +1133,7 @@ func (h *Manager) nodesCall(ctx context.Context, id string, params json.RawMessa
 	if err := json.Unmarshal(params, &p); err != nil || p.Machine == "" || p.Method == "" {
 		return nil, &rpc.Error{Code: extension.CodeUnsupported, Message: "nodes.call: machine and method"}
 	}
-	pl := h.extensions.reg.GetExact(id)
+	pl := h.extensions.reg.SnapshotExact(id)
 	if pl == nil || pl.Manifest.NodeProgram() == nil {
 		return nil, &rpc.Error{Code: extension.CodePermissionDenied, Message: "nodes.call: the plugin has no program on computers"}
 	}
@@ -1129,10 +1145,12 @@ func (h *Manager) nodesCall(ctx context.Context, id string, params json.RawMessa
 	if m == nil || !h.extensions.nodeRunsOn(ctx, pl, m) {
 		return nil, &rpc.Error{Code: extension.CodePermissionDenied, Message: fmt.Sprintf("nodes.call: not switched on for machine %s", p.Machine)}
 	}
+	var generation *string
 	if builtinNodeHandoff(id) {
+		generation = h.imessageArchive.generation.Load()
 		// #16271: only the approved official Messages package may use the imessage node contract, and its calls are
 		// scoped to the reader's list and contact-scoped content reads (imessageNodeCallScope).
-		if !approvedIMessageProvider(pl.Record, h.marketSpec) {
+		if !h.approvedIMessageReader(pl.Record, pl.Manifest) {
 			return nil, &rpc.Error{Code: extension.CodePermissionDenied, Message: "nodes.call: only the official Messages extension may read Messages"}
 		}
 		if err := imessageNodeCallScope(p.Method, p.Params); err != nil {
@@ -1164,8 +1182,10 @@ func (h *Manager) nodesCall(ctx context.Context, id string, params json.RawMessa
 		cctx, cancel := context.WithTimeout(ctx, opAuthorizeCallBudget)
 		defer cancel()
 		ctx = cctx
-		// Refuse a stale node program that predates the Hub's package revision instead of letting it answer with the
-		// old quiet-refresh behavior. Nodes too old for these fields ignore them; unknown_method below covers those.
+	}
+	if authorize || id == imessageExtensionID {
+		// A previous release must not answer after a package switch. Older
+		// nodes ignore these fields and the host checks again on return.
 		call.Version = pl.Record.Version
 		call.Revision = extensionNodeRevision(pl)
 	}
@@ -1174,6 +1194,10 @@ func (h *Manager) nodesCall(ctx context.Context, id string, params json.RawMessa
 			return nil, opAuthorizeUpdateRequiredError()
 		}
 		return nil, err
+	}
+	if id == imessageExtensionID && (!m.isOnline() || !sameExtensionRevision(h.imessageRow(), pl) || generation != h.imessageArchive.generation.Load() ||
+		imessageContentMethod(p.Method) && !h.imessageContentHanded()) {
+		return nil, errIMessageArchiveRetired
 	}
 	if authorize {
 		if _, err := parseOpAuthorizeAnswer(out); err != nil {

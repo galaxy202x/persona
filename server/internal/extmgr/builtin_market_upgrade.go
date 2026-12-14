@@ -96,7 +96,7 @@ func archivedReaderHandoff(manifest *extension.Manifest, saved json.RawMessage) 
 		return false
 	}
 	node := manifest.NodeProgram()
-	if !node.SpeaksRPC() || node.HTTP || node.Machines != "machines" || !singleMachinePicker(manifest, "darwin", saved) {
+	if !node.SpeaksRPC() || node.HTTP || node.KeepRunning != "" && node.KeepRunning != extension.KeepLease || node.Machines != "machines" || !singleMachinePicker(manifest, "darwin", saved) {
 		return false
 	}
 	if !localReaderPermissions(manifest) {

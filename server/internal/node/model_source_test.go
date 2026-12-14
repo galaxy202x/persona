@@ -207,5 +207,15 @@ func TestCodexProcessKeysUseEffectiveSource(t *testing.T) {
 		if key("codex", changed) == want {
 			t.Fatal("a policy change must invalidate the process")
 		}
+		taskImplicit := prepared
+		taskImplicit.Origin = "task"
+		taskExplicit := prepared
+		taskExplicit.Source = modelhttp.Source{Role: "background", Session: "task-chat"}
+		if key("codex", taskImplicit) == want {
+			t.Fatal("background task origin must not share a main-role process key")
+		}
+		if key("codex", taskImplicit) != key("codex", taskExplicit) {
+			t.Fatal("implicit task origin and explicit background source must share process identity")
+		}
 	}
 }

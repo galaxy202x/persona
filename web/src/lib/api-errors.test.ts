@@ -193,6 +193,30 @@ describe("contextTooLongError matcher (#24951, server parity)", () => {
   });
 });
 
+describe("parseRetryAPIError: a connection that dropped part-way (#30411)", () => {
+  it("says the connection dropped, in everyday words, for agy's cut-off streams and requests", () => {
+    const dropped = t("lib-api-errors.connection_dropped");
+    for (const text of [
+      "stream reading error: unexpected EOF",
+      'request failed: Post "https://model.example.com/v1:streamGenerateContent?alt=sse": EOF',
+      "request failed: write: connection reset by peer",
+      "request failed: write: broken pipe",
+    ]) {
+      const info = parseRetryAPIError(text);
+      expect(info?.reason, text).toBe(dropped);
+      expect(info?.transient, text).toBe(true);
+      expect(info?.raw, text).toBe(text);
+    }
+  });
+
+  it("keeps the other classifications and leaves final answers alone", () => {
+    expect(parseRetryAPIError("stream reading error: stream idle timeout (5m0s): context deadline exceeded")?.reason).toBe(t("lib-api-errors.timeout"));
+    expect(parseRetryAPIError("503 upstream closed: EOF")?.reason).toBe(t("lib-api-errors.unavailable"));
+    expect(parseRetryAPIError("tls: bad record MAC")?.reason).toBe(t("lib-api-errors.failed"));
+    expect(parseAPIError("API Error: stream reading error: unexpected EOF")?.reason).toBe(t("lib-api-errors.failed"));
+  });
+});
+
 describe("compactResendKind", () => {
   it("names context_too_long from either the line code or the session code", () => {
     expect(compactResendKind(CONTEXT_TOO_LONG_CODE, undefined)).toBe(CONTEXT_TOO_LONG_CODE);

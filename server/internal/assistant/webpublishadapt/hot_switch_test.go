@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -235,6 +236,44 @@ func TestHotWebPublishingSettlesTheOriginalCall(t *testing.T) {
 				t.Fatal("the original publishing waiter did not finish")
 			}
 			set("enabled")
+		})
+	}
+}
+
+func TestPublishingCallerBoundary(t *testing.T) {
+	manager := integration.Manager(t)
+	for _, tc := range []struct {
+		name   string
+		mutate func(*fakeHost)
+		want   string
+	}{
+		{"unknown", func(h *fakeHost) { h.sessionMissing = true }, "not recognized"},
+		{"guest", func(h *fakeHost) { h.guest = true }, "guest sessions"},
+		{"external", func(h *fakeHost) { h.outward = true }, "outward conversations"},
+		{"extension", func(h *fakeHost) {
+			h.assistantSession = false
+			h.externalAgents = map[string]bool{"machine/chat": true}
+		}, "extension- or scoped-token-initiated"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hub := newFakeHubClient()
+			host := newFakeHost(hub)
+			tc.mutate(host)
+			port := webpublishadapt.Bind(host, func() any { return manager }, nil)
+			for _, args := range []string{
+				`{"html":"<p>Example</p>","title":"Example"}`,
+				`{"action":"list"}`,
+				`{"action":"guest_append","target_artifact_id":"art","enabled":true}`,
+				`{"action":"state_set","target_artifact_id":"art","scope":"mine","key":"key","value":1}`,
+			} {
+				_, err := port.Call(t.Context(), "machine", "chat", assistantwire.ArtifactToolName, json.RawMessage(args))
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("expected caller refusal for %s, got %v", args, err)
+				}
+			}
+			if len(hub.order) != 0 || len(host.asked) != 0 {
+				t.Errorf("unverified caller reached hub or confirmation: %v, %d cards", hub.order, len(host.asked))
+			}
 		})
 	}
 }

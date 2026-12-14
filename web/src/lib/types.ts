@@ -1704,11 +1704,12 @@ export interface SessionLive {
   thought_s?: number;
   /** Generation is paused (for example, while a tool call executes), so token-rate measuring pauses. */
   paused?: boolean;
-  /** The model request error Claude is retrying, without the countdown or attempt suffix. */
+  /** The model request error being retried (Claude's screen, or the Antigravity runtime from agy's transcript), without
+   *  the countdown or attempt suffix. */
   retry_error?: string;
-  /** Current model request attempt, as shown on screen. */
+  /** Current model request attempt (the first retry is attempt 2). */
   retry_attempt?: number;
-  /** Maximum number of attempts, as shown on screen. */
+  /** Maximum number of attempts, when known: Claude shows it; agy does not say, so its retries have none. */
   retry_max?: number;
   /** When the node read it (RFC 3339). */
   at?: string;

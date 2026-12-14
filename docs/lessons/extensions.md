@@ -1,5 +1,13 @@
 # Lessons: extension settings lifecycle
 
+- A Messages ROWID belongs to one Mac (#31852). Bind a legacy cursor to its original Mac before the
+  first selection change, even if syncing has yet to start. Keep each Mac's position in the same
+  checkpoint as the archived page. Test a switch with an outstanding read and an admitted commit.
+
+- The connector host caches status (#31852). When a selected computer reconnects, a successful
+  check inside the program can still leave the host showing it offline. Notify the host and wake
+  the existing watcher, including when the newest conversation has stayed the same.
+
 - A disabled alias in the saved modules row may fence a retired producer (#31852). Filter those entries
   before expanding parent switches. Filtering afterwards also drops a real disable inherited from the
   parent, such as turning off the knowledge pages and their history importer together.

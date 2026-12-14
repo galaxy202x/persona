@@ -172,6 +172,7 @@ func TestTaskOfferFiltersAndClientTiers(t *testing.T) {
 		custom       bool
 	}{{"ios", "web_bundle", true}, {"desktop", "none", false}, {"", "none", false}, {"android", "web_bundle", false}} {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/extensions/-/discover?kind=web_bundle&client="+test.client, nil)
+		req.Header.Set(extwire.HeaderRole, roleFull)
 		req.Header.Set(extwire.HeaderUICapabilities, test.caps)
 		reply := httptest.NewRecorder()
 		manager.discoverExtensions(reply, req.WithContext(withPrincipal(req.Context(), principalFrom(req))))

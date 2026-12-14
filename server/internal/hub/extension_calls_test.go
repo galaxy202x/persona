@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -235,23 +236,23 @@ func wsURL(srv *httptest.Server, path string) string {
 
 // What the hub relays to the manager for an extension's own HTTP says who asked, as the hub's auth found it, on the
 // request and the WebSocket alike, whatever the client sent under X-Persona-*.
-func TestRelayedCallerHeaders(t *testing.T) {
+func TestExtensionRelayedCallerHeaders(t *testing.T) {
 	h, _, fx, srv := relayTestHub(t)
 	master := h.cfg.Token
 	phoneID, phone := relayDevice(t, srv, master, "iPhone", "phone")
 	ext := fx.issue("caller", "Caller", []string{extension.ScopeCallPrefix + "callee"})
-	forged := http.Header{"X-Persona-Device": {"someone-else"}, "X-Persona-Role": {"hub"}, "X-Persona-Owner": {"1"},
+	_, watch := relayDevice(t, srv, master, "Watch", "watch")
+	forged := http.Header{extwire.HeaderDevice: {"someone-else"}, extwire.HeaderRole: {"full", "guest"}, extwire.HeaderOwner: {"1"},
+		assistantwire.DeviceIDHeader: {"forged"}, extwire.HeaderExtension: {"forged"},
 		"X-Persona-Admin": {"1"}, "X-Persona-Scopes": {"kb.read"}, "X-Persona-Forged": {"1"}}
-	get := func(token, lang string) map[string]string {
+	get := func(token, lang string, want int) map[string]string {
 		t.Helper()
 		req, _ := http.NewRequest("GET", srv.URL+"/api/v1/extensions/callee/echo", nil)
-		for k, v := range forged {
-			req.Header[k] = v
+		req.Header = forged.Clone()
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
 		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		if lang != "" {
-			req.Header.Set("Accept-Language", lang)
-		}
+		req.Header.Set("Accept-Language", lang)
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -259,40 +260,36 @@ func TestRelayedCallerHeaders(t *testing.T) {
 		defer res.Body.Close()
 		out := map[string]string{}
 		_ = json.NewDecoder(res.Body).Decode(&out)
-		if res.StatusCode != 200 {
-			t.Fatalf("%d %v", res.StatusCode, out)
+		if res.StatusCode != want {
+			t.Fatalf("%d %v, want %d", res.StatusCode, out, want)
 		}
 		return out
 	}
+	get("", "en", 401)
+	get(watch, "en", 403)
 	for name, c := range map[string]struct {
 		got  map[string]string
 		want map[string]string
 	}{
-		"a full device": {get(phone, "en-US"), map[string]string{"X-Persona-Device": phoneID, "X-Persona-Device-Name": "iPhone",
+		"a full device": {get(phone, "en-US", 200), map[string]string{"X-Persona-Device": phoneID, "X-Persona-Device-Name": "iPhone",
 			"X-Persona-Role": roleFull, "X-Persona-Lang": "en", "X-Persona-Remote": "127.0.0.1"}},
-		"another extension's token": {get(ext, "ja"), map[string]string{"X-Persona-Device": "extension:caller",
+		"another extension's token": {get(ext, "ja", 200), map[string]string{"X-Persona-Device": "extension:caller",
 			"X-Persona-Device-Name": "Caller", "X-Persona-Role": roleExtension, "X-Persona-Extension": "caller",
 			"X-Persona-Scopes": extension.ScopeCallPrefix + "callee", "X-Persona-Lang": "ja", "X-Persona-Remote": "127.0.0.1"}},
 		// No device: the master token, a full caller (the manager passes Device / Role / Lang on to the extension as is).
-		"the master token": {get(master, "zh-CN"), map[string]string{"X-Persona-Role": roleFull, "X-Persona-Lang": "zh-Hans",
+		"the master token": {get(master, "zh-CN", 200), map[string]string{"X-Persona-Role": roleFull, "X-Persona-Lang": "zh-Hans",
 			"X-Persona-Remote": "127.0.0.1", "X-Persona-Owner": "1"}},
 	} {
-		if len(c.got) != len(c.want) {
+		if !maps.Equal(c.got, c.want) {
 			t.Fatalf("%s: %v, want %v", name, c.got, c.want)
-		}
-		for k, v := range c.want {
-			if c.got[k] != v {
-				t.Fatalf("%s: %s = %q, want %q (%v)", name, k, c.got[k], v, c.got)
-			}
 		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	hd := http.Header{"Authorization": {"Bearer " + phone}, "Accept-Language": {"ja"}}
-	for k, v := range forged {
-		hd[k] = v
-	}
+	hd := forged.Clone()
+	hd.Set("Authorization", "Bearer "+phone)
+	hd.Set("Accept-Language", "ja")
 	c, _, err := websocket.Dial(ctx, wsURL(srv, "/api/v1/extensions/callee/ws"), &websocket.DialOptions{HTTPHeader: hd})
 	if err != nil {
 		t.Fatal(err)

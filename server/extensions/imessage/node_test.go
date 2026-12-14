@@ -27,7 +27,7 @@ func connect(t *testing.T, program ext.Program) func(string, string) (json.RawMe
 	go func() { done <- ext.Serve(t.Context(), server, server, program) }()
 	t.Cleanup(func() {
 		client.Close()
-		server.Close()
+		defer server.Close()
 		if err := <-done; err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
 			t.Error(err)
 		}

@@ -212,14 +212,20 @@ func (slot Installation) Dispatch(out http.ResponseWriter, req *http.Request, pa
 func (manager *Manager) installationRequest(req *http.Request, path string) (*http.Request, error) {
 	caller, trusted := req.Context().Value(principalKey{}).(principal)
 	if !trusted {
-		if roles := req.Header.Values(assistantwire.RoleHeader); len(roles) > 1 || len(roles) == 1 && strings.TrimSpace(roles[0]) == "" {
-			return nil, extension.ErrIdentity
-		}
 		caller = principalFrom(req)
 		caller.ID = req.Header.Get(assistantwire.DeviceIDHeader)
 	}
+	if caller.Role != roleFull && caller.Role != roleAnswer && caller.Role != roleExtension {
+		return nil, extension.ErrIdentity
+	}
 	if caller.Extension != "" {
 		caller.Role = roleExtension
+	}
+	if caller.Role != roleExtension && strings.HasPrefix(caller.ID, "extension:") {
+		return nil, extension.ErrIdentity
+	}
+	if caller.Role != roleFull && req.Method != http.MethodGet && req.Method != http.MethodHead {
+		return nil, extension.ErrIdentity
 	}
 	ctx := context.WithValue(withPrincipal(req.Context(), caller), installationHTTP{}, true)
 	forward := req.Clone(ctx)
@@ -237,6 +243,11 @@ func (manager *Manager) installationRequest(req *http.Request, path string) (*ht
 }
 
 func (slot Installation) CallJSON(ctx context.Context, method, path string, data json.RawMessage, condition string, result any) (string, error) {
+	// Only this host-created request may originate without a relayed role.
+	// Keep an existing manager principal, including its restrictions.
+	if _, ok := ctx.Value(principalKey{}).(principal); !ok {
+		ctx = withPrincipal(ctx, principal{Role: roleFull})
+	}
 	req, err := http.NewRequestWithContext(ctx, method, path, bytes.NewReader(data))
 	if err != nil {
 		return "", err

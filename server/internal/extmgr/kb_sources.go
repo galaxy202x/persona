@@ -84,9 +84,10 @@ func (h *Manager) kbSourcesCall(ctx context.Context, p assistantwire.AppCall) (j
 		}
 		var arch connector.Archive
 		if arch, err = h.kbArchive(ctx, a.ID); err == nil {
-			res.Batches, res.Next, res.More, err = arch.Changes(ctx, a.Cursor, a.Limit)
-			if a.ID == imessagewire.ID && !h.imessageArchive.current(res.Generation) {
-				return nil, true, errIMessageArchiveRetired
+			if a.ID == imessagewire.ID {
+				err = h.imessageChanges(ctx, arch, a.Cursor, a.Limit, &res)
+			} else {
+				res.Batches, res.Next, res.More, err = arch.Changes(ctx, a.Cursor, a.Limit)
 			}
 			var partial mailArchiveReadError
 			if errors.As(err, &partial) {
@@ -149,7 +150,7 @@ func (h *Manager) kbArchives(ctx context.Context) assistantwire.Archives {
 	h.enforceIMessageVisibility()
 	h.reconcileIMessageAI(ctx)
 	for _, c := range h.connectors.All() {
-		if h.inboxVisibilityBlocksSource(c.ID()) || c.ID() == imessagewire.ID && !h.imessageArchiveAllowed(c) {
+		if h.inboxVisibilityBlocksSource(c.ID()) || c.ID() == imessagewire.ID && !h.imessageSharingAllowed(c) {
 			continue
 		}
 		a, archive := connector.As[connector.Archive](c)
@@ -198,7 +199,7 @@ func (h *Manager) kbArchive(ctx context.Context, id string) (connector.Archive, 
 		return nil, errArchiveOff
 	}
 	c := h.connectorByID(id)
-	if id == imessagewire.ID && !h.imessageArchiveAllowed(c) {
+	if id == imessagewire.ID && !h.imessageSharingAllowed(c) {
 		return nil, errArchiveOff
 	}
 	if c == nil && h.subs != nil && h.subs.IsSubscription(ctx, id) {

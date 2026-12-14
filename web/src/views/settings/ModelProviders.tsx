@@ -522,7 +522,7 @@ export function LauncherDetailDialog({ name, onClose, onChanged, onEdit, onCopyL
       }
     >
       {!l && !error && <Loading />}
-      {error && <p className="text-[13px] text-red">{error}</p>}
+      {error && <p className="text-meta text-red">{error}</p>}
       {l && (
         <div className="flex max-h-[62vh] flex-col gap-4 overflow-y-auto pr-1">
           {l.channel && <ChannelAliasNote channel={l.channel} onLeave={onClose} />}
@@ -552,7 +552,7 @@ export function LauncherDetailDialog({ name, onClose, onChanged, onEdit, onCopyL
                   ))}
                 </select>
               </div>
-              <p className="pb-1.5 text-label leading-relaxed text-ink-3">
+              <p className="pb-1.5 text-submeta leading-relaxed text-ink-3">
                 {t("settings.cursor_default_permission_mode_hint")}
               </p>
             </KV>
@@ -601,14 +601,14 @@ export function LauncherDetailDialog({ name, onClose, onChanged, onEdit, onCopyL
                 <div key={id} className="flex items-start gap-2.5 py-1.5">
                   <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">{c === null ? <Spinner /> : <Icon name={c.ok ? "check" : "x"} size={13} stroke={2.6} className={c.ok ? "text-green" : "text-red"} />}</span>
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-baseline gap-2 text-[12.5px]">
+                    <div className="flex items-baseline gap-2 text-meta">
                       <span className="font-medium text-ink">{id ? mname(id) : t("settings.hub_machine_title")}</span>
                       {c && <span className="text-ink-3 tabular-nums">{t("settings.elapsed_seconds", { seconds: (c.millis / 1000).toFixed(c.millis >= 10_000 ? 0 : 1) })}</span>}
                     </div>
                     {c === null ? (
-                      <div className="text-[11.5px] text-ink-3">{t("settings.requesting")}</div>
+                      <div className="text-submeta text-ink-3">{t("settings.requesting")}</div>
                     ) : c.ok ? (
-                      <div className="truncate text-[11.5px] text-ink-3">{[c.model, c.answer && t("settings.answered", { answer: c.answer })].filter(Boolean).join(" · ")}</div>
+                      <div className="truncate text-submeta text-ink-3">{[c.model, c.answer && t("settings.answered", { answer: c.answer })].filter(Boolean).join(" · ")}</div>
                     ) : (
                       <pre className="mt-0.5 whitespace-pre-wrap break-all font-mono text-[11px] text-red">{c.error}</pre>
                     )}
@@ -660,7 +660,7 @@ export function LauncherDetailDialog({ name, onClose, onChanged, onEdit, onCopyL
 
           {l.definitions && Object.keys(l.definitions).length > 0 && (
             <div>
-              <button type="button" onClick={() => setShowDef((x) => !x)} className="flex items-center gap-1.5 text-[12px] font-medium text-ink-2 hover:text-ink">
+              <button type="button" onClick={() => setShowDef((x) => !x)} className="flex items-center gap-1.5 text-label font-medium text-ink-2 hover:text-ink">
                 <Icon name="chevron" size={10} stroke={2.4} style={{ transform: showDef ? "none" : "rotate(-90deg)", transition: "transform 150ms" }} />
                 {l.source === "path" ? t("settings.script_source") : t("settings.function_source")}
                 <span className="font-normal text-ink-3">{t("settings.function_source_note")}</span>
@@ -668,7 +668,7 @@ export function LauncherDetailDialog({ name, onClose, onChanged, onEdit, onCopyL
               {showDef &&
                 Object.entries(l.definitions).map(([id, def]) => (
                   <div key={id} className="mt-2">
-                    {Object.keys(l.definitions!).length > 1 && <div className="mb-1 text-[11px] text-ink-3">{mname(id)}</div>}
+                    {Object.keys(l.definitions!).length > 1 && <div className="mb-1 text-submeta text-ink-3">{mname(id)}</div>}
                     <pre className="overflow-x-auto rounded-control bg-inset p-3 font-mono text-[11px] leading-relaxed text-ink-2 shadow-hairline">{def}</pre>
                   </div>
                 ))}
@@ -697,7 +697,7 @@ function AgyProfilesOnMachine({ machines, machineName }: { machines: string[]; m
         </label>
       )}
       <AgyProfilesSection key={machine} mid={machine} heading={
-        <h3 id="agy-profiles-heading" className="mb-2 text-sm font-medium text-ink">{t("machines-machinedetail.agy_profiles")}</h3>
+        <h3 id="agy-profiles-heading" className="mb-2 text-meta font-medium text-ink">{t("machines-machinedetail.agy_profiles")}</h3>
       } />
     </div>
   );
@@ -712,7 +712,7 @@ function ManagedRows({ list, row }: { list: LauncherView[]; row: (l: LauncherVie
     <>
       {groups.map((g) => (
         <div key={g.harness} role="group" aria-label={harnessLabel(g.harness)} className="divide-y divide-line">
-          <div className="bg-inset px-4 py-1.5 text-[11px] font-medium text-ink-3">{harnessLabel(g.harness)}</div>
+          <div className="bg-inset px-4 py-1.5 text-submeta font-medium text-ink-3">{harnessLabel(g.harness)}</div>
           {g.items.map(row)}
         </div>
       ))}
@@ -723,7 +723,7 @@ function ManagedRows({ list, row }: { list: LauncherView[]; row: (l: LauncherVie
 function KV({ title, children }: { title: React.ReactNode; children: React.ReactNode }) {
   return (
     <div>
-      <div className="mb-1 text-[11.5px] font-medium text-ink-3">{title}</div>
+      <div className="mb-1 text-submeta font-medium text-ink-3">{title}</div>
       <div className="divide-y divide-line rounded-control bg-inset px-3 shadow-hairline">{children}</div>
     </div>
   );
@@ -733,17 +733,17 @@ function KVRow({ k, v, mono, sub }: { k: React.ReactNode; v?: React.ReactNode; m
   return (
     <div className="flex items-baseline gap-3 py-1.5">
       <div className={cx("shrink-0", sub ? "w-[220px]" : "w-[104px]")}>
-        <div className="text-[12px] text-ink-2">{k}</div>
-        {sub && <div className="font-mono text-[10px] break-all text-ink-3">{sub}</div>}
+        <div className="text-label text-ink-2">{k}</div>
+        {sub && <div className="font-mono text-submeta break-all text-ink-3">{sub}</div>}
       </div>
-      <div className={cx("min-w-0 flex-1 break-all text-[12.5px] text-ink", mono && "font-mono")}>{v || "—"}</div>
+      <div className={cx("min-w-0 flex-1 break-all text-meta text-ink", mono && "font-mono")}>{v || "—"}</div>
     </div>
   );
 }
 
 function DetailBlock({ d, place }: { d: LauncherDetail; place?: string }) {
   const titled = (s: string) => (place ? `${s} · ${place}` : s);
-  if (d.error) return <KV title={titled(t("settings.run"))}><p className="py-2 text-[12px] text-ink-3">{d.error}</p></KV>;
+  if (d.error) return <KV title={titled(t("settings.run"))}><p className="py-2 text-meta text-ink-3">{d.error}</p></KV>;
   const agent = d.agent === "codex" || isTraeCli(d.agent) ? agentName(d.agent) : d.agent === "agy" ? "Antigravity" : "Claude Code";
   return (
     <>
@@ -775,7 +775,7 @@ function DetailBlock({ d, place }: { d: LauncherDetail; place?: string }) {
       {d.env?.length ? (
         <KV title={titled(t("settings.other_settings", { count: d.env.length }))}>
           {d.env.map((e) => (
-            <KVRow key={e.key} k={<span className="font-mono text-[11px]">{e.key}</span>} v={e.value} mono />
+            <KVRow key={e.key} k={<span className="font-mono text-submeta">{e.key}</span>} v={e.value} mono />
           ))}
         </KV>
       ) : null}

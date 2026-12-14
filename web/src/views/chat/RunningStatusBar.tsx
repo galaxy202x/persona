@@ -19,7 +19,6 @@
 // state it knew, its clock stands still (nothing new can have arrived) and it shows no speed.
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useSessionLive } from "../../lib/live";
-import { parseRetryAPIError } from "../../lib/api-errors";
 import type { RunStep } from "../../lib/run-step";
 import { useStore } from "../../lib/store";
 import { formatTokens } from "../../lib/tokens";
@@ -34,8 +33,8 @@ import { Icon, type IconName } from "../../ui/icons";
 import { FADE_OUT_MS, LINGER_MS, useBreath, useCountUp } from "../../ui/motion";
 import { Rolling } from "../../ui/Rolling";
 import "../../ui/stream/stream.css";
-import { t, formatNumber } from "../../i18n";
-import { statusWords } from "./running-status-words";
+import { t } from "../../i18n";
+import { retryWords, statusWords } from "./running-status-words";
 import { formatBackgroundWhat } from "./background-what";
 export { statusWords, formatBackgroundWhat };
 
@@ -198,9 +197,8 @@ export function RunningStatusView({ live, working, done: finished, withdrawn, st
   const kept = working ? { live, background, clock, subtasks, command, step } : last.current;
   const shown = kept.live;
   // Retry text is transient: never resurrect it from `last` after a null, normal-work or turn-end update.
-  const retry = working && live?.retry_error && (live.retry_attempt ?? 0) > 0 && (live.retry_max ?? 0) > 0
-    ? { error: live.retry_error, attempt: live.retry_attempt!, max: live.retry_max!, info: parseRetryAPIError(live.retry_error) }
-    : null;
+  const retryText = working ? retryWords(live) : null;
+  const retry = retryText && live?.retry_error ? { error: live.retry_error, words: retryText } : null;
   const bg = retry || backgroundRound ? null : kept.background;
   const behind = inBackground(bg, shown, kept.clock, kept.step);
   // the turn is over and background subagents run on: neither the turn's time nor its tokens say anything of them
@@ -225,7 +223,7 @@ export function RunningStatusView({ live, working, done: finished, withdrawn, st
   const done = !working && Boolean(finished) && !behind && !usage && !task;
   const state = statusWords(shown, kept.step, plain);
   const commandWords = task ? [t("chat-runningstatusbar.background_task"), task.what ? formatBackgroundWhat(task.what) : "", task.more > 0 ? t("chat-runningstatusbar.more_waits", { count: task.more }) : ""].filter(Boolean).join(" · ") : "";
-  const words = retry ? t("chat-runningstatusbar.retrying", { attempt: formatNumber(retry.attempt), max: formatNumber(retry.max), reason: retry.info?.reason ?? t("lib-api-errors.failed") }) : behind ? "" : usage ? t("chat-runningstatusbar.background_subtasks") : task ? commandWords : done ? t("chat-runningstatusbar.done") : backgroundRound ? t("chat-lines.supervision_running") : state.text;
+  const words = retry ? retry.words : behind ? "" : usage ? t("chat-runningstatusbar.background_subtasks") : task ? commandWords : done ? t("chat-runningstatusbar.done") : backgroundRound ? t("chat-lines.supervision_running") : state.text;
   const stopLabel = t(stopping ? "chat-composer.stopping" : "chat-runningstatusbar.interrupt");
   const compacting = !retry && !backgroundRound && !behind && !usage && !task && !done && state.compacting;
   const breath = useBreath(useMoves(`${words}\n${shown?.tokens_down ?? ""}`), phase === "on");
@@ -274,7 +272,7 @@ export function RunningStatusView({ live, working, done: finished, withdrawn, st
           <Icon name={icon} size={14} stroke={done ? 2.5 : undefined} className={`shrink-0 ${iconTone} ${done ? "" : "-translate-y-px"}`} />
           {offline && <Disconnected sep={!offlineOnly} />}
           {offlineOnly ? null : behind ? <BackgroundWords line={bg} /> : task ? <BackgroundCommandWords line={task} now={now} />
-            : <span className={!retry && phase === "on" && !done ? "chat-shimmer truncate" : "truncate"} data-running-verb title={retry?.error}>{words}</span>}
+            : <span className={!retry && phase === "on" && !done ? "chat-shimmer truncate" : "truncate"} data-running-verb title={plain ? undefined : retry?.error}>{words}</span>}
         </div>
       )}
       {/* the time and Interrupt on a card of their own: the row's controls, apart from what moves the reader (2026-12-02) */}

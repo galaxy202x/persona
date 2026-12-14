@@ -429,7 +429,7 @@ function AddPeer({ target, onClose, onJoined }: { target: DiscoveredHub | true |
             <div className="divide-y divide-line">
               <ProbeLine label={t("admin-pages-peers.probe_name")}>
                 <span className="text-meta font-medium text-ink">{probe.name}</span>
-                {probe.version && <span className="font-mono text-[11px] text-ink-3">{probe.version}</span>}
+                {probe.version && <span className="font-mono text-submeta text-ink-3">{probe.version}</span>}
               </ProbeLine>
               <ProbeLine label={t("admin-pages-peers.probe_hub_id")}>
                 <span className="truncate font-mono text-label text-ink-2" title={probe.hub_id}>
@@ -449,7 +449,7 @@ function AddPeer({ target, onClose, onJoined }: { target: DiscoveredHub | true |
                 {t("admin-pages-peers.probe_ok")}
               </p>
             ) : (
-              <div className="flex items-start gap-2 border-t border-line bg-orange-tint px-3 py-2 text-label leading-relaxed text-orange">
+              <div className="flex items-start gap-2 border-t border-line bg-orange-tint px-3 py-2 text-submeta leading-relaxed text-orange">
                 <AdminIcon name="lock" size={13} className="mt-0.5 shrink-0" />
                 {t("admin-pages-peers.probe_no_tls")}
               </div>
@@ -468,7 +468,7 @@ function AddPeer({ target, onClose, onJoined }: { target: DiscoveredHub | true |
           disabled={!ok}
         />
         {error && (
-          <p className="text-tree-row text-red" role="alert">
+          <p className="text-meta text-red" role="alert">
             {error}
           </p>
         )}

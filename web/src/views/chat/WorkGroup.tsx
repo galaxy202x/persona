@@ -2,7 +2,7 @@
 // intermediate narration and flat action groups, with one rail and one latest-text slot (#10247).
 import { lazy, memo, type ReactNode, type RefObject, Suspense, useContext, useEffect, useMemo, useState } from "react";
 import { childMachineOf, childSessionOf, isChildSessionStep } from "../../lib/child-cards";
-import { useSessionLive } from "../../lib/live";
+import { useSessionLive, useSessionLiveRetry } from "../../lib/live";
 import type { Item } from "../../lib/types";
 import { actionSummary, groupTitle, isThinkingOnlyGroup, thinkingOnlyTitle, nestedLineDefault, togglesLiveOverride, workLineOpen, workLineOpens, isAgentStep, isCollaborationStep, isPlanStep, isRowStep, isWorkflowStep, stepPlan, type AgentStatus, type ToolStep, type WorkGroupNode, type WorkLineStyle, type WorkNode } from "../../lib/work-groups";
 import type { WorkflowCalls } from "../../lib/workflows";
@@ -27,6 +27,7 @@ import { TurnStatusCapsule } from "./TurnStatusCapsule";
 import { TaskCardGroup } from "./TaskCard";
 import { WorkflowCallCard } from "./WorkflowCard";
 import { LiveThinking as LiveThinkingLine } from "./ThinkingCard";
+import { retryWords } from "./running-status-words";
 import { t } from "../../i18n";
 
 // Subagent cards load when their row is drawn, including standalone collaboration rows.
@@ -189,7 +190,11 @@ export const WorkGroup = memo(function WorkGroup({ g, p, limit, liveAnswerTarget
   // under a live "Working…" capsule (#20097).
   const thinkingOnly = (p.nested || p.thinkingBlock) && isThinkingOnlyGroup(g);
   const thinkingOnlyHeading = thinkingOnly ? thinkingOnlyTitle() : "";
-  const heading = p.nested && actions?.text ? actions.text : topLiveCapsule && p.liveLabel ? p.liveLabel : thinkingOnlyHeading || groupTitle(g);
+  // In a Persona conversation the dock bar is hidden, so a model retry shows here instead of "Replying…" (#30411).
+  const liveRetry = useSessionLiveRetry(p.mid, p.sid, topLiveCapsule && style === "assistant");
+  const retryHeading = liveRetry ? retryWords(liveRetry) : null;
+  const liveHeading = retryHeading || p.liveLabel;
+  const heading = p.nested && actions?.text ? actions.text : topLiveCapsule && liveHeading ? liveHeading : thinkingOnlyHeading || groupTitle(g);
   const [loading, setLoading] = useState(false);
   // a fetch that failed (the hub restarting, the network): the group says so, and "Retry" runs it again
   const [failed, setFailed] = useState(false);
@@ -283,6 +288,7 @@ export const WorkGroup = memo(function WorkGroup({ g, p, limit, liveAnswerTarget
           liveGroup={g}
           meta={loading ? <Spinner size={11} /> : undefined}
           metaDivider
+          metaYields={Boolean(retryHeading)}
           disclosure={disclosure || chevron}
           opens={opens}
           open={open}

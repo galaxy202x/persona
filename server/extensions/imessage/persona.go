@@ -163,6 +163,15 @@ const (
 	contextLines = 15
 )
 
+// Let a reconnect wake the existing watcher, including while its previous
+// read is returning. Repeated notifications need just one more poll.
+func (c *Remote) wakeWatch() {
+	select {
+	case c.watchNow <- struct{}{}:
+	default:
+	}
+}
+
 // Watch lists the newest conversations every couple of minutes, keeps the inbox rows
 // from them and kicks the knowledge base when anything came in. A Mac that does not answer is waited for (the
 // status says why), so the hub does not restart and log this every few minutes.
@@ -174,6 +183,7 @@ func (c *Remote) Watch(ctx context.Context, changed func(string)) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-c.watchNow:
 		case <-time.After(watchPoll):
 		}
 	}

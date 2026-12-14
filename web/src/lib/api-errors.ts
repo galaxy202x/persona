@@ -218,14 +218,21 @@ export function parseAPIError(text?: string): APIErrorInfo | null {
   };
 }
 
+/** A request or model stream cut off part-way, with no status: agy's "stream reading error: unexpected EOF" and
+ *  "request failed: Post …: EOF" (#30411), a reset or broken connection. */
+const DROPPED_RE = /\beof\b|connection reset|broken pipe/i;
+
 /** A retry banner carries the same error without Claude's final-answer prefix. Normalize only that new input shape;
- * keep the observed text as the detail and leave final-answer parsing unchanged. */
+ * keep the observed text as the detail and leave final-answer parsing unchanged. A connection that dropped part-way
+ * says so in everyday words rather than as a failed request. */
 export function parseRetryAPIError(text?: string): APIErrorInfo | null {
   const raw = (text ?? "").trim();
   if (!raw) return null;
   const normalized = raw.startsWith("API Error:") ? raw : raw === "API Error" ? "API Error:" : `API Error: ${raw}`;
   const info = parseAPIError(normalized);
-  return info ? { ...info, raw } : null;
+  if (!info) return null;
+  const dropped = info.status === undefined && info.code === undefined && DROPPED_RE.test(raw) && !/time(?:d )?out/i.test(raw);
+  return dropped ? { ...info, reason: t("lib-api-errors.connection_dropped"), transient: true, raw } : { ...info, raw };
 }
 
 function explain(s: string, status?: number): [string, boolean | undefined] {

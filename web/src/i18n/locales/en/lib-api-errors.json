@@ -5,6 +5,7 @@
   "rate_limited": "Too many requests, rate limited",
   "timeout": "The request timed out",
   "no_connection": "Can't reach the model service",
+  "connection_dropped": "The connection to the model service dropped",
   "bad_request": "Request rejected: something is wrong with the parameters or context",
   "unavailable": "The model service is unavailable for now",
   "failed": "The model request failed",

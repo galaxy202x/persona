@@ -38,17 +38,10 @@ func (h *Manager) needsTriageModel(rec extension.Record, m *extension.Manifest) 
 	if len(needs) == 0 {
 		return false
 	}
-	if h.imessageInboxTriageExempt(rec, m) {
+	if h.approvedIMessageReader(rec, m) {
 		return slices.ContainsFunc(needs, func(id string) bool { return id != imessagewire.ID })
 	}
 	return true
-}
-
-// imessageInboxTriageExempt reports whether rec/m is the verified official Messages package matching the hand-off
-// shape: installed from the official market, verified with the official signing key (or a retired one), with the
-// Messages hand-off manifest shape.
-func (h *Manager) imessageInboxTriageExempt(rec extension.Record, m *extension.Manifest) bool {
-	return m != nil && approvedIMessageProvider(rec, h.marketSpec) && builtinHandoffShape(imessagewire.ID, m)
 }
 
 // canEnableExtension is the registry's CanEnable: a plugin with an inbox connector without a fallback needs the triage

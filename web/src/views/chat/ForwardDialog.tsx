@@ -269,7 +269,7 @@ function ForwardPicker({ batch, open, onClose }: { batch: ForwardBatch; open: bo
                   <span aria-hidden className="flex size-7 shrink-0 items-center justify-center rounded-control bg-field text-ink-2 shadow-hairline">
                     <Icon name="check" size={14} />
                   </span>
-                  <span className="min-w-0 flex-1 truncate text-xs font-medium text-ink">{t("chat-forwardto.select_messages")}</span>
+                  <span className="min-w-0 flex-1 truncate text-meta font-medium text-ink">{t("chat-forwardto.select_messages")}</span>
                 </button>
               )}
               {select && <hr aria-hidden className="mx-2.5 my-1 border-line" />}
@@ -293,13 +293,13 @@ function ForwardPicker({ batch, open, onClose }: { batch: ForwardBatch; open: bo
             </Block>
           ))}
           {query.trim() && !blocks.length && (
-            <p className="px-2.5 py-6 text-center text-[12.5px] text-ink-3" data-forward-none>
+            <p className="px-2.5 py-6 text-center text-meta text-ink-3" data-forward-none>
               {t("chat-forwardto.no_match")}
             </p>
           )}
         </div>
         {error && (
-          <p role="alert" className="text-[12px] text-red">
+          <p role="alert" className="text-meta text-red">
             {error}
           </p>
         )}
@@ -345,8 +345,8 @@ export function FixedRow({ icon, title, detail, busy, disabled, onClick, id }: {
         <Icon name={icon} size={14} />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[13px] font-medium text-ink">{title}</span>
-        <span className="block truncate text-[11.5px] text-ink-3">{detail}</span>
+        <span className="block truncate text-meta font-medium text-ink">{title}</span>
+        <span className="block truncate text-submeta text-ink-3">{detail}</span>
       </span>
       {busy && <Spinner size={13} />}
     </button>
@@ -363,14 +363,14 @@ export function TargetRow({ s, title, machine, busy, disabled, onClick }: { s: S
         {s.assistant ? <Icon name="spark" size={14} /> : <SessionMark s={s} size={14} decorative />}
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[13px] font-medium text-ink">{title ?? targetTitle(s, (x) => conversationTitle(x))}</span>
-        <span className="block truncate text-[11.5px] text-ink-3">{targetDetail(s, machine)}</span>
+        <span className="block truncate text-meta font-medium text-ink">{title ?? targetTitle(s, (x) => conversationTitle(x))}</span>
+        <span className="block truncate text-submeta text-ink-3">{targetDetail(s, machine)}</span>
       </span>
       {busy ? (
         <Spinner size={13} />
       ) : (
         !s.assistant && (
-          <span className="flex shrink-0 items-center gap-1.5 text-[11px] whitespace-nowrap text-ink-3">
+          <span className="flex shrink-0 items-center gap-1.5 text-submeta whitespace-nowrap text-ink-3">
             <StatusMark state={st} size="sm" label={false} />
             {STATE_LABEL[st]}
           </span>

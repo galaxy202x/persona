@@ -123,6 +123,7 @@ func TestExtensionUIPlatformNegotiation(t *testing.T) {
 	}
 
 	olderHub := httptest.NewRequest(http.MethodGet, discovery, nil)
+	olderHub.Header.Set(extwire.HeaderRole, roleFull)
 	olderHub.Header.Set(extwire.HeaderClient, "ios-app/1")
 	olderHub.Header.Set("Accept-Language", "en")
 	old, legacy := httptest.NewRecorder(), request(t, http.MethodGet, discovery, "", "")

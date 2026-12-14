@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
@@ -162,26 +163,69 @@ func (h *Manager) migrateIMessage(ctx context.Context) {
 	h.logf("imessage: manager.json's imessage.machine moved to 设置 › 扩展 › 信息 (manager.json's is read-only now)")
 }
 
-// applyIMessage reconciles the one Messages connector of id imessage with the registry row that owns the id
-// (#16271, T16271-5). The module's Remote is built only while the imessage row is the built-in (or the row is absent
-// on a build that includes the module): when an installed row of the same id exists — the approved official package,
-// or any other row of that id — the generic extension path registers that row's proc.Conn as the connector. The
-// provider branch does not remove a module Remote itself: addExtensionConnector keeps the Remote until the package
-// connector is validated and then swaps the two atomically in the registry (Registry.Replace), so exactly one
-// imessage connector is observable at every step and a failed package registration leaves the Remote serving.
-//
-// The reverse hand-off (the package proc.Conn -> the built-in module Remote, on package removal or Registry.Rollback
-// to the built-in) is atomic in the same primitive: removeExtensionConnector keeps the package connector registered
-// for the restorable rollback and calls applyIMessage after releasing the per-id connector lock; the built-in path
-// below builds the Remote and replaces the incumbent through replaceConnector -> Registry.Replace under one registry
-// lock, so concurrent All/Get readers never observe zero or two. When no Mac is wanted the incumbent is removed
-// outright (the steady state is then no Messages connector).
+// retireIMessage runs under the runtime and settings locks. Keep the old slot
+// visible for Registry.Replace, but stop its workers and join outstanding reads
+// before switching the package, the Mac or the archive writer.
+func (h *Manager) retireIMessage(ctx context.Context) error {
+	const id = imessageExtensionID
+	previous := h.imessageProvider.Load()
+	if previous == nil && h.connectors.Get(id) == nil {
+		return nil
+	}
+	h.imessageArchive.revoke()
+	h.imessageEpoch.Add(1)
+	if r := h.imessage(); r != nil {
+		r.SetAI(false)
+	}
+	h.replaceIMessageProviderLocked(nil)
+	ch := h.connectorChange(id)
+	ch.mu.Lock()
+	h.imessageMarkHostOffLocked()
+	h.connectors.StartOffAndWait(id)
+	ch.mu.Unlock()
+	h.imessageReads.Lock()
+	h.imessageReads.Unlock()
+	if previous != nil {
+		h.stopIMessageNode(ctx, previous.machineID)
+	}
+	return h.imessageArchive.disable(ctx)
+}
+
+// Serialize withdrawal with a start already on the wire. A disconnected
+// node cannot read on its own: the reader serves requests only, and the
+// withdrawn lease is no longer renewed.
+func (h *Manager) stopIMessageNode(ctx context.Context, machine string) {
+	ps := h.extensions
+	lock := ps.nodes.lock(machine)
+	lock.Lock()
+	defer lock.Unlock()
+	ps.forgetNodeState(imessageExtensionID, machine)
+	m := h.machineByID(machine)
+	if m == nil || !m.isOnline() || !m.handsOff(imessageExtensionID) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := m.call(ctx, "plugin.node.stop", map[string]string{"id": imessageExtensionID}, nil); err != nil {
+		h.logf("imessage: stopping node reader: %v", err)
+	}
+}
+
+// applyIMessage reconciles the selected Mac after startup or a runtime change.
+// A rollback replaces the stopped package atomically, after its process exits.
 func (h *Manager) applyIMessage() {
 	_ = h.imessageSettingsMu.lock(context.Background())
 	defer h.imessageSettingsMu.unlock()
+	h.applyIMessageLocked(false)
+}
+
+func (h *Manager) applyIMessageLocked(replace bool) {
 	defer h.applyIMessageHold(context.Background())
 	row := h.imessageRow()
 	want := h.imessageMachine(row)
+	if want == "" && row != nil && (row.Record.Source == extension.SourceBuiltin || h.approvedIMessageReader(row.Record, row.Manifest)) {
+		h.rememberIMessageMac(imessageRowPickedMac(row))
+	}
 	if row != nil && row.Record.Source != extension.SourceBuiltin {
 		if !approvedIMessageProvider(row.Record, h.marketSpec) {
 			want = ""
@@ -190,7 +234,7 @@ func (h *Manager) applyIMessage() {
 		return
 	}
 	h.replaceIMessageProviderLocked(nil)
-	if cur := h.imessage(); cur != nil && cur.Machine() == want {
+	if cur := h.imessage(); !replace && cur != nil && cur.Machine() == want {
 		return
 	}
 	h.imessageArchive.revoke()

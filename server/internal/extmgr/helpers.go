@@ -210,8 +210,18 @@ func principalFrom(r *http.Request) principal {
 		p.Scopes = strings.Split(s, ",")
 	}
 	p.Remote, _ = netip.ParseAddr(h.Get(extwire.HeaderRemote))
-	if p.Role == "" {
-		p.Role = roleFull
+	// The assistant and extension relays use different device headers. Neither
+	// may carry a second identity or disguise an extension as a device.
+	extensions := h.Values(extwire.HeaderExtension)
+	if len(h.Values(extwire.HeaderRole)) != 1 || strings.ContainsAny(p.Role, " ,\t") ||
+		len(extensions) > 1 || len(extensions) == 1 && strings.TrimSpace(p.Extension) == "" {
+		return principal{}
+	}
+	for _, key := range []string{extwire.HeaderDevice, assistantwire.DeviceIDHeader} {
+		id := strings.TrimSpace(h.Get(key))
+		if len(h.Values(key)) > 1 || strings.Contains(id, ",") || p.Role != roleExtension && strings.HasPrefix(id, "extension:") {
+			return principal{}
+		}
 	}
 	return p
 }

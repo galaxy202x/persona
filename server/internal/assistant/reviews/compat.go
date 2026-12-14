@@ -68,18 +68,6 @@ func BindWeekly(resolve func() WeeklyCompat, register func(string, http.HandlerF
 	}
 }
 
-func weeklyCallerAllowed(req *http.Request) bool {
-	if len(req.Header.Values(assistantwire.RoleHeader)) != 1 || len(req.Header.Values(assistantwire.ExtensionHeader)) != 0 || len(req.Header.Values(assistantwire.DeviceIDHeader)) > 1 {
-		return false
-	}
-	device := strings.TrimSpace(req.Header.Get(assistantwire.DeviceIDHeader))
-	if strings.HasPrefix(device, "extension:") || strings.Contains(device, ",") {
-		return false
-	}
-	role := strings.TrimSpace(req.Header.Get(assistantwire.RoleHeader))
-	return role == "full" || role == "answer" && (req.Method == http.MethodGet || req.Method == http.MethodHead)
-}
-
 func (bridge WeeklyCompat) forward(out http.ResponseWriter, req *http.Request, route string) error {
 	var slot extmgr.Installation
 	var err error
@@ -101,7 +89,7 @@ func (bridge WeeklyCompat) forward(out http.ResponseWriter, req *http.Request, r
 		}
 		return nil
 	}
-	if !weeklyCallerAllowed(req) || route == assistantwire.WeeklyReviewMeetingRoute && !extmgr.OwnerAppointmentRequest(req) {
+	if !assistantwire.DeviceRequest(req) || route == assistantwire.WeeklyReviewMeetingRoute && !extmgr.OwnerAppointmentRequest(req) {
 		apierr.Write(out, http.StatusForbidden, i18n.Err("http-status.forbidden"))
 		return nil
 	}

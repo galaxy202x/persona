@@ -382,6 +382,15 @@ object InboxHistoryLogic {
         }
     }
 
+    /** Restores a single notification's ack state in [records] without clobbering concurrent edits or refreshes. */
+    fun restoreAck(
+        records: List<AssistantNotificationRecord>,
+        id: String,
+        ack: AssistantNotificationAck,
+    ): List<AssistantNotificationRecord> = records.map { rec ->
+        if (rec.id != id) rec else rec.copy(ack = ack)
+    }
+
     /** Resolves a deep-link `focus` identifier against the visible History entries. */
     fun resolveFocusedEntryId(entries: List<InboxHistoryEntry>, focus: String?): String? {
         val target = trimmed(focus) ?: return null

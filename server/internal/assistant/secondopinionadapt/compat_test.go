@@ -199,6 +199,7 @@ func testReviewProvider(test *testing.T, marketID string) {
 			test.Fatalf("inherited policy: %+v", status)
 		}
 		ready()
+		test.Run("Caller", func(t *testing.T) { checkReviewCaller(t, mux) })
 		if tool, ok := client.Tool(ctx); !ok || tool.Name != secondopinionadapt.Alias {
 			test.Fatalf("missing alias: %+v", tool)
 		}
@@ -251,6 +252,7 @@ func testReviewProvider(test *testing.T, marketID string) {
 		return
 	}
 	ready()
+	test.Run("Caller", func(t *testing.T) { checkReviewCaller(t, mux) })
 	web(`{"kind":"plan","plan_id":"plan","draft_tasks":[{},{}]}`, 400)
 	web(`{"kind":"plan","plan_id":"plan","unknown":true}`, 400)
 	web(`{"kind":"plan","plan_id":"unknown"}`, 404)
@@ -353,5 +355,39 @@ func testReviewProvider(test *testing.T, marketID string) {
 			switchTo("enabled")
 			ready()
 		}
+	}
+}
+
+func checkReviewCaller(t *testing.T, mux *http.ServeMux) {
+	check := func(method, path, body string, headers http.Header, want int) {
+		t.Helper()
+		req := httptest.NewRequestWithContext(t.Context(), method, assistantwire.SecondOpinionPath+path, strings.NewReader(body))
+		req.Header = headers.Clone()
+		reply := httptest.NewRecorder()
+		mux.ServeHTTP(reply, req)
+		if reply.Code != want {
+			t.Errorf("%s %s with %v returned %d, want %d", method, path, headers, reply.Code, want)
+		}
+	}
+	answer := http.Header{assistantwire.RoleHeader: {"answer"}}
+	check("GET", "/status", "", answer, 200)
+	check("HEAD", "/policy", "", answer, 200)
+	check("PUT", "/policy", `{"daily_limit":1}`, answer, 403)
+	check("POST", "/review", `{"kind":"plan","plan_id":"plan"}`, answer, 403)
+	for _, headers := range []http.Header{
+		nil,
+		{assistantwire.RoleHeader: {""}},
+		{assistantwire.RoleHeader: {"full", "guest"}},
+		{assistantwire.RoleHeader: {"full", "full"}},
+		{assistantwire.RoleHeader: {"guest"}},
+		{assistantwire.RoleHeader: {"extension"}},
+		{assistantwire.RoleHeader: {"full"}, assistantwire.ExtensionHeader: {"other"}},
+		{assistantwire.RoleHeader: {"full"}, assistantwire.DeviceIDHeader: {"extension:other"}},
+		{assistantwire.RoleHeader: {"full"}, assistantwire.DeviceIDHeader: {"phone", "extension:other"}},
+		{assistantwire.RoleHeader: {"answer"}, assistantwire.DeviceIDHeader: {"phone, extension:other"}},
+	} {
+		check("GET", "/policy", "", headers, 403)
+		check("PUT", "/policy", `{"daily_limit":1}`, headers, 403)
+		check("POST", "/review", `{"kind":"plan","plan_id":"plan"}`, headers, 403)
 	}
 }

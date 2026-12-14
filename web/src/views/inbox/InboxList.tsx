@@ -1565,7 +1565,7 @@ function MutesDialog({ onClose }: { onClose: () => void }) {
         <Icon name="bellOff" size={14} className="shrink-0 text-ink-3" />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-meta text-ink" title={m.name}>{m.name}</span>
-          <span className="mt-0.5 block truncate text-[11.5px] text-ink-3">{muteLine(m)}</span>
+          <span className="mt-0.5 block truncate text-submeta text-ink-3">{muteLine(m)}</span>
         </span>
         {/* ui-placement-ok: removes one mute inside the mutes dialog */}
         <Button tone="quiet" busy={busy === key} disabled={busy !== null && busy !== key} onClick={() => void unmute(m)}>
@@ -1583,7 +1583,7 @@ function MutesDialog({ onClose }: { onClose: () => void }) {
       <Button tone="primary" onClick={onClose}>{t("inbox-inboxlist.close")}</Button>}>
       {failed ? (
         <div className="flex flex-col items-start gap-2">
-          <p className="text-[12.5px] break-words text-red">{t("inbox-inboxlist.mutes_load_failed", { error: failed })}</p>
+          <p className="text-meta break-words text-red">{t("inbox-inboxlist.mutes_load_failed", { error: failed })}</p>
           {/* ui-placement-ok: retries the failed mutes read */}
           <Button tone="secondary" icon="retry" onClick={load}>{t("inbox-inboxlist.retry")}</Button>
         </div>
@@ -1594,8 +1594,8 @@ function MutesDialog({ onClose }: { onClose: () => void }) {
           <span className="flex size-10 items-center justify-center rounded-full bg-field text-ink-3">
             <Icon name="bellOff" size={17} />
           </span>
-          <p className="text-[13.5px] font-medium text-ink">{t("inbox-inboxlist.muted_empty_title")}</p>
-          <p className="max-w-[300px] text-[12.5px] leading-relaxed text-ink-3">{t("inbox-inboxlist.muted_empty_hint")}</p>
+          <p className="text-meta font-medium text-ink">{t("inbox-inboxlist.muted_empty_title")}</p>
+          <p className="max-w-[300px] text-meta leading-relaxed text-ink-3">{t("inbox-inboxlist.muted_empty_hint")}</p>
         </div>
       ) : (
         <>
@@ -1603,7 +1603,7 @@ function MutesDialog({ onClose }: { onClose: () => void }) {
             shownGroups.map((g) => (
               <section key={g.manager.id} data-mutes-manager={g.manager.id} className="mb-2">
                 {g.error ? (
-                  <p className="px-1 py-1.5 text-label break-words text-ink-3">{g.manager.online ? t("inbox-inboxlist.mutes_load_failed", { error: g.error }) : t("inbox-inboxlist.mutes_offline")}</p>
+                  <p className="px-1 py-1.5 text-meta break-words text-ink-3">{g.manager.online ? t("inbox-inboxlist.mutes_load_failed", { error: g.error }) : t("inbox-inboxlist.mutes_offline")}</p>
                 ) : (
                   <ul className="-mx-1 flex flex-col">{g.mutes!.map(row)}</ul>
                 )}
@@ -1612,7 +1612,7 @@ function MutesDialog({ onClose }: { onClose: () => void }) {
           ) : (
             <ul className="-mx-1 flex flex-col">{list!.map(row)}</ul>
           )}
-          <p className="mt-2 text-[11.5px] leading-relaxed text-ink-3">{t("inbox-inboxlist.muted_note")}</p>
+          <p className="mt-2 text-submeta leading-relaxed text-ink-3">{t("inbox-inboxlist.muted_note")}</p>
         </>
       )}
     </Dialog>

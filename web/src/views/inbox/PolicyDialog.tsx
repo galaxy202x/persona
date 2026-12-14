@@ -185,7 +185,7 @@ export function RulesDialog({ onClose }: { onClose: () => void }) {
     <Dialog open onClose={onClose} title={t("inbox-policydialog.rules")} width={440} footer={<Button tone="primary" onClick={onClose}>{t("inbox-policydialog.close")}</Button>}>
       {failed ? (
         <div className="flex flex-col items-start gap-2">
-          <p className="text-tree-row break-words text-red">{t("inbox-policydialog.load_failed", { error: failed })}</p>
+          <p className="text-meta break-words text-red">{t("inbox-policydialog.load_failed", { error: failed })}</p>
           <Button tone="secondary" icon="retry" onClick={load}>{t("inbox-policydialog.retry")}</Button>
         </div>
       ) : (managers ? !groups : !list) ? (
@@ -195,14 +195,14 @@ export function RulesDialog({ onClose }: { onClose: () => void }) {
           <span className="flex size-10 items-center justify-center rounded-full bg-field text-ink-3">
             <Icon name="target" size={17} />
           </span>
-          <p className="text-[13.5px] font-medium text-ink">{t("inbox-policydialog.empty_title")}</p>
-          <p className="max-w-[300px] text-tree-row leading-relaxed text-ink-3">{t("inbox-policydialog.empty_hint")}</p>
+          <p className="text-meta font-medium text-ink">{t("inbox-policydialog.empty_title")}</p>
+          <p className="max-w-[300px] text-meta leading-relaxed text-ink-3">{t("inbox-policydialog.empty_hint")}</p>
         </div>
       ) : shownGroups ? (
         shownGroups.map((g) => (
           <section key={g.manager.id} data-rules-manager={g.manager.id} className="mb-2">
             {g.error ? (
-              <p className="px-1 py-1.5 text-label break-words text-ink-3">{g.manager.online ? t("inbox-policydialog.load_failed", { error: g.error }) : t("inbox-policydialog.rules_offline")}</p>
+              <p className="px-1 py-1.5 text-meta break-words text-ink-3">{g.manager.online ? t("inbox-policydialog.load_failed", { error: g.error }) : t("inbox-policydialog.rules_offline")}</p>
             ) : (
               <ul className="-mx-1 flex flex-col">{g.rules!.map(row)}</ul>
             )}
