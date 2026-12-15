@@ -21,6 +21,8 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.view.WindowCompat
@@ -39,6 +41,7 @@ import persona.core.navigation.NotificationRoute
 import persona.feature.chat.AssistDraftBus
 import persona.feature.chat.AssistDraftTarget
 import persona.feature.chat.ChatLinkContext
+import persona.feature.settings.QuickWindowDictation
 import persona.platform.phonetools.control.AssistOverlayHandoverBus
 
 /**
@@ -86,6 +89,8 @@ class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession
     private var rootFrame: FrameLayout? = null
     private var composeView: ComposeView? = null
     private var showing = false
+    // Only the system-bound session may opt in. Other apps can launch the exported AssistActivity.
+    private var dictationMode by mutableStateOf(QuickWindowDictation.Off)
     private var suspendedForHandover = false
 
     /** Tests give the session a window, since Robolectric does not create the voice interaction window. */
@@ -135,7 +140,7 @@ class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession
         val compose = ComposeView(uiContext).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
-                val ui by controller.state.collectAsState()
+                val ui = controller.state.collectAsState().value
                 AssistOverlayEnvironment(
                     onOpenExternalUri = ::openExternalUri,
                     cardsHost = ui.cardsHost,
@@ -145,7 +150,13 @@ class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession
                     AssistOverlaySheet(
                         ui = ui,
                         onDraftChange = controller::updateDraftText,
+                        dictationMode = dictationMode,
                         onDictationHeard = controller::appendDictation,
+                        onDictationPause = { words ->
+                            if (showing && !suspendedForHandover && !isDeviceLocked(context)) {
+                                controller.sendDictationAfterPause(ui.invocationId, ui.targetConversation, words)
+                            }
+                        },
                         onNotice = controller::showNotice,
                         onAttachScreen = controller::attachCurrentScreen,
                         onRemoveScreen = controller::removeAttachedScreen,
@@ -213,6 +224,7 @@ class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession
 
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
+        val firstShow = !showing
         showing = true
         // Re-apply AFTER super.onShow() to override VoiceInteractionWindow's default ADJUST_PAN.
         if (!suspendedForHandover) configureOverlayWindow(sessionWindow())
@@ -234,7 +246,7 @@ class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession
             lifecycleOwner.attachTo(sessionWindow()?.decorView, frame)
             frame.post { if (!suspendedForHandover) configureOverlayWindow(sessionWindow()) }
         }
-        lifecycleOwner.onShow()
+        if (!suspendedForHandover) lifecycleOwner.onShow()
         // Visible over an unlocked phone: phone tools may run and the connection keeps its live cadence.
         if (locked) AssistOverlayPresence.hidden(presenceToken) else AssistOverlayPresence.shown(presenceToken)
         if (::bridge.isInitialized && ::controller.isInitialized) {
@@ -248,6 +260,9 @@ class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession
             )
         }
         applyHandoverSuspension(AssistOverlayHandoverBus.isSuspended)
+        if (firstShow && !locked && !suspendedForHandover) {
+            dictationMode = QuickWindowDictation.read(context)
+        }
     }
 
     override fun onHandleAssist(state: AssistState) {
@@ -319,6 +334,7 @@ class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession
     override fun onHide() {
         Log.i(ASSIST_LOG_TAG, "onHide")
         showing = false
+        dictationMode = QuickWindowDictation.Off
         if (suspendedForHandover) applyHandoverSuspension(false)
         AssistOverlayPresence.hidden(presenceToken)
         hideKeyboard()
@@ -348,7 +364,13 @@ class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession
         if (suspended == suspendedForHandover) return
         suspendedForHandover = suspended
         Log.i(ASSIST_LOG_TAG, if (suspended) "Suspended for a fullscreen phone control handover" else "Restored after a phone control handover")
-        if (suspended) hideKeyboard()
+        if (suspended) {
+            hideKeyboard()
+            dictationMode = QuickWindowDictation.Off
+            lifecycleOwner.onHide()
+        } else if (showing) {
+            lifecycleOwner.onShow()
+        }
         applyAssistWindowSuspension(sessionWindow(), rootFrame, suspended)
     }
 

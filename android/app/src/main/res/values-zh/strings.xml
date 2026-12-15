@@ -139,7 +139,8 @@
     <string name="app_assist_send_failed">发送失败，请重试</string>
     <string name="app_assist_dictate">语音输入</string>
     <string name="app_assist_dictate_stop">停止语音输入</string>
-    <string name="app_assist_dictate_listening">正在聆听，松开完成</string>
+    <string name="app_assist_dictate_listening">正在聆听…</string>
+    <string name="app_assist_dictate_unavailable">请在系统设置中允许 Persona 使用麦克风，并启用语音识别。</string>
     <string name="app_assist_dictate_stopped">语音输入已停止</string>
     <string name="app_assist_delivery_queued">排队中</string>
     <string name="app_assist_delivery_failed">未发送</string>

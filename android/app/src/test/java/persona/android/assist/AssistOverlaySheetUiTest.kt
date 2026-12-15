@@ -1,5 +1,6 @@
 package persona.android.assist
 
+import android.Manifest
 import android.app.Application
 import android.graphics.Bitmap
 import androidx.compose.runtime.CompositionLocalProvider
@@ -30,6 +31,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
+import androidx.test.core.app.ApplicationProvider
 import java.io.File
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
@@ -41,6 +43,7 @@ import org.junit.Test
 import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import persona.android.ui.ComponentActivityHostRule
@@ -53,6 +56,7 @@ import persona.core.contracts.api.DigitalAssistantModelOption
 import persona.core.designsystem.AppStyle
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Tokens
+import persona.feature.settings.QuickWindowDictation
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35], qualifiers = "en-w411dp-h915dp-xhdpi")
@@ -138,7 +142,9 @@ class AssistOverlaySheetUiTest {
             rule.onNodeWithTag("assist-screen-thumbnail", useUnmergedTree = true).assertDoesNotExist()
             rule.onNodeWithTag("assist-close-button").assertDoesNotExist()
             rule.onNodeWithTag("assist-open-in-persona", useUnmergedTree = true).assertDoesNotExist()
-            rule.onNodeWithTag("assist-dictate-button", useUnmergedTree = true).assertDoesNotExist()
+            val mic = rule.onNodeWithTag("assist-dictate-button").getUnclippedBoundsInRoot()
+            assertTrue("$tag: mic touch target", mic.width >= 48.dp && mic.height >= 48.dp)
+            assertTrue("$tag: mic belongs in the input row", mic.bottom <= sendBounds.top)
             rule.onNodeWithTag("assist-input-field").assertExists()
         }
     }
@@ -422,6 +428,99 @@ class AssistOverlaySheetUiTest {
     }
 
     @Test
+    fun quickWindowStartsOncePerUnlockedInvocationAndMicRestartsManually() {
+        val voice = FakeDictationController()
+        var ui by mutableStateOf(AssistOverlayUiState(invocationId = "manual", hubStatus = AssistHubStatus.Ready))
+        var mode by mutableStateOf(QuickWindowDictation.Off)
+        val messages = mutableListOf<String>()
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) {
+                AssistOverlaySheet(
+                    ui = ui,
+                    onDraftChange = {},
+                    onDictationHeard = {},
+                    onNotice = {},
+                    onAttachScreen = {},
+                    onRemoveScreen = {},
+                    onSend = {},
+                    onOpenInPersona = {},
+                    onDismiss = {},
+                    dictationOverride = voice,
+                    dictationMode = mode,
+                    onDictationPause = { messages += it },
+                )
+            }
+        }
+        rule.runOnIdle {
+            assertEquals(0, voice.startCount)
+            mode = QuickWindowDictation.Draft
+            ui = ui.copy(invocationId = "locked", deviceLocked = true)
+        }
+        rule.onNodeWithTag("assist-dictate-button").assertDoesNotExist()
+        rule.runOnIdle {
+            assertEquals(0, voice.startCount)
+            ui = ui.copy(invocationId = "draft", deviceLocked = false, hubStatus = AssistHubStatus.Connecting)
+        }
+        rule.onNodeWithTag("assist-dictate-listening").assertExists()
+        rule.runOnIdle {
+            assertEquals(1, voice.startCount)
+            assertNull(voice.pauseAction)
+            voice.completeResult()
+            ui = ui.copy(hubStatus = AssistHubStatus.Ready, draftText = "First draft")
+        }
+        rule.runOnIdle {
+            assertEquals(1, voice.startCount)
+            mode = QuickWindowDictation.SendAfterPause
+            ui = ui.copy(invocationId = "send", draftText = "")
+        }
+        rule.runOnIdle {
+            assertEquals(2, voice.startCount)
+            voice.pauseAction?.invoke("Next message")
+            voice.completeResult()
+        }
+        assertEquals(listOf("Next message"), messages)
+        val mic = rule.onNodeWithTag("assist-dictate-button")
+        mic.performClick()
+        rule.runOnIdle {
+            assertEquals(3, voice.startCount)
+            assertNull(voice.pauseAction)
+        }
+        mic.performClick()
+        rule.runOnIdle { assertEquals(1, voice.finishCount) }
+    }
+
+    @Test
+    fun missingMicAccessExplainsHowToEnableVoiceAndKeepsTypingAvailable() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).denyPermissions(Manifest.permission.RECORD_AUDIO)
+        val notices = mutableListOf<String>()
+        var ui by mutableStateOf(AssistOverlayUiState(invocationId = "no-mic", hubStatus = AssistHubStatus.Ready))
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) {
+                AssistOverlaySheet(
+                    ui = ui,
+                    onDraftChange = { ui = ui.copy(draftText = it) },
+                    onDictationHeard = {},
+                    onNotice = { notices += it },
+                    onAttachScreen = {},
+                    onRemoveScreen = {},
+                    onSend = {},
+                    onOpenInPersona = {},
+                    onDismiss = {},
+                    dictationMode = QuickWindowDictation.SendAfterPause,
+                )
+            }
+        }
+        rule.onNodeWithTag("assist-input-field").performTextInput("Typed instead")
+        rule.runOnIdle {
+            assertEquals("Typed instead", ui.draftText)
+            assertTrue(notices.single().contains("microphone access"))
+        }
+        rule.onNodeWithTag("assist-dictate-button").performClick()
+        rule.runOnIdle { assertEquals(2, notices.size) }
+    }
+
+    @Test
     fun longPressInputHoldToSpeakStreamsLivePartialPreviewAndFinishesGracefullyOnRelease() {
         val haptics = mutableListOf<HapticFeedbackType>()
         var keyboardShows = 0
@@ -471,9 +570,8 @@ class AssistOverlaySheetUiTest {
             }
         }
 
-        // Bottom bar has no standalone mic button, overlay never auto-opens keyboard,
-        // and placeholder naturally hints holding for voice.
-        rule.onNodeWithTag("assist-dictate-button", useUnmergedTree = true).assertDoesNotExist()
+        // Both the mic and the hold gesture are discoverable without opening the keyboard.
+        rule.onNodeWithTag("assist-dictate-button").assertExists()
         rule.onNodeWithText("Ask Persona · hold for voice").assertExists()
         assertEquals(0, keyboardShows)
 
@@ -492,7 +590,7 @@ class AssistOverlaySheetUiTest {
         assertTrue("Long-press should fire LongPress haptic", haptics.contains(HapticFeedbackType.LongPress))
         assertTrue("Starting dictation should hide soft keyboard", keyboardHides >= 1)
         rule.onNodeWithTag("assist-dictate-listening").assertExists()
-        rule.onNodeWithText("Listening… Release to finish").assertExists()
+        rule.onNodeWithText("Listening…").assertExists()
 
         // Live partial results render immediately inside the listening bar combined with existing draft.
         rule.runOnIdle { fakeDictation.emitPartial("today's weather") }
@@ -534,14 +632,14 @@ class AssistOverlaySheetUiTest {
         assertFalse(fakeDictation.listening)
         rule.onNodeWithTag("assist-input-field").assertExists()
 
-        // When speech recognition is unavailable, placeholder gracefully falls back without mic UI.
+        // When unavailable, the input drops the hold gesture and the mic can explain how to enable it.
         rule.runOnIdle {
             uiState = uiState.copy(draftText = "")
             dictationControl = null
         }
         rule.waitForIdle()
         rule.onNodeWithText("Ask Persona…").assertExists()
-        rule.onNodeWithTag("assist-dictate-button", useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithTag("assist-dictate-button").assertExists()
         rule.onNodeWithTag("assist-input-field").performTouchInput { longClick() }
         rule.waitForIdle()
         rule.onNodeWithTag("assist-dictate-listening").assertDoesNotExist()
@@ -1418,7 +1516,11 @@ class AssistOverlaySheetUiTest {
         var cancelCount = 0
             private set
 
-        override fun start() {
+        var pauseAction: ((String) -> Unit)? = null
+            private set
+
+        override fun start(onPause: ((String) -> Unit)?) {
+            pauseAction = onPause
             startCount++
             partialText = ""
             listening = true

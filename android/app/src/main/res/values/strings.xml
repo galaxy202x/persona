@@ -140,7 +140,8 @@
     <string name="app_assist_send_failed">Couldn\'t send message</string>
     <string name="app_assist_dictate">Voice input</string>
     <string name="app_assist_dictate_stop">Stop voice input</string>
-    <string name="app_assist_dictate_listening">Listening… Release to finish</string>
+    <string name="app_assist_dictate_listening">Listening…</string>
+    <string name="app_assist_dictate_unavailable">To dictate, allow microphone access for Persona in Android settings and enable speech recognition.</string>
     <string name="app_assist_dictate_stopped">Voice input stopped</string>
     <string name="app_assist_delivery_queued">Queued</string>
     <string name="app_assist_delivery_failed">Not sent</string>

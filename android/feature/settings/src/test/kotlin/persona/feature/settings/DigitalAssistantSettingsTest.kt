@@ -148,6 +148,31 @@ class DigitalAssistantSettingsTest {
     }
 
     @Test
+    fun quickWindowDictationStartsOffAndDisablingItClearsAutoSend() {
+        val context = rule.activity
+        assertEquals(QuickWindowDictation.Off, QuickWindowDictation.read(context))
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) {
+                DigitalAssistantSettingsPage(null, ConnectionState.Online, demo = false, onBack = {})
+            }
+        }
+        val listen = rule.onNodeWithTag("digital-assistant-dictation")
+        val send = rule.onNodeWithTag("digital-assistant-send-after-pause")
+        send.assertDoesNotExist()
+        listen.performClick()
+        send.assertExists()
+        assertEquals(QuickWindowDictation.Draft, QuickWindowDictation.read(context))
+        send.performClick()
+        assertEquals(QuickWindowDictation.SendAfterPause, QuickWindowDictation.read(context))
+        listen.performClick()
+        send.assertDoesNotExist()
+        assertEquals(QuickWindowDictation.Off, QuickWindowDictation.read(context))
+        listen.performClick()
+        assertEquals(QuickWindowDictation.Draft, QuickWindowDictation.read(context))
+        listen.performClick()
+    }
+
+    @Test
     fun digitalAssistantSettingsPageOpensSystemSettingsAndUpdatesQuickWindowModel() {
         val modelSettings = FakeDigitalAssistantModelSettings()
         rule.setContent {

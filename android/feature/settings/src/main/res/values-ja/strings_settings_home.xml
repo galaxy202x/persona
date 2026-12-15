@@ -39,6 +39,10 @@
     <string name="settings_digital_assistant_inactive">未設定</string>
     <string name="settings_search_digital_assistant_aliases">デフォルト デジタルアシスタント アシスタント 音声アシスタント サイドボタン スクリーンショット クイックウィンドウ モデル</string>
     <string name="settings_digital_assistant_system_header">システムアシスタント</string>
+    <string name="settings_digital_assistant_dictation">起動時に音声入力を開始</string>
+    <string name="settings_digital_assistant_dictation_detail">マイクの使用を許可すると、端末のロック解除中にクイックウィンドウを開くだけで話せます。オフのときはマイクをタップします。</string>
+    <string name="settings_digital_assistant_send_after_pause">話し終えたら自動送信</string>
+    <string name="settings_digital_assistant_send_after_pause_detail">話が途切れると最初のメッセージを送信します。先に内容を確認するには、オフにするか停止をタップします。</string>
     <string name="settings_digital_assistant_model_header">クイックウィンドウのモデル</string>
     <string name="settings_digital_assistant_model_caption">現在：%1$s。モデルを指定すると、メインチャットのモデルを切り替えて送信し、会話履歴はそのままメインチャットに残ります。</string>
     <string name="settings_digital_assistant_model_summary">クイックウィンドウ：%1$s</string>

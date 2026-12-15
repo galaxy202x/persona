@@ -39,8 +39,6 @@ fun DictationMic(control: DictationControl, label: String, enabled: Boolean = tr
     val session = control.session
     val listening = session?.listening == true
     val canActivate = enabled && (session?.active != true || listening)
-    val stop = stringResource(R.string.chat_dictation_stop)
-    val state = stringResource(R.string.chat_dictation_listening)
     val gesture = if (!canActivate || session == null) Modifier else Modifier.pointerInput(session) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -67,9 +65,28 @@ fun DictationMic(control: DictationControl, label: String, enabled: Boolean = tr
             }
         }
     }
+    DictationMic(listening, label, gesture, canActivate, control::tap)
+}
+
+/** A tap starts or stops capture. The host owns recognition and any hold gesture. */
+fun interface DictationTap {
+    fun tap()
+}
+
+/** Shared mic for hosts with their own recognizer, including the Android assistant window. */
+@Composable
+fun DictationMic(
+    listening: Boolean,
+    label: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    control: DictationTap,
+) {
+    val stop = stringResource(R.string.chat_dictation_stop)
+    val state = stringResource(R.string.chat_dictation_listening)
     val semantics = if (listening) Modifier.semantics { stateDescription = state; onClick(label = stop, action = null) } else Modifier
     JIconButton(if (listening) PersonaIcons.interrupt else PersonaIcons.dictate, if (listening) stop else label,
-        control::tap, modifier = gesture.then(semantics), enabled = canActivate,
+        control::tap, modifier = modifier.then(semantics), enabled = enabled,
         tint = if (listening) PersonaTheme.palette.accent else null, selected = listening)
 }
 

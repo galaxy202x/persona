@@ -68,6 +68,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -151,8 +152,10 @@ import persona.core.designsystem.LocalAssistantVisualSettings
 import persona.core.designsystem.LocalViewBlocks
 import persona.core.domain.views.AssistantCardsHost
 import persona.core.domain.views.AssistantFences
+import persona.feature.chat.DictationMic
 import persona.feature.chat.StreamingReplyMarkdown
 import persona.feature.settings.PersonaViewBlocks
+import persona.feature.settings.QuickWindowDictation
 
 /** Persona's own link scheme (what a card's in-app targets are written as): a target inside the app, never the browser. */
 internal fun isAssistInAppScheme(scheme: String?): Boolean = scheme == "persona"
@@ -240,9 +243,8 @@ internal fun AssistOverlayEnvironment(
  * Adapts natively to Persona's three official styles (`AppStyle.Glass`, `AppStyle.Brief`,
  * `AppStyle.Board`), active `ThemeColor`, and `LayoutDensity`:
  * - Single clean opaque composer card (`~125dp` tall) integrating a subtle top drag handle
- *   (also an accessible `Open in Persona` action), `PersonaFace` + borderless multi-line input
- *   (long-press toggles voice dictation when supported) on the top row, and a minimalist 3-control
- *   bottom row: privacy-first screen toggle, restrained model switcher, and high-contrast Send button.
+ *   (also an accessible `Open in Persona` action), `PersonaFace`, a borderless multi-line input
+ *   and a microphone. The bottom row holds the screen toggle, model switcher and Send button.
  * - Independent single-layer floating cards (streaming reply transcript, model picker, Hub/error
  *   notices) grow cleanly `8dp` above the unified composer card only when needed — zero nested boxes.
  * - Bidirectional vertical drag: swipe down to dismiss, swipe up to expand directly into full-screen
@@ -273,6 +275,8 @@ internal fun AssistOverlaySheet(
     onDismiss: () -> Unit,
     onUnlock: () -> Unit = onOpenInPersona,
     dictationOverride: AssistDictationController? = null,
+    dictationMode: QuickWindowDictation = QuickWindowDictation.Off,
+    onDictationPause: (String) -> Unit = onDictationHeard,
 ) {
     val palette = PersonaTheme.palette
     val shapes = PersonaTheme.shapes
@@ -298,7 +302,23 @@ internal fun AssistOverlaySheet(
         label = "assist-overlay-enter",
     )
 
-    val dictation = dictationOverride ?: rememberOverlayDictation(onHeard = onDictationHeard, onError = onNotice)
+    // Android can reuse this composition across invocations. Recheck permission and retire the old listener.
+    val dictation = key(ui.invocationId, ui.deviceLocked) {
+        if (ui.deviceLocked) null
+        else dictationOverride ?: rememberOverlayDictation(onHeard = onDictationHeard, onError = onNotice)
+    }
+    val unavailable = stringResource(R.string.app_assist_dictate_unavailable)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(ui.invocationId, dictationMode) {
+        if (dictationMode == QuickWindowDictation.Off || ui.invocationId.isBlank() || ui.deviceLocked ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) || ui.sending || ui.hubStatus == AssistHubStatus.Unpaired
+        ) return@LaunchedEffect
+        if (dictation == null) {
+            onNotice(unavailable)
+        } else {
+            dictation.start(if (dictationMode == QuickWindowDictation.SendAfterPause) onDictationPause else null)
+        }
+    }
     val dictating = dictation?.listening == true
     val dictationPartialText = dictation?.partialText.orEmpty()
     val latestDictation by rememberUpdatedState(dictation)
@@ -613,6 +633,7 @@ internal fun AssistOverlaySheet(
                             keyboardController?.hide()
                             onOpenInPersona()
                         },
+                        onVoiceUnavailable = { onNotice(unavailable) },
                         onStartVoiceInput = dictation?.let { control ->
                             {
                                 keyboardController?.hide()
@@ -776,6 +797,7 @@ private fun AssistUnifiedComposerCard(
     onToggleModelPicker: () -> Unit,
     onCloseModelPicker: () -> Unit,
     onOpenInPersona: () -> Unit,
+    onVoiceUnavailable: () -> Unit,
     onStartVoiceInput: (() -> Unit)?,
     onFinishDictation: (() -> Unit)?,
     onSend: () -> Unit,
@@ -1091,6 +1113,15 @@ private fun AssistUnifiedComposerCard(
                                 .testTag("assist-input-field"),
                         )
                     }
+                }
+                DictationMic(
+                    listening = dictating,
+                    label = dictateLabel,
+                    enabled = dictating || inputEnabled,
+                    modifier = Modifier.size(Tokens.MinTouch.android).testTag("assist-dictate-button"),
+                ) {
+                    val action = if (dictating) onFinishDictation else onStartVoiceInput
+                    (action ?: onVoiceUnavailable).invoke()
                 }
             }
 
@@ -3119,7 +3150,8 @@ private fun defaultMainTimeoutScheduler(): (Long, () -> Unit) -> () -> Unit = { 
 internal interface AssistDictationController {
     val listening: Boolean
     val partialText: String get() = ""
-    fun start()
+    /** Only an uninterrupted recording with a non-empty final transcript can invoke [onPause]. */
+    fun start(onPause: ((String) -> Unit)? = null)
     fun finish()
     fun cancel()
 }
@@ -3144,7 +3176,7 @@ private class PlatformOverlaySpeechEngine(
 /**
  * Overlay-safe voice dictation helper that never requires `LocalActivityResultRegistryOwner`
  * (which is unavailable inside a `VoiceInteractionSession`). Activates only when `RECORD_AUDIO`
- * is already granted and platform speech recognition is available; hides automatically otherwise.
+ * is already granted and platform speech recognition is available.
  *
  * Separates graceful [finish] (stops mic capture and waits up to [finishTimeoutMs] for final
  * `onResults`, falling back to latest non-empty [partialText] if the engine times out or emits
@@ -3183,12 +3215,12 @@ internal class OverlayDictationHandle(
     private var fallenBackToSystem: Boolean = false
     private var pendingFinishTimeout: (() -> Unit)? = null
 
-    override fun start() {
+    override fun start(onPause: ((String) -> Unit)?) {
         if (state == State.Listening) return
         if (state == State.Finishing) {
             completeFromFinishing(deliverPartial = true)
         }
-        startEngine(useOnDevice = preferOnDevice && !fallenBackToSystem)
+        startEngine(useOnDevice = preferOnDevice && !fallenBackToSystem, onPause = onPause)
     }
 
     override fun finish() {
@@ -3200,12 +3232,7 @@ internal class OverlayDictationHandle(
         }
         val token = activeAttemptToken
         state = State.Finishing
-        cancelPendingTimeout()
-        pendingFinishTimeout = scheduleTimeout(finishTimeoutMs) {
-            if (activeAttemptToken == token && state == State.Finishing) {
-                completeFromFinishing(deliverPartial = true)
-            }
-        }
+        awaitFinalResult(token)
         val stopped = runCatching {
             current.stopListening()
             true
@@ -3219,7 +3246,7 @@ internal class OverlayDictationHandle(
         teardown(stopBeforeDestroy = true)
     }
 
-    private fun startEngine(useOnDevice: Boolean) {
+    private fun startEngine(useOnDevice: Boolean, onPause: ((String) -> Unit)?) {
         teardown(stopBeforeDestroy = true)
         val speech = runCatching {
             if (useOnDevice) createOnDeviceEngine() else createSystemEngine()
@@ -3227,7 +3254,7 @@ internal class OverlayDictationHandle(
         if (speech == null) {
             if (canFallbackToSystem(useOnDevice)) {
                 fallenBackToSystem = true
-                startEngine(useOnDevice = false)
+                startEngine(useOnDevice = false, onPause = onPause)
             } else {
                 state = State.Idle
                 partialText = ""
@@ -3240,7 +3267,7 @@ internal class OverlayDictationHandle(
         partialText = ""
         state = State.Listening
         val started = runCatching {
-            speech.setRecognitionListener(createListener(token = token, usingOnDevice = useOnDevice))
+            speech.setRecognitionListener(createListener(token, useOnDevice, onPause))
             speech.startListening(intent)
             true
         }.getOrDefault(false)
@@ -3248,7 +3275,7 @@ internal class OverlayDictationHandle(
             if (activeAttemptToken != token) return
             if (canFallbackToSystem(useOnDevice)) {
                 fallenBackToSystem = true
-                startEngine(useOnDevice = false)
+                startEngine(useOnDevice = false, onPause = onPause)
             } else {
                 teardown(stopBeforeDestroy = true)
                 onError().invoke(stoppedMessage)
@@ -3256,7 +3283,7 @@ internal class OverlayDictationHandle(
         }
     }
 
-    private fun createListener(token: Int, usingOnDevice: Boolean): RecognitionListener =
+    private fun createListener(token: Int, usingOnDevice: Boolean, onPause: ((String) -> Unit)?): RecognitionListener =
         object : RecognitionListener {
             override fun onPartialResults(partialResults: Bundle?) {
                 if (activeAttemptToken != token) return
@@ -3268,9 +3295,11 @@ internal class OverlayDictationHandle(
 
             override fun onResults(results: Bundle?) {
                 if (activeAttemptToken != token) return
-                val words = extractResultsWords(results).ifEmpty { partialText.trim() }
+                val transcript = extractResultsWords(results)
+                val words = transcript.ifEmpty { partialText.trim() }
+                val send = onPause?.takeIf { state == State.Listening && transcript.isNotBlank() }
                 teardown(stopBeforeDestroy = false)
-                if (words.isNotEmpty()) onHeard().invoke(words)
+                if (words.isNotEmpty()) (send ?: onHeard()).invoke(words)
             }
 
             override fun onError(error: Int) {
@@ -3278,7 +3307,7 @@ internal class OverlayDictationHandle(
                 if (canFallbackToSystem(usingOnDevice) && isOnDeviceFallbackError(error)) {
                     fallenBackToSystem = true
                     if (state == State.Listening) {
-                        startEngine(useOnDevice = false)
+                        startEngine(useOnDevice = false, onPause = onPause)
                     } else {
                         completeFromFinishing(deliverPartial = true)
                     }
@@ -3302,7 +3331,10 @@ internal class OverlayDictationHandle(
             override fun onBeginningOfSpeech() = Unit
             override fun onRmsChanged(rmsdB: Float) = Unit
             override fun onBufferReceived(buffer: ByteArray?) = Unit
-            override fun onEndOfSpeech() = Unit
+            override fun onEndOfSpeech() {
+                // The recognizer detected a pause. Wait for onResults before sending anything.
+                if (activeAttemptToken == token && state == State.Listening) awaitFinalResult(token)
+            }
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
         }
 
@@ -3319,6 +3351,13 @@ internal class OverlayDictationHandle(
         val words = if (deliverPartial) partialText.trim() else ""
         teardown(stopBeforeDestroy = false)
         if (words.isNotEmpty()) onHeard().invoke(words)
+    }
+
+    private fun awaitFinalResult(token: Int) {
+        cancelPendingTimeout()
+        pendingFinishTimeout = scheduleTimeout(finishTimeoutMs) {
+            if (activeAttemptToken == token) completeFromFinishing(deliverPartial = true)
+        }
     }
 
     private fun cancelPendingTimeout() {

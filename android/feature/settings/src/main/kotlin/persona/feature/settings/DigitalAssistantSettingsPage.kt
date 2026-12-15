@@ -33,6 +33,7 @@ import persona.core.designsystem.JNotice
 import persona.core.designsystem.JRow
 import persona.core.designsystem.JSectionHeader
 import persona.core.designsystem.JSpinner
+import persona.core.designsystem.JSwitchRow
 import persona.core.designsystem.JTextButton
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Status
@@ -43,7 +44,8 @@ import persona.core.designsystem.rowPadding
 /**
  * Settings › Default digital assistant:
  * 1. System `ROLE_ASSISTANT` status and shortcut to Android's system digital assistant picker.
- * 2. Hub-scoped model preference for the floating quick-ask overlay, synced live with the overlay's
+ * 2. Device-local dictation for the quick window.
+ * 3. Hub-scoped model preference for the floating quick-ask overlay, synced live with the overlay's
  *    model switcher and applied in place to the main conversation when sending from the quick window.
  */
 @Composable
@@ -57,6 +59,12 @@ internal fun DigitalAssistantSettingsPage(
     var defaultAssistant by remember(context) { mutableStateOf(DigitalAssistantSettings.isDefaultAssistant(context)) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         defaultAssistant = DigitalAssistantSettings.isDefaultAssistant(context)
+    }
+
+    var dictation by remember(context) { mutableStateOf(QuickWindowDictation.read(context)) }
+    fun setDictationMode(mode: QuickWindowDictation) {
+        mode.save(context)
+        dictation = mode
     }
 
     val choice by (modelSettings?.choice ?: remember { kotlinx.coroutines.flow.MutableStateFlow(DigitalAssistantModelChoice()) })
@@ -97,6 +105,38 @@ internal fun DigitalAssistantSettingsPage(
                     onClick = { DigitalAssistantSettings.openSystemSettings(context) },
                     modifier = Modifier.testTag("digital-assistant-system-row"),
                 )
+            }
+        }
+        val listen = dictation != QuickWindowDictation.Off
+        item("digital-assistant-dictation") {
+            JGroupItem(GroupPosition.of(0, if (listen) 2 else 1)) {
+                JSwitchRow(
+                    title = stringResource(R.string.settings_digital_assistant_dictation),
+                    subtitle = stringResource(R.string.settings_digital_assistant_dictation_detail),
+                    titleLines = Int.MAX_VALUE,
+                    subtitleLines = Int.MAX_VALUE,
+                    leadingIcon = PersonaIcons.dictate,
+                    checked = listen,
+                    onCheckedChange = { setDictationMode(if (it) QuickWindowDictation.Draft else QuickWindowDictation.Off) },
+                    modifier = Modifier.testTag("digital-assistant-dictation"),
+                )
+            }
+        }
+        if (listen) {
+            item("digital-assistant-send-after-pause") {
+                JGroupItem(GroupPosition.of(1, 2)) {
+                    JSwitchRow(
+                        title = stringResource(R.string.settings_digital_assistant_send_after_pause),
+                        subtitle = stringResource(R.string.settings_digital_assistant_send_after_pause_detail),
+                        titleLines = Int.MAX_VALUE,
+                        subtitleLines = Int.MAX_VALUE,
+                        checked = dictation == QuickWindowDictation.SendAfterPause,
+                        onCheckedChange = {
+                            setDictationMode(if (it) QuickWindowDictation.SendAfterPause else QuickWindowDictation.Draft)
+                        },
+                        modifier = Modifier.padding(start = Tokens.Space.xl).testTag("digital-assistant-send-after-pause"),
+                    )
+                }
             }
         }
         item("digital-assistant-model-header") {

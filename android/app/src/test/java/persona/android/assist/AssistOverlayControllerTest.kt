@@ -85,6 +85,7 @@ class AssistOverlayControllerTest {
         val persistedChoices = mutableListOf<DigitalAssistantModelChoice>()
         val persistedSelections = mutableListOf<AssistOverlaySelection>()
         val recordedRecents = mutableListOf<DigitalAssistantModelChoice>()
+        var sendFailure: Exception? = null
         var modelSwitchFailure: Exception? = null
         var createConversationFailure: Exception? = null
         var nextCreatedSession: SessionKey = SessionKey("machine-1", "created-1")
@@ -143,6 +144,7 @@ class AssistOverlayControllerTest {
             },
             onSelectObservedSession = { observedSessions += it },
             sendTextToMain = { target, prompt, clientId ->
+                sendFailure?.let { throw it }
                 sentTargets += target
                 sentTexts += prompt to clientId
             },
@@ -254,6 +256,79 @@ class AssistOverlayControllerTest {
         shot.recycle()
         controller.endSession()
         runCurrent()
+    }
+
+    @Test
+    fun pauseUsesNormalTextSendAndKeepsFailedWordsForReview() = runTest {
+        val harness = Harness(this)
+        val controller = harness.controller
+        controller.onHubUpdate(AssistHubSnapshot(status = AssistHubStatus.Ready, mainSession = mainKey))
+        controller.beginSession(supportsScreenshot = false)
+        val opened = controller.state.value
+        controller.sendDictationAfterPause(opened.invocationId, opened.targetConversation, "Check tomorrow")
+        assertTrue(controller.state.value.sending)
+        runCurrent()
+        assertEquals("Check tomorrow", harness.sentTexts.single().first)
+        assertTrue(controller.state.value.draftText.isEmpty())
+        assertTrue(harness.sentWithScreen.isEmpty())
+        controller.endSession()
+
+        controller.beginSession(supportsScreenshot = false)
+        harness.sendFailure = IllegalStateException("Could not send")
+        val next = controller.state.value
+        controller.sendDictationAfterPause(next.invocationId, next.targetConversation, "Try again")
+        runCurrent()
+        assertEquals("Try again", controller.state.value.draftText)
+        assertTrue(controller.state.value.canSend)
+        assertEquals("Could not send", controller.state.value.errorMessage)
+        controller.endSession()
+    }
+
+    @Test
+    fun pauseNeverSendsOtherContentOrReplaysAfterReconnectOrDismissal() = runTest {
+        val harness = Harness(this)
+        val controller = harness.controller
+        controller.onHubUpdate(AssistHubSnapshot(status = AssistHubStatus.Offline))
+        controller.beginSession(supportsScreenshot = true)
+        val opened = controller.state.value
+        fun pause(words: String) = controller.sendDictationAfterPause(opened.invocationId, opened.targetConversation, words)
+        pause("Offline")
+        controller.onHubUpdate(AssistHubSnapshot(status = AssistHubStatus.Ready, mainSession = mainKey))
+        runCurrent()
+        assertEquals("Offline", controller.state.value.draftText)
+        pause("words")
+        assertEquals("Offline words", controller.state.value.draftText)
+        controller.updateDraftText("")
+        controller.selectNewConversation()
+        pause("Wrong destination")
+        runCurrent()
+        assertTrue(harness.createdNewConversations.isEmpty())
+        assertEquals("Wrong destination", controller.state.value.draftText)
+        controller.selectMainConversation()
+        controller.updateDraftText("")
+        val shot = sampleBitmap()
+        controller.onScreenshotReceived(shot)
+        runCurrent()
+        controller.attachCurrentScreen()
+        runCurrent()
+        assertNotNull(controller.state.value.attachedScreenshot)
+        pause("Review screen")
+        runCurrent()
+        assertEquals("Review screen", controller.state.value.draftText)
+        controller.endSession()
+        shot.recycle()
+        controller.beginSession(supportsScreenshot = false)
+        pause("Stale")
+        assertTrue(controller.state.value.draftText.isEmpty())
+        controller.endSession()
+        controller.beginSession(supportsScreenshot = false, deviceLocked = true)
+        val locked = controller.state.value
+        controller.sendDictationAfterPause(locked.invocationId, locked.targetConversation, "Locked")
+        runCurrent()
+        assertTrue(controller.state.value.draftText.isEmpty())
+        assertTrue(harness.sentTexts.isEmpty())
+        assertTrue(harness.sentWithScreen.isEmpty())
+        controller.endSession()
     }
 
     @Test

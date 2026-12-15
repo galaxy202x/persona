@@ -37,6 +37,88 @@ class OverlayDictationHandleTest {
     }
 
     @Test
+    fun naturalPauseWaitsForFinalWordsAndSendsOnceEvenAfterRecognizerFallback() {
+        val engines = mutableListOf<FakeOverlaySpeechEngine>()
+        val sent = mutableListOf<String>()
+        val drafts = mutableListOf<String>()
+        val timeouts = FakeTimeoutScheduler()
+        val handle = OverlayDictationHandle(
+            preferOnDevice = true,
+            hasSystemRecognizer = { true },
+            createOnDeviceEngine = { FakeOverlaySpeechEngine().also { engines += it } },
+            createSystemEngine = { FakeOverlaySpeechEngine().also { engines += it } },
+            intent = dictationIntent("en-US"),
+            onHeard = { { drafts += it } },
+            onError = { {} },
+            stoppedMessage = stoppedMessage,
+            scheduleTimeout = timeouts::schedule,
+        )
+
+        handle.start { sent += it }
+        engines.first().emitError(SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE)
+        val engine = engines.last()
+        engine.emitPartial("first")
+        engine.listener?.onEndOfSpeech()
+        assertTrue(sent.isEmpty())
+        assertTrue(handle.listening)
+        engine.emitResults("  first message  ")
+        engine.emitResults("duplicate")
+        timeouts.fireLatest()
+        assertFalse(handle.listening)
+        assertEquals(listOf("first message"), sent)
+        assertTrue(drafts.isEmpty())
+
+        // The one-shot action must never carry over to the next tap.
+        handle.start()
+        engines.last().emitResults("manual")
+        assertEquals(listOf("manual"), drafts)
+        assertEquals(listOf("first message"), sent)
+    }
+
+    @Test
+    fun stopSilenceTimeoutErrorAndCancelNeverAutoSend() {
+        val engines = mutableListOf<FakeOverlaySpeechEngine>()
+        val sent = mutableListOf<String>()
+        val drafts = mutableListOf<String>()
+        val timeouts = FakeTimeoutScheduler()
+        val handle = OverlayDictationHandle(
+            preferOnDevice = false,
+            hasSystemRecognizer = { true },
+            createOnDeviceEngine = { null },
+            createSystemEngine = { FakeOverlaySpeechEngine().also { engines += it } },
+            intent = dictationIntent("en-US"),
+            onHeard = { { drafts += it } },
+            onError = { {} },
+            stoppedMessage = stoppedMessage,
+            scheduleTimeout = timeouts::schedule,
+        )
+
+        handle.start { sent += it }
+        handle.finish()
+        engines.last().emitResults("stopped")
+        handle.start { sent += it }
+        engines.last().emitResults(" ")
+        handle.start { sent += it }
+        engines.last().emitPartial("no final")
+        engines.last().emitResults()
+        handle.start { sent += it }
+        engines.last().emitPartial("timeout")
+        engines.last().listener?.onEndOfSpeech()
+        timeouts.fireLatest()
+        engines.last().emitResults("late")
+        handle.start { sent += it }
+        engines.last().emitPartial("no match")
+        engines.last().emitError(SpeechRecognizer.ERROR_NO_MATCH)
+        handle.start { sent += it }
+        handle.cancel()
+        engines.last().emitResults("cancelled")
+
+        assertTrue(sent.isEmpty())
+        assertEquals(listOf("stopped", "no final", "timeout", "no match"), drafts)
+        assertFalse(handle.listening)
+    }
+
+    @Test
     fun partialResultsUpdateLivePreviewIncludingUnstableTextAndIgnoreBlankPartials() {
         val engines = mutableListOf<FakeOverlaySpeechEngine>()
         val handle = OverlayDictationHandle(

@@ -932,10 +932,28 @@ internal class AssistOverlayController(
 
     fun appendDictation(heard: String) {
         val trimmed = heard.trim()
-        if (trimmed.isEmpty() || deviceLockedForInvocation) return
+        if (!invocationOpen || trimmed.isEmpty() || deviceLockedForInvocation) return
         mutableState.update { current ->
             val updated = persona.feature.chat.withDictation(current.draftText, trimmed)
             current.copy(draftText = updated, errorMessage = null, modelFallbackAvailable = false)
+        }
+    }
+
+    /** Only a final result from the opening recording may send, and only its own words. */
+    fun sendDictationAfterPause(id: String, target: AssistTargetConversation, heard: String) {
+        val current = mutableState.value
+        if (!invocationOpen || id != invocationId || deviceLockedForInvocation || current.sending || heard.isBlank()) return
+        appendDictation(heard)
+        // Keep a draft for review if the person edited, attached a screen or changed destinations.
+        // send() checks readiness against the updated draft and never queues a retry on reconnect.
+        val sameTarget = when (target) {
+            is AssistTargetConversation.Existing -> (current.targetConversation as? AssistTargetConversation.Existing)?.key == target.key
+            AssistTargetConversation.Main, AssistTargetConversation.NewChat -> current.targetConversation == target
+        }
+        if (sameTarget && current.draftText.isBlank() && current.attachedScreenshot == null &&
+            !current.attachingScreen && !current.modelPickerOpen
+        ) {
+            send()
         }
     }
 

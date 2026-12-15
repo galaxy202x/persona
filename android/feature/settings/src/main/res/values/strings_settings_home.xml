@@ -39,6 +39,10 @@
     <string name="settings_digital_assistant_inactive">Not set</string>
     <string name="settings_search_digital_assistant_aliases">default digital assistant voice assist side button screenshot ROLE_ASSISTANT quick window model</string>
     <string name="settings_digital_assistant_system_header">System assistant</string>
+    <string name="settings_digital_assistant_dictation">Start dictation when opened</string>
+    <string name="settings_digital_assistant_dictation_detail">With microphone access, Persona listens when the quick window opens on this unlocked phone. When off, tap the mic to dictate.</string>
+    <string name="settings_digital_assistant_send_after_pause">Send after a pause</string>
+    <string name="settings_digital_assistant_send_after_pause_detail">Send the first message when you pause. Leave this off or tap Stop to review the text first.</string>
     <string name="settings_digital_assistant_model_header">Quick window model</string>
     <string name="settings_digital_assistant_model_caption">Current: %1$s. Choosing a model switches your main conversation to that model before sending from the quick window.</string>
     <string name="settings_digital_assistant_model_summary">Quick window model: %1$s</string>

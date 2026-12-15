@@ -39,6 +39,10 @@
     <string name="settings_digital_assistant_inactive">未设为默认</string>
     <string name="settings_search_digital_assistant_aliases">默认数字助理 数字助理 语音助手 侧键 长按 截屏 屏幕截图 助理 快捷浮窗 模型</string>
     <string name="settings_digital_assistant_system_header">系统默认助理</string>
+    <string name="settings_digital_assistant_dictation">唤起即听写</string>
+    <string name="settings_digital_assistant_dictation_detail">允许使用麦克风后，在手机解锁时唤起快捷浮窗即可说话。关闭后，点麦克风开始听写。</string>
+    <string name="settings_digital_assistant_send_after_pause">停顿后自动发送</string>
+    <string name="settings_digital_assistant_send_after_pause_detail">说完停顿后自动发送第一条消息。关闭此项或点停止，可先检查文字。</string>
     <string name="settings_digital_assistant_model_header">快捷浮窗模型</string>
     <string name="settings_digital_assistant_model_caption">当前：%1$s。在快捷浮窗指定模型时，会先将主对话切换为该模型后再发送，对话记录始终保留在主对话中。</string>
     <string name="settings_digital_assistant_model_summary">快捷浮窗模型：%1$s</string>

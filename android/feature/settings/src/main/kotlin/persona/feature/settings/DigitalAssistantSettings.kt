@@ -49,3 +49,24 @@ internal object DigitalAssistantSettings {
         return false
     }
 }
+
+/** Device-local opt-in. Turning listening off also clears permission to send automatically. */
+enum class QuickWindowDictation(private val key: String) {
+    Off("off"),
+    Draft("draft"),
+    SendAfterPause("send_after_pause");
+
+    internal fun save(context: Context) {
+        preferences(context).edit().putString("dictation", key).apply()
+    }
+
+    companion object {
+        private fun preferences(context: Context) =
+            context.getSharedPreferences("digital-assistant", Context.MODE_PRIVATE)
+
+        fun read(context: Context): QuickWindowDictation {
+            val saved = preferences(context).getString("dictation", null)
+            return entries.firstOrNull { it.key == saved } ?: Off
+        }
+    }
+}
