@@ -233,6 +233,22 @@ func (c mailConnector) Do(ctx context.Context, name string, args json.RawMessage
 
 var _ connector.RefActions = mailConnector{}
 
+// A send with files must go through both owner decisions. Old providers
+// cannot silently discard references or send files under a plain send grant.
+type mailAttachmentSender interface {
+	CallApprovedSend(context.Context, json.RawMessage, func(context.Context, string, json.RawMessage) bool) (proto.ToolResult, string)
+}
+
+func mailHasAttachments(name string, args json.RawMessage) bool {
+	if name != mailwire.ToolSend {
+		return false
+	}
+	var req struct {
+		Attachments []json.RawMessage `json:"attachments"`
+	}
+	return json.Unmarshal(args, &req) == nil && len(req.Attachments) > 0
+}
+
 // DoRef is Do with the Message-ID written into the header of the mail handed to the transport, without the angle
 // brackets (connector.RefActions); whether a provider keeps it as written has not been verified.
 func (c mailConnector) DoRef(ctx context.Context, name string, args json.RawMessage) (connector.DoResult, error) {
@@ -253,7 +269,23 @@ func (c mailConnector) DoRef(ctx context.Context, name string, args json.RawMess
 		}
 		return connector.DoResult{Text: string(raw)}, nil
 	}
-	res, messageID := c.h.mail.CallRef(ctx, name, args, nil)
+	var res proto.ToolResult
+	var messageID string
+	sender, ok := c.h.mail.(mailAttachmentSender)
+	if mailHasAttachments(name, args) {
+		trace, _ := ctx.Value(sentTraceKey{}).(*sentTrace)
+		if !ok || trace == nil || trace.card == "" || trace.answeredBy != "" || !connector.ConfirmsEach(ctx) {
+			return connector.DoResult{}, errors.New(i18n.T(i18n.From(ctx), "mail-errors.attachments_declined"))
+		}
+		res, messageID = sender.CallApprovedSend(ctx, args, func(ctx context.Context, summary string, input json.RawMessage) bool {
+			answer, _ := c.h.approveCardWithClass(ctx, trace.by, name, summary, input, proto.DecisionOutward, true)
+			return answer.UserAllowed() && !answer.Remembered
+		})
+	} else if name == mailwire.ToolSend && ok {
+		res, messageID = sender.CallApprovedSend(ctx, args, nil)
+	} else {
+		res, messageID = c.h.mail.CallRef(ctx, name, args, nil)
+	}
 	text, err := toolText(res)
 	return connector.DoResult{Text: text, MessageRef: messageID}, err
 }

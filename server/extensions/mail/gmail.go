@@ -3,11 +3,13 @@ package mail
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	netmail "net/mail"
 	"strings"
 )
 
@@ -64,4 +66,23 @@ func GmailCheck(ctx context.Context, client *http.Client, base, token, email str
 		return errors.New("gmail api: token belongs to a different account")
 	}
 	return nil
+}
+
+// GmailSendBody includes blind recipients only for Gmail's API, which strips the header.
+func GmailSendBody(bcc []Address, raw []byte) (map[string]string, error) {
+	if len(bcc) > 0 {
+		if err := validateAddresses(bcc...); err != nil {
+			return nil, err
+		}
+		list := make([]string, 0, len(bcc))
+		for _, b := range bcc {
+			formatted := (&netmail.Address{Name: b.Name, Address: strings.TrimSpace(b.Email)}).String()
+			if strings.ContainsAny(formatted, "\r\n") {
+				return nil, errors.New("mail: invalid address: contains CR or LF")
+			}
+			list = append(list, formatted)
+		}
+		raw = append([]byte("Bcc: "+strings.Join(list, ", ")+"\r\n"), raw...)
+	}
+	return map[string]string{"raw": base64.RawURLEncoding.EncodeToString(raw)}, nil
 }

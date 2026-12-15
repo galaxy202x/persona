@@ -383,3 +383,11 @@ that pages through everything it holds hides this: give it the platform's limit.
 Two logins can have the same opaque refresh token. Key the cache by account and retire the login on deletion or
 replacement. A token exchange can finish after that change. Check ownership again before saving a rotated token
 or returning an access token. In tests, block the exchange until deletion completes to exercise both checks.
+
+## Mail write receipts (#31852)
+
+- A lost SMTP DATA reply and a lost QUIT reply can both look like EOF. Record the phase and keep the Message-ID
+  from the exact bytes submitted. After DATA acceptance, a broken goodbye must leave a successful receipt.
+  Test both disconnects with a listener that accepts another connection so an accidental resubmission is visible.
+- Keep the approval input separate from the caller's buffer and the card. For files, check the original part
+  digest and filename before opening SMTP. A filename alone cannot distinguish two parts in the same message.

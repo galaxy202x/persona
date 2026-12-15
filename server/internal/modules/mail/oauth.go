@@ -2,11 +2,9 @@ package mail
 
 import (
 	"context"
-	"encoding/base64"
+
 	"errors"
 	"net/http"
-	netmail "net/mail"
-	"strings"
 
 	portable "github.com/nwverse/persona/server/extensions/mail"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -146,21 +144,10 @@ func (s *Service) gmailAPICheck(ctx context.Context, a *MailAccount) error {
 // gmailAPISend sends a rendered message. Gmail delivers to the Bcc header and strips it, and files the message
 // in Sent itself.
 func (s *Service) gmailAPISend(ctx context.Context, a *MailAccount, bcc []Address, raw []byte) error {
-	if len(bcc) > 0 {
-		if err := validateAddresses(bcc...); err != nil {
-			return err
-		}
-		list := make([]string, 0, len(bcc))
-		for _, b := range bcc {
-			formatted := (&netmail.Address{Name: b.Name, Address: strings.TrimSpace(b.Email)}).String()
-			if strings.ContainsAny(formatted, "\r\n") {
-				return errors.New("mail: invalid address: contains CR or LF")
-			}
-			list = append(list, formatted)
-		}
-		raw = append([]byte("Bcc: "+strings.Join(list, ", ")+"\r\n"), raw...)
+	body, err := portable.GmailSendBody(bcc, raw)
+	if err != nil {
+		return err
 	}
-	body := map[string]string{"raw": base64.RawURLEncoding.EncodeToString(raw)}
 	token, err := s.oauthToken(ctx, a)
 	if err != nil {
 		return err

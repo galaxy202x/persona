@@ -254,32 +254,6 @@ func TestMailMoveWithoutMatchingCopyUID(t *testing.T) {
 	}
 }
 
-func TestIsGmailAccount(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		a    *MailAccount
-		want bool
-	}{
-		{"nil", nil, false},
-		{"provider gmail", &MailAccount{Provider: ProviderGmail, IMAPHost: "127.0.0.1"}, true},
-		{"imap.gmail.com", &MailAccount{Provider: ProviderIMAP, IMAPHost: "imap.gmail.com"}, true},
-		{"IMAP.GMAIL.COM", &MailAccount{Provider: ProviderIMAP, IMAPHost: "IMAP.GMAIL.COM"}, true},
-		{"imap.googlemail.com", &MailAccount{Provider: ProviderIMAP, IMAPHost: "imap.googlemail.com"}, true},
-		{"IMAP.GOOGLEMAIL.COM", &MailAccount{Provider: ProviderIMAP, IMAPHost: "IMAP.GOOGLEMAIL.COM"}, true},
-		{"generic imap", &MailAccount{Provider: ProviderIMAP, IMAPHost: "imap.example.com"}, false},
-		{"lookalike host suffix", &MailAccount{Provider: ProviderIMAP, IMAPHost: "imap.gmail.com.example.com"}, false},
-		{"lookalike host prefix", &MailAccount{Provider: ProviderIMAP, IMAPHost: "myimap.gmail.com"}, false},
-		{"outlook", &MailAccount{Provider: ProviderOutlook, IMAPHost: "outlook.office365.com"}, false},
-		{"feishu", &MailAccount{Provider: ProviderFeishu, IMAPHost: "imap.feishu.cn"}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := isGmailAccount(tc.a); got != tc.want {
-				t.Fatalf("isGmailAccount(%+v) = %v, want %v", tc.a, got, tc.want)
-			}
-		})
-	}
-}
-
 func injectListAttr(line, match, attr string) string {
 	if !strings.HasPrefix(line, "* LIST ") || !strings.Contains(line, match) {
 		return line

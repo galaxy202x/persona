@@ -9,26 +9,26 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
-	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 const (
-	batchMoveChunkSize     = 50
+	MaxBatchMove           = 500
+	BatchMoveChunkSize     = 50
 	batchPreviewFetchChunk = 100
 	batchSummaryPreviewMax = 5
-	batchChunkTimeout      = networkTimeout
+	batchChunkTimeout      = NetworkTimeout
 	batchMaxTimeout        = 3 * time.Minute
 )
 
 func normalizeBatchUIDs(raw []uint32) ([]uint32, error) {
 	if len(raw) == 0 || len(raw) > MaxBatchMove {
-		return nil, invalidMove
+		return nil, InvalidMove
 	}
 	seen := make(map[uint32]struct{}, len(raw))
 	out := make([]uint32, 0, len(raw))
 	for _, uid := range raw {
 		if uid == 0 {
-			return nil, invalidMove
+			return nil, InvalidMove
 		}
 		if _, dup := seen[uid]; dup {
 			continue
@@ -39,7 +39,7 @@ func normalizeBatchUIDs(raw []uint32) ([]uint32, error) {
 	return out, nil
 }
 
-func (s *Service) batchMoveAccount(accountID string, req BatchMoveRequest) (*MailAccount, []uint32, error) {
+func (s *Moves) batchMoveAccount(accountID string, req BatchMoveRequest) (*MailAccount, []uint32, error) {
 	uids, err := normalizeBatchUIDs(req.UIDs)
 	if err != nil {
 		return nil, nil, err
@@ -56,7 +56,7 @@ func batchPreviewTimeout(count int) time.Duration {
 	if chunks < 1 {
 		chunks = 1
 	}
-	d := time.Duration(chunks) * networkTimeout
+	d := time.Duration(chunks) * NetworkTimeout
 	if d > batchMaxTimeout {
 		return batchMaxTimeout
 	}
@@ -75,9 +75,9 @@ func batchMoveTimeout(chunks int) time.Duration {
 }
 
 func checkBatchMailboxes(c *imapclient.Client, caps imap.CapSet, gmail bool, req MoveRequest) (sourceBox, destination string, err error) {
-	boxes, err := c.List("", "*", listOptions(caps, nil)).Collect()
+	boxes, err := c.List("", "*", ListOptionsFor(caps, nil)).Collect()
 	if err != nil {
-		return "", "", failedAt("list move destinations", err)
+		return "", "", FailedAt("list move destinations", err)
 	}
 	source, ok := selectableMailbox(boxes, req.Mailbox)
 	if !ok {
@@ -111,7 +111,7 @@ func previewBatchMove(ctx context.Context, c *imapclient.Client, caps imap.CapSe
 	}
 	selected, err := c.Select(sourceBox, &imap.SelectOptions{ReadOnly: true}).Wait()
 	if err != nil {
-		return batchPreviewResult{}, failedAt("select move source", err)
+		return batchPreviewResult{}, FailedAt("select move source", err)
 	}
 	if selected.UIDValidity != req.UIDValidity {
 		return batchPreviewResult{}, moveValidityChanged
@@ -129,7 +129,7 @@ func previewBatchMove(ctx context.Context, c *imapclient.Client, caps imap.CapSe
 		set := uidSetFrom(uids[start:end])
 		msgs, err := c.Fetch(set, &imap.FetchOptions{UID: true, Envelope: true}).Collect()
 		if err != nil {
-			return batchPreviewResult{}, failedAt("find move source", err)
+			return batchPreviewResult{}, FailedAt("find move source", err)
 		}
 		for _, m := range msgs {
 			u := uint32(m.UID)
@@ -138,7 +138,7 @@ func previewBatchMove(ctx context.Context, c *imapclient.Client, caps imap.CapSe
 			}
 			item := batchPreviewItem{uid: u}
 			if m.Envelope != nil {
-				item.from = firstAddress(m.Envelope.From)
+				item.from = FirstAddress(m.Envelope.From)
 				item.subject = m.Envelope.Subject
 			}
 			fetched[u] = item
@@ -241,11 +241,11 @@ func mapCopyUIDs(chunk []uint32, validity uint32, source, dest imap.UIDSet) copy
 	return copyUIDMapping{validity: validity, uids: mapped}
 }
 
-func (s *Service) moveMessages(ctx context.Context, accountID string, req BatchMoveRequest) (BatchMoveResult, error) {
+func (s *Moves) MoveMessages(ctx context.Context, accountID string, req BatchMoveRequest) (BatchMoveResult, error) {
 	return s.moveMessagesChecked(ctx, accountID, req, nil)
 }
 
-func (s *Service) moveMessagesChecked(ctx context.Context, accountID string, req BatchMoveRequest, approvedUIDs []uint32) (BatchMoveResult, error) {
+func (s *Moves) moveMessagesChecked(ctx context.Context, accountID string, req BatchMoveRequest, approvedUIDs []uint32) (BatchMoveResult, error) {
 	a, uids, err := s.batchMoveAccount(accountID, req)
 	if err != nil {
 		return BatchMoveResult{}, err
@@ -258,14 +258,14 @@ func (s *Service) moveMessagesChecked(ctx context.Context, accountID string, req
 		candidates = approvedUIDs
 	}
 
-	mu := s.accountLock(a.ID.String())
-	if err := mu.acquire(ctx); err != nil {
+	mu := s.imap.host.Turn(a.ID.String())
+	if err := mu.Acquire(ctx); err != nil {
 		return BatchMoveResult{}, err
 	}
 	used := false
-	defer func() { s.releaseAccount(a.ID.String(), mu, used) }()
+	defer func() { s.imap.ReleaseAccount(a.ID.String(), mu, used) }()
 
-	numChunks := (len(candidates) + batchMoveChunkSize - 1) / batchMoveChunkSize
+	numChunks := (len(candidates) + BatchMoveChunkSize - 1) / BatchMoveChunkSize
 	batchCtx, batchCancel := context.WithTimeout(ctx, batchMoveTimeout(numChunks))
 	defer batchCancel()
 
@@ -282,7 +282,7 @@ func (s *Service) moveMessagesChecked(ctx context.Context, accountID string, req
 		case err := <-done:
 			return err
 		case <-stepCtx.Done():
-			s.discard(a.ID.String(), c)
+			s.imap.Discard(a.ID.String(), c)
 			return timeoutErr()
 		}
 	}
@@ -296,16 +296,16 @@ func (s *Service) moveMessagesChecked(ctx context.Context, accountID string, req
 		reconnectsUsed int
 	)
 	// Pre-write phase: check capabilities, LIST, SELECT+UIDVALIDITY, and fetch existence.
-	// A connection failure before any write command may reconnect at most once (connTries).
+	// A connection failure before any write command may reconnect at most once (ConnTries).
 	for try := 1; ; try++ {
 		used = false
 		stepCtx, stepCancel := context.WithTimeout(batchCtx, batchPreviewTimeout(len(candidates)))
-		connClient, err := s.getConn(stepCtx, a)
+		connClient, err := s.imap.GetConn(stepCtx, a)
 		if stepCtx.Err() != nil {
 			stepCancel()
 			return BatchMoveResult{}, timeoutErr()
 		}
-		changed := s.noteLogin(a.ID.String(), err)
+		changed := s.imap.host.RecordLogin(a, err)
 		step, why := "connect", ""
 		var lost, retryable bool
 		if err == nil {
@@ -328,7 +328,7 @@ func (s *Service) moveMessagesChecked(ctx context.Context, accountID string, req
 				}
 				selected, ferr := connClient.Select(stepSource, &imap.SelectOptions{ReadOnly: false}).Wait()
 				if ferr != nil {
-					return failedAt("select move source", ferr)
+					return FailedAt("select move source", ferr)
 				}
 				if selected.UIDValidity != req.UIDValidity {
 					return moveValidityChanged
@@ -346,25 +346,25 @@ func (s *Service) moveMessagesChecked(ctx context.Context, accountID string, req
 				break
 			}
 			step = ""
-			if !errors.Is(err, ErrTimedOut) && ctx.Err() == nil && connEnded(connClient, err) {
-				why = s.discard(a.ID.String(), connClient)
+			if !errors.Is(err, ErrTimedOut) && ctx.Err() == nil && ConnEnded(connClient, err) {
+				why = s.imap.Discard(a.ID.String(), connClient)
 				lost, retryable = true, true
 			}
 		} else {
-			retryable = isConnError(err)
-			lost = retryable && networkError(err)
+			retryable = IsConnError(err)
+			lost = retryable && NetworkError(err)
 		}
 		stepCancel()
-		retry := retryable && reconnectsUsed < connTries-1 && batchCtx.Err() == nil
-		if !errors.Is(err, context.Canceled) && (step != "connect" || changed || !loginRefused(err)) {
-			logTry(a.ID.String(), "batch move", step, try, connTries, retry, err, why)
+		retry := retryable && reconnectsUsed < ConnTries-1 && batchCtx.Err() == nil
+		if !errors.Is(err, context.Canceled) && (step != "connect" || changed || !LoginRefused(err)) {
+			LogTry(s.imap.host.Logf, a.ID.String(), "batch move", step, try, ConnTries, retry, err, why)
 		}
 		if retry {
 			reconnectsUsed++
 			continue
 		}
 		if lost {
-			return BatchMoveResult{}, &UnreachableError{Account: a.ID.String(), err: err}
+			return BatchMoveResult{}, &UnreachableError{account: a.ID, err: err}
 		}
 		return BatchMoveResult{}, err
 	}
@@ -391,12 +391,11 @@ func (s *Service) moveMessagesChecked(ctx context.Context, accountID string, req
 		return BatchMoveResult{}, moveMessageMissing
 	}
 
-	lang := i18n.From(ctx)
-	markSkipped := func(skipped []uint32, failure moveFailure) {
+	markSkipped := func(skipped []uint32, failure MoveError) {
 		var code, msg string
-		if failure != nil {
+		if failure.code != "" {
 			code = failure.Code()
-			msg = i18n.Localize(failure, lang)
+			msg = s.text(failure.Key(), nil)
 		}
 		for _, uid := range skipped {
 			result.Results[uidIndex[uid]] = BatchMoveItem{
@@ -408,9 +407,9 @@ func (s *Service) moveMessagesChecked(ctx context.Context, accountID string, req
 			result.Skipped++
 		}
 	}
-	markChunkError := func(chunk []uint32, status BatchMoveStatus, failure moveFailure, partialMap copyUIDMapping) {
+	markChunkError := func(chunk []uint32, status BatchMoveStatus, failure MoveError, partialMap copyUIDMapping) {
 		code := failure.Code()
-		msg := i18n.Localize(failure, lang)
+		msg := s.text(failure.Key(), nil)
 		for _, uid := range chunk {
 			item := BatchMoveItem{
 				UID:     uid,
@@ -435,20 +434,20 @@ func (s *Service) moveMessagesChecked(ctx context.Context, accountID string, req
 	}
 
 	reconnectBeforeChunk := func() error {
-		if reconnectsUsed >= connTries-1 {
-			return &UnreachableError{Account: a.ID.String(), err: net.ErrClosed}
+		if reconnectsUsed >= ConnTries-1 {
+			return &UnreachableError{account: a.ID, err: net.ErrClosed}
 		}
 		reconnectsUsed++
 		stepCtx, stepCancel := context.WithTimeout(batchCtx, batchChunkTimeout)
 		defer stepCancel()
-		newClient, err := s.getConn(stepCtx, a)
+		newClient, err := s.imap.GetConn(stepCtx, a)
 		if stepCtx.Err() != nil {
 			return timeoutErr()
 		}
-		s.noteLogin(a.ID.String(), err)
+		s.imap.host.RecordLogin(a, err)
 		if err != nil {
-			if isConnError(err) && networkError(err) {
-				return &UnreachableError{Account: a.ID.String(), err: err}
+			if IsConnError(err) && NetworkError(err) {
+				return &UnreachableError{account: a.ID, err: err}
 			}
 			return err
 		}
@@ -465,7 +464,7 @@ func (s *Service) moveMessagesChecked(ctx context.Context, accountID string, req
 			}
 			selected, ferr := newClient.Select(sourceBox, &imap.SelectOptions{ReadOnly: false}).Wait()
 			if ferr != nil {
-				return failedAt("select move source", ferr)
+				return FailedAt("select move source", ferr)
 			}
 			if selected.UIDValidity != req.UIDValidity {
 				return moveValidityChanged
@@ -474,9 +473,9 @@ func (s *Service) moveMessagesChecked(ctx context.Context, accountID string, req
 			return ferr
 		})
 		if err != nil {
-			if !errors.Is(err, ErrTimedOut) && ctx.Err() == nil && connEnded(newClient, err) {
-				s.discard(a.ID.String(), newClient)
-				return &UnreachableError{Account: a.ID.String(), err: err}
+			if !errors.Is(err, ErrTimedOut) && ctx.Err() == nil && ConnEnded(newClient, err) {
+				s.imap.Discard(a.ID.String(), newClient)
+				return &UnreachableError{account: a.ID, err: err}
 			}
 			return err
 		}
@@ -484,14 +483,14 @@ func (s *Service) moveMessagesChecked(ctx context.Context, accountID string, req
 		return nil
 	}
 
-	for chunkIdx, start := 0, 0; start < len(presentUIDs); chunkIdx, start = chunkIdx+1, start+batchMoveChunkSize {
-		end := min(start+batchMoveChunkSize, len(presentUIDs))
+	for chunkIdx, start := 0, 0; start < len(presentUIDs); chunkIdx, start = chunkIdx+1, start+BatchMoveChunkSize {
+		end := min(start+BatchMoveChunkSize, len(presentUIDs))
 		chunk := presentUIDs[start:end]
 		remaining := presentUIDs[start:]
 		rest := presentUIDs[end:]
 
-		if s.beforeBatchChunk != nil {
-			s.beforeBatchChunk(chunkIdx, c)
+		if s.beforeChunk != nil {
+			s.beforeChunk(chunkIdx, c)
 		}
 
 		if batchCtx.Err() != nil {
@@ -499,18 +498,18 @@ func (s *Service) moveMessagesChecked(ctx context.Context, accountID string, req
 			if start == 0 {
 				return BatchMoveResult{}, err
 			}
-			markSkipped(remaining, moveResponseError(err))
+			markSkipped(remaining, MoveResponseError(err))
 			break
 		}
 
 		// Pre-write disconnect check: reconnect at most once and re-verify LIST + SELECT + UIDVALIDITY.
-		if ended(c) {
-			s.discard(a.ID.String(), c)
+		if Ended(c) {
+			s.imap.Discard(a.ID.String(), c)
 			if err := reconnectBeforeChunk(); err != nil {
 				if start == 0 {
 					return BatchMoveResult{}, err
 				}
-				markSkipped(remaining, moveResponseError(err))
+				markSkipped(remaining, MoveResponseError(err))
 				break
 			}
 		}
@@ -568,42 +567,23 @@ func (s *Service) moveMessagesChecked(ctx context.Context, accountID string, req
 
 		// Seal this chunk immediately so a late goroutine step cannot issue STORE/EXPUNGE after timeout/cancel.
 		prev := chunkPhase.Swap(moveStopped)
-		if timed || connEnded(c, chunkErr) {
-			s.discard(a.ID.String(), c)
+		if timed || ConnEnded(c, chunkErr) {
+			s.imap.Discard(a.ID.String(), c)
 		}
-		switch prev {
-		case movePreparing:
+		if prev == movePreparing {
 			if start == 0 {
 				return BatchMoveResult{}, chunkErr
 			}
-			markSkipped(remaining, moveResponseError(chunkErr))
-		case moveNative:
-			var response *imap.Error
-			if errors.As(chunkErr, &response) && response.Type == imap.StatusResponseTypeBad {
-				markChunkError(chunk, BatchMoveFailed, moveFailed, copyUIDMapping{})
-			} else {
-				markChunkError(chunk, BatchMoveUnknown, moveUnknown, copyUIDMapping{})
-			}
-			markSkipped(rest, nil)
-		case moveCopying:
-			var response *imap.Error
-			if errors.As(chunkErr, &response) && (response.Type == imap.StatusResponseTypeNo || response.Type == imap.StatusResponseTypeBad) {
-				markChunkError(chunk, BatchMoveFailed, moveFailed, copyUIDMapping{})
-			} else {
-				markChunkError(chunk, BatchMoveUnknown, moveUnknown, copyUIDMapping{})
-			}
-			markSkipped(rest, nil)
-		case moveCopied:
-			var partialMap copyUIDMapping
-			if cp := copyDataPtr.Load(); cp != nil {
-				partialMap = mapCopyUIDs(chunk, cp.UIDValidity, cp.SourceUIDs, cp.DestUIDs)
-			}
-			markChunkError(chunk, BatchMovePartial, movePartial, partialMap)
-			markSkipped(rest, nil)
-		default:
-			markChunkError(chunk, BatchMoveUnknown, moveUnknown, copyUIDMapping{})
-			markSkipped(rest, nil)
+			markSkipped(remaining, MoveResponseError(chunkErr))
+			break
 		}
+		status, failure := classifyMoveFailure(prev, chunkErr)
+		var partialMap copyUIDMapping
+		if cp := copyDataPtr.Load(); status == BatchMovePartial && cp != nil {
+			partialMap = mapCopyUIDs(chunk, cp.UIDValidity, cp.SourceUIDs, cp.DestUIDs)
+		}
+		markChunkError(chunk, status, failure, partialMap)
+		markSkipped(rest, MoveError{})
 		break
 	}
 	return result, nil
@@ -622,7 +602,7 @@ func fetchPresentUIDs(ctx context.Context, c *imapclient.Client, uids []uint32) 
 		end := min(start+batchPreviewFetchChunk, len(uids))
 		msgs, err := c.Fetch(uidSetFrom(uids[start:end]), &imap.FetchOptions{UID: true}).Collect()
 		if err != nil {
-			return nil, failedAt("find move source", err)
+			return nil, FailedAt("find move source", err)
 		}
 		for _, m := range msgs {
 			u := uint32(m.UID)
@@ -646,6 +626,8 @@ func moveChunkOnConn(
 	if err := beforeWrite(); err != nil {
 		return copyUIDMapping{}, err
 	}
+	// Wait for each UIDPLUS step. The library fallback pipelines COPY,
+	// STORE and EXPUNGE, which could delete a message after a failed copy.
 	uidSet := uidSetFrom(chunk)
 	if caps.Has(imap.CapMove) {
 		if !phase.CompareAndSwap(movePreparing, moveNative) {
@@ -653,7 +635,7 @@ func moveChunkOnConn(
 		}
 		data, err := c.Move(uidSet, dest).Wait()
 		if err != nil {
-			return copyUIDMapping{}, failedAt("UID MOVE", err)
+			return copyUIDMapping{}, FailedAt("UID MOVE", err)
 		}
 		src, _ := data.SourceUIDs.(imap.UIDSet)
 		dst, _ := data.DestUIDs.(imap.UIDSet)
@@ -664,7 +646,7 @@ func moveChunkOnConn(
 	}
 	data, err := c.Copy(uidSet, dest).Wait()
 	if err != nil {
-		return copyUIDMapping{}, failedAt("UID COPY", err)
+		return copyUIDMapping{}, FailedAt("UID COPY", err)
 	}
 	copyDataPtr.Store(data)
 	if !phase.CompareAndSwap(moveCopying, moveCopied) {
@@ -674,13 +656,13 @@ func moveChunkOnConn(
 		return copyUIDMapping{}, err
 	}
 	if err := c.Store(uidSet, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagDeleted}}, nil).Close(); err != nil {
-		return copyUIDMapping{}, failedAt("UID STORE", err)
+		return copyUIDMapping{}, FailedAt("UID STORE", err)
 	}
 	if err := beforeWrite(); err != nil {
 		return copyUIDMapping{}, err
 	}
 	if err := c.UIDExpunge(uidSet).Close(); err != nil {
-		return copyUIDMapping{}, failedAt("UID EXPUNGE", err)
+		return copyUIDMapping{}, FailedAt("UID EXPUNGE", err)
 	}
 	return mapCopyUIDs(chunk, data.UIDValidity, data.SourceUIDs, data.DestUIDs), nil
 }

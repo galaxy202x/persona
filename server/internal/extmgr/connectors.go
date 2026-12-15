@@ -116,7 +116,15 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 	// Snapshot the authenticated call context before any card waits: Apply may run later under the owner-resolution
 	// or durable-replay context, which carries neither (connector_call_origin.go).
 	origin := snapshotConnectorCallOrigin(ctx)
-	if inSpace(h.askerCwd(by)) { // a space conversation's writes: on the phone each time (hubglue.go inSpace)
+	// The pending write must own its inputs across detachment. Neither the
+	// caller's buffer nor the displayed card can change the approved targets.
+	if isMailAction(name) {
+		args = slices.Clone(args)
+	}
+	// A standing send rule never releases files. Ask about this send first,
+	// then confirm the exact files and recipients in the mail connector.
+	files := mailHasAttachments(name, args)
+	if inSpace(h.askerCwd(by)) || files {
 		ctx = connector.ConfirmEach(ctx)
 	}
 	// The ledger of what went out (sent_ledger.go) is told of the write with this ctx: who asked, and the card the user answered.
@@ -162,8 +170,11 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 		ID: "ix_" + randomHex(6), MachineID: by.machine, SessionID: by.session,
 		Kind: proto.IxPermission, ToolName: name, Summary: summary, Format: prep.Format(), ToolInput: prep.Input(),
 		SessionTitle: "Persona", Cwd: h.askerCwd(by),
-		DecisionClass: class, OutwardWrite: class == proto.DecisionOutward, Private: privacyReview,
+		DecisionClass: class, OutwardWrite: class == proto.DecisionOutward, Private: privacyReview || files,
 		CreatedAt: now, ExpiresAt: now.Add(15 * time.Minute),
+	}
+	if isMailAction(name) {
+		ix.ToolInput = slices.Clone(ix.ToolInput)
 	}
 	var (
 		followRule connector.UserRule
@@ -176,7 +187,7 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 		yes := true
 		ix.AlwaysLabel = clubFollowAlwaysLabel
 		ix.AlwaysHonored = &yes
-	} else if !workspace {
+	} else if !workspace && !files {
 		ix.AutoAllowOptions = h.autoAllowOptions(ctx, by, name, prep.Input(), privacyReview)
 	}
 	confirmEach := connector.ConfirmsEach(ctx)
@@ -206,7 +217,7 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 			if !r.UserAllowed() && !proto.MaintenanceAllowed(ix, r, time.Now()) && !(!privacyReview && !confirmEach && !inSpace(ix.Cwd) && proto.AutonomousAllowed(ix, r, time.Now())) {
 				return "", fmt.Errorf("%w: owner confirmation is required", approval.ErrNotApplied)
 			}
-			if privacyReview && r.Remembered {
+			if (privacyReview || files) && r.Remembered {
 				return "", fmt.Errorf("%w: outbound privacy review requires a fresh owner decision", approval.ErrNotApplied)
 			}
 			// Restore call context values needed by connector execution and sent-ledger recording.

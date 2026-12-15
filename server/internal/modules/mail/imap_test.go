@@ -454,7 +454,7 @@ func TestSentMailboxWithoutListExtended(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	sent, err := s.sentMailbox(ctx, srv.testAccount())
+	sent, err := s.imap().SentMailbox(ctx, srv.testAccount())
 	if err != nil {
 		t.Fatalf("sentMailbox: %v", err)
 	}

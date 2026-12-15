@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	portable "github.com/nwverse/persona/server/extensions/mail"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -182,61 +183,13 @@ func (s *Service) CallRef(ctx context.Context, name string, args json.RawMessage
 
 // callSend is mail_send.
 func (s *Service) callSend(ctx context.Context, args json.RawMessage, approve func(ctx context.Context, summary string, input json.RawMessage) bool) (proto.ToolResult, string) {
-	var req SendRequest
-	summary, err := SendSummary(args)
-	if err == nil {
-		err = json.Unmarshal(args, &req)
+	if approve == nil {
+		return proto.TextResult(i18n.T(i18n.From(ctx), "mail-errors.send_approval_required"), true), ""
 	}
-	if err != nil {
-		return proto.TextResult(err.Error(), true), ""
-	}
-	if approve != nil && !approve(ctx, summary, args) {
-		return proto.TextResult("The user declined to send this email.", true), ""
-	}
-	messageID, err := s.SendMessage(ctx, req)
-	if err != nil {
-		return proto.TextResult(err.Error(), true), ""
-	}
-	return proto.TextResult("Mail sent to "+formatSendRecipients(req)+".", false), messageID
+	return s.sendTool(ctx, args, approve, approve)
 }
 
-// SendSummary is mail_send's arguments as the approval card says them, or why they are not mail_send's.
-func SendSummary(args json.RawMessage) (string, error) {
-	var req SendRequest
-	if err := json.Unmarshal(args, &req); err != nil {
-		return "", errors.New("invalid arguments: " + err.Error())
-	}
-	if len(req.To) == 0 && len(req.Cc) == 0 && len(req.Bcc) == 0 {
-		return "", errors.New("mail: no recipients")
-	}
-	return fmt.Sprintf("Send mail to %s: %s", formatSendRecipients(req), req.Subject), nil
-}
-
-func formatSendRecipients(req SendRequest) string {
-	var parts []string
-	if len(req.To) > 0 {
-		parts = append(parts, formatAddresses(req.To))
-	}
-	if len(req.Cc) > 0 {
-		parts = append(parts, "cc: "+formatAddresses(req.Cc))
-	}
-	if len(req.Bcc) > 0 {
-		parts = append(parts, "bcc: "+formatAddresses(req.Bcc))
-	}
-	return strings.Join(parts, "; ")
-}
-
-func formatAddresses(addrs []Address) string {
-	parts := make([]string, 0, len(addrs))
-	for _, a := range addrs {
-		if a.Name != "" {
-			parts = append(parts, fmt.Sprintf("%s <%s>", a.Name, a.Email))
-		} else {
-			parts = append(parts, a.Email)
-		}
-	}
-	return strings.Join(parts, ", ")
-}
+func formatAddresses(addrs []Address) string { return portable.FormatAddresses(addrs) }
 
 func wrapIDs(ids []string) []string {
 	out := make([]string, len(ids))

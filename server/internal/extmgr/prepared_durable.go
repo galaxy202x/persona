@@ -247,6 +247,9 @@ func (h *Manager) executeDurableConnector(ctx context.Context, d approval.Durabl
 		}
 		applyCtx = context.WithValue(applyCtx, mailMoveKey{}, &mailMoveCall{apply: freshMove, summary: freshSummary})
 	case mailwire.ToolSend:
+		if mailHasAttachments(d.ToolName(), d.CanonicalArgs()) && (!meta.ConfirmEach || !r.UserAllowed() || r.Remembered) {
+			return "", fmt.Errorf("%w: fresh approval required for attachments", approval.ErrNotApplied)
+		}
 		if h.mail == nil {
 			return "", fmt.Errorf("%w: mail is not available", approval.ErrNotApplied)
 		}

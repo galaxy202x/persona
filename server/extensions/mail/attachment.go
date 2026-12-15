@@ -147,6 +147,15 @@ var (
 	errAttachmentNotFound = errors.New("attachment not found")
 )
 
+func attachmentIndex(id string) (int, error) {
+	indexText, digest, ok := strings.Cut(id, "-")
+	index, parseErr := strconv.Atoi(indexText)
+	if !ok || parseErr != nil || index < 1 || len(digest) != 64 {
+		return 0, errors.New("invalid attachment id")
+	}
+	return index, nil
+}
+
 // ReadAttachment gives read a verified, seekable attachment for the duration
 // of the call. The historical digest identifies a part, never an account.
 // Resolve and authorize the requested mailbox before using that digest.
@@ -161,10 +170,9 @@ func (s *IMAP) ReadAttachment(ctx context.Context, accountID string, uid uint32,
 	if accountID == "" || a.ID.String() != accountID {
 		return Attachment{}, errAttachmentNotFound
 	}
-	indexText, digest, ok := strings.Cut(id, "-")
-	index, parseErr := strconv.Atoi(indexText)
-	if !ok || parseErr != nil || index < 1 || len(digest) != 64 {
-		return Attachment{}, errors.New("invalid attachment id")
+	index, err := attachmentIndex(id)
+	if err != nil {
+		return Attachment{}, err
 	}
 	if mailbox == "" {
 		mailbox = "INBOX"

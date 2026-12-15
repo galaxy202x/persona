@@ -13,6 +13,8 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
+
+	portable "github.com/nwverse/persona/server/extensions/mail"
 )
 
 // fakeClock is a settable s.now.
@@ -539,7 +541,7 @@ func TestSweepDoesNotInterruptInFlightMoveAndBatchMove(t *testing.T) {
 
 	t.Run("batch_move", func(t *testing.T) {
 		srv, s := moveServer(t, imap.CapMove, imap.CapUIDPlus)
-		uids, validity := appendBatchMessages(t, srv, "INBOX", batchMoveChunkSize+1)
+		uids, validity := appendBatchMessages(t, srv, "INBOX", portable.BatchMoveChunkSize+1)
 
 		clock := &fakeClock{t: time.Now()}
 		s.now = clock.now

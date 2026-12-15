@@ -116,8 +116,6 @@ func (s *Service) releaseAccount(id string, l accountLock, used bool) {
 	s.imap().ReleaseAccount(id, portable.AccountLock(l), used)
 }
 
-func (s *Service) discard(id string, c *imapclient.Client) string { return s.imap().Discard(id, c) }
-
 // dropConn removes the cached connection for an account, closing it.
 func (s *Service) dropConn(id string) {
 	s.mu.Lock()
@@ -134,16 +132,9 @@ const connTries = portable.ConnTries
 type stepError = portable.StepError
 
 var (
-	failedAt     = portable.FailedAt
-	ended        = portable.Ended
-	connEnded    = portable.ConnEnded
-	isConnError  = portable.IsConnError
-	networkError = portable.NetworkError
+	ended       = portable.Ended
+	isConnError = portable.IsConnError
 )
-
-func logTry(account, op, step string, try, maxTries int, retry bool, err error, why string) {
-	portable.LogTry(logf, account, op, step, try, maxTries, retry, err, why)
-}
 
 func (s *Service) withConn(ctx context.Context, a *MailAccount, op string, fn func(*imapclient.Client) error) error {
 	return s.withConnAtRetry(ctx, a, op, func(c *imapclient.Client, _ time.Time) error { return fn(c) }, nil)

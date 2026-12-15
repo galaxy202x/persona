@@ -41,5 +41,3 @@ func listOptions(caps imap.CapSet, status *imap.StatusOptions) *imap.ListOptions
 }
 
 var roleOf = portable.RoleOf
-var hasAttr = portable.HasAttr
-var firstAddress = portable.FirstAddress

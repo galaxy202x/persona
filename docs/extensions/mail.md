@@ -25,6 +25,21 @@ Gmail uses "Sign In with Google" (OAuth2 + XOAUTH2) and additionally supports se
 HTTP routes and JSON fields match the "Mail API" section of `docs/protocol/protocol.md` exactly; passwords never appear in responses
 (`json:"-"` + a separate storage file).
 
+## Send and move approvals
+
+For people sending or organizing mail through an Agent, the host owns confirmation, account access and receipts.
+The Mail extension builds the preview and MIME message and runs the protocol commands. A plain send keeps its
+existing connector rules. A move pins the source, UID validity, approved UIDs and resolved destination before writing.
+
+The optional `mail_send` field `attachments` takes references from `mail_read` on the sending account. Each entry
+includes `account_id`, `mailbox`, `uid`, `attachment_id` and `filename`. The owner confirms the send and then the
+files with all recipients, including blind copies. A standing rule cannot approve the files. The extension checks
+the original part number, digest and filename and limits the combined decoded size to 25 MiB. Approval records
+hold references only. The HTTP send request is unchanged.
+
+If SMTP stops answering during submission, `maybe_sent` includes the generated Message-ID for checking delivery.
+Keep the original approval consumed. A positive final DATA reply means delivery succeeded even if QUIT disconnects.
+
 ## Gmail: Sign In with Google (OAuth2 + XOAUTH2)
 
 Google no longer lets third-party clients sign in to Gmail with the Google account password (Help Center, "Add Gmail to another email client": use
