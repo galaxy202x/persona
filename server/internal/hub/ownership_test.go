@@ -162,7 +162,10 @@ func TestModelOverrideWritesRelayToTheExplicitCapableManager(t *testing.T) {
 func TestExecutionRoutesByMachineOwner(t *testing.T) {
 	const owner, def = "m-0a0b0c", "m-0d0e0f"
 	h := newTestHub(t)
-	h.cfg.Machines = []MachineConfig{{ID: "box", Name: "box", Kind: "local"}}
+	h.cfg.Machines = []MachineConfig{
+		{ID: "box", Name: "box", Kind: "local"},
+		{ID: "other", Name: "other", Kind: "local"},
+	}
 	h.bus.idents = newMemManagerStore()
 	srv := serveTestBusHub(t, h)
 	for _, id := range []string{assistantwire.AssistantID, owner, def} {
@@ -217,6 +220,40 @@ func TestExecutionRoutesByMachineOwner(t *testing.T) {
 			_, query, _ := strings.Cut(tc.path, "?")
 			if resp.StatusCode != http.StatusOK || got["who"] != tc.want || got["query"] != query || got["body"] != tc.body {
 				t.Fatalf("got %d %v, want manager %q with query %q and body %q", resp.StatusCode, got, tc.want, query, tc.body)
+			}
+		})
+	}
+
+	// Exercise the relay with an authenticated extension principal independently of the public route scopes.
+	mux := http.NewServeMux()
+	h.assistantRoutesRelayed(mux)
+	ext := principal{Role: roleExtension, Extension: "example", Manager: owner}
+	for _, tc := range []struct {
+		name, method, path, body string
+		want                     int
+	}{
+		{"validate own computer", "POST", validate, check, http.StatusOK},
+		{"validate other computer", "POST", validate, `{"machine":"other"}`, http.StatusForbidden},
+		{"catalog own computer", "GET", catalog + "?machine=box", "", http.StatusOK},
+		{"catalog other computer", "GET", catalog + "?machine=other", "", http.StatusForbidden},
+		{"catalog no computer", "GET", catalog, "", http.StatusOK},
+	} {
+		t.Run("extension/"+tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			r = r.WithContext(context.WithValue(r.Context(), principalKey{}, ext))
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, r)
+			var got map[string]any
+			requireNoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+			if w.Code != tc.want {
+				t.Fatalf("got %d %v, want %d", w.Code, got, tc.want)
+			}
+			if tc.want == http.StatusForbidden {
+				if got["code"] != codeOtherManager {
+					t.Fatalf("got %v, want %s", got, codeOtherManager)
+				}
+			} else if got["who"] != owner {
+				t.Fatalf("got %v, want extension's manager %q", got, owner)
 			}
 		})
 	}
