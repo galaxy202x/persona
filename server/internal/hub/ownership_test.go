@@ -159,6 +159,69 @@ func TestModelOverrideWritesRelayToTheExplicitCapableManager(t *testing.T) {
 	}
 }
 
+func TestExecutionRoutesByMachineOwner(t *testing.T) {
+	const owner, def = "m-0a0b0c", "m-0d0e0f"
+	h := newTestHub(t)
+	h.cfg.Machines = []MachineConfig{{ID: "box", Name: "box", Kind: "local"}}
+	h.bus.idents = newMemManagerStore()
+	srv := serveTestBusHub(t, h)
+	for _, id := range []string{assistantwire.AssistantID, owner, def} {
+		connectGuardManager(t, h, srv.URL, id, func(method string, raw json.RawMessage) (any, error) {
+			if method != assistantwire.MethodHTTP {
+				return map[string]any{}, nil
+			}
+			var req assistantwire.HTTPRequest
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, err
+			}
+			body, err := json.Marshal(map[string]string{"who": id, "query": req.Query, "body": string(req.Body)})
+			return assistantwire.HTTPResponse{Status: http.StatusOK, Body: body}, err
+		})
+	}
+	_, err := h.moveMachine(t.Context(), "box", owner)
+	requireNoError(t, err)
+	// Keep the default distinct from the carrier so a guessed owner for an unknown machine fails the test.
+	requireNoError(t, h.managerStore().PutSetting(t.Context(), managerDefaultKey, def))
+	h.ownersChanged()
+
+	const validate = "/api/v1/execution/validate"
+	const catalog = "/api/v1/execution/catalog"
+	const check = `{"spec":{"runtime":"claude"}, "machine":"box","purpose":"assistant"}`
+	for _, tc := range []struct {
+		name, method, path, body, header, want string
+	}{
+		{"validate owner", "POST", validate, check, "", owner},
+		{"catalog owner", "GET", catalog + "?machine=box&purpose=assistant", "", "", owner},
+		{"validate header", "POST", validate, check, assistantwire.AssistantID, assistantwire.AssistantID},
+		{"catalog header", "GET", catalog + "?machine=box&manager=" + owner, "", def, def},
+		{"validate manager query", "POST", validate + "?manager=" + def, check, "", def},
+		{"catalog manager query", "GET", catalog + "?machine=box&manager=" + def, "", "", def},
+		{"validate no machine", "POST", validate, `{"spec":{"runtime":"claude"}}`, "", def},
+		{"catalog no machine", "GET", catalog, "", "", def},
+		{"validate unknown", "POST", validate, `{"machine":"missing"}`, "", def},
+		{"catalog unknown", "GET", catalog + "?machine=missing", "", "", def},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := http.NewRequestWithContext(t.Context(), tc.method, srv.URL+tc.path, strings.NewReader(tc.body))
+			requireNoError(t, err)
+			r.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+			r.Header.Set("Content-Type", "application/json")
+			if tc.header != "" {
+				r.Header.Set(ManagerHeader, tc.header)
+			}
+			resp, err := srv.Client().Do(r)
+			requireNoError(t, err)
+			defer resp.Body.Close()
+			var got map[string]string
+			requireNoError(t, json.NewDecoder(resp.Body).Decode(&got))
+			_, query, _ := strings.Cut(tc.path, "?")
+			if resp.StatusCode != http.StatusOK || got["who"] != tc.want || got["query"] != query || got["body"] != tc.body {
+				t.Fatalf("got %d %v, want manager %q with query %q and body %q", resp.StatusCode, got, tc.want, query, tc.body)
+			}
+		})
+	}
+}
+
 // With two managers on the bus, a request goes to the manager its thing belongs to, or the one it names, else the
 // default; lists merge both, each item stamped; an offline owner is 503, an unknown one 404.
 func TestOwnershipRoutesByManager(t *testing.T) {

@@ -157,6 +157,8 @@ func (h *Hub) assistantRoutesRelayed(api *http.ServeMux) {
 			// The selected/default manager owns the direction book. Its 404 for a session on another
 			// manager's computer is the route's contract, not a reason to relay to that computer's manager.
 			by = h.byRequest
+		case pattern == "POST /api/v1/execution/validate" || pattern == "GET /api/v1/execution/catalog":
+			by = h.byExecutionMachine
 		case strings.Contains(pattern, "/machines/{mid}/"):
 			by = h.byMachine
 		case strings.Contains(pattern, "/sessions/{mid}/{sid}/") || strings.Contains(pattern, "/assistant/conversations/{mid}/{sid}/"):
