@@ -1,10 +1,12 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -379,6 +381,40 @@ func (h *Hub) byMachine(r *http.Request) (string, error) {
 		mid = r.PathValue("id")
 	}
 	return h.extensionsOwn(r, h.machineOwner(mid))
+}
+
+// Execution checks follow a known computer only when the caller has not selected a manager.
+// An unknown computer must still reach the default manager, which can differ from the carrier.
+func (h *Hub) byExecutionMachine(r *http.Request) (string, error) {
+	id, err := impliedManager(r)
+	if err != nil {
+		return "", err
+	}
+	if id != "" {
+		return h.managerOrDefault(r.Context(), id)
+	}
+	var mid string
+	if r.Method == http.MethodPost {
+		// Peek within the manager's validation limit and replay every byte, including decoder read-ahead.
+		var prefix bytes.Buffer
+		var in proto.ExecutionValidateRequest
+		dec := json.NewDecoder(io.TeeReader(io.LimitReader(r.Body, 1<<14), &prefix))
+		if dec.Decode(&in) == nil {
+			mid = in.Machine
+		}
+		r.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(&prefix, r.Body), r.Body}
+	} else {
+		mid = r.URL.Query().Get("machine")
+	}
+	if mid = strings.TrimSpace(mid); mid != "" {
+		if owner, known := h.entryOwnerKnown(mid); known {
+			return owner, nil
+		}
+	}
+	return h.defaultOwner(r.Context()), nil
 }
 
 // bySession: the request's session ({mid}/{sid}); an extension's token, only its own manager's.
