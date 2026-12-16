@@ -383,6 +383,9 @@ func (h *Hub) byMachine(r *http.Request) (string, error) {
 	return h.extensionsOwn(r, h.machineOwner(mid))
 }
 
+// executionBodyError lets owner report a failed peek just as the relay reports a failed body read.
+type executionBodyError struct{ error }
+
 // Execution checks follow a known computer only when the caller has not selected a manager.
 // An unknown computer must still reach the default manager, which can differ from the carrier.
 func (h *Hub) byExecutionMachine(r *http.Request) (string, error) {
@@ -396,22 +399,29 @@ func (h *Hub) byExecutionMachine(r *http.Request) (string, error) {
 	}
 	var mid string
 	if r.Method == http.MethodPost {
-		// Peek within the manager's validation limit and replay every byte, including decoder read-ahead.
-		var prefix bytes.Buffer
+		// Read within the manager's validation limit. A read error must not turn into EOF on replay.
+		prefix, err := io.ReadAll(io.LimitReader(r.Body, 1<<14))
+		if err != nil {
+			return "", executionBodyError{err}
+		}
 		var in proto.ExecutionValidateRequest
-		dec := json.NewDecoder(io.TeeReader(io.LimitReader(r.Body, 1<<14), &prefix))
-		if dec.Decode(&in) == nil {
+		if json.NewDecoder(bytes.NewReader(prefix)).Decode(&in) == nil {
 			mid = in.Machine
 		}
 		r.Body = struct {
 			io.Reader
 			io.Closer
-		}{io.MultiReader(&prefix, r.Body), r.Body}
+		}{io.MultiReader(bytes.NewReader(prefix), r.Body), r.Body}
 	} else {
 		mid = r.URL.Query().Get("machine")
 	}
 	if mid = strings.TrimSpace(mid); mid != "" {
-		if owner, known := h.entryOwnerKnown(mid); known {
+		owner, known := h.entryOwnerKnown(mid)
+		if owner == unknownMachineOwner {
+			return "", errOwnersUnknown
+		}
+		// A mesh member's computer can be in the fleet without an entry. Its owner is the carrier.
+		if known || h.localMachine(mid) != nil {
 			return h.extensionsOwn(r, owner)
 		}
 	}
@@ -575,7 +585,13 @@ func (h *Hub) byTodo(r *http.Request) (string, error) {
 // owner resolves r's manager with by and answers routing errors before forwarding.
 func (h *Hub) owner(w http.ResponseWriter, r *http.Request, by ownerOf) (string, bool) {
 	id, err := by(r)
+	if e, ok := err.(executionBodyError); ok {
+		writeBodyErr(w, e.error, e.error)
+		return "", false
+	}
 	switch {
+	case errors.Is(err, errOwnersUnknown):
+		writeErrCode(w, http.StatusServiceUnavailable, "owners_unknown", err)
 	case errors.Is(err, errInvalidManager):
 		writeErrCode(w, http.StatusBadRequest, "invalid_manager", err)
 	case errors.Is(err, errOtherManager):

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -186,6 +187,9 @@ func TestExecutionRoutesByMachineOwner(t *testing.T) {
 	// Keep the default distinct from the carrier so a guessed owner for an unknown machine fails the test.
 	requireNoError(t, h.managerStore().PutSetting(t.Context(), managerDefaultKey, def))
 	h.ownersChanged()
+	h.applyDeviceStatesFrom(assistantwire.AssistantID, devicewire.States{Machines: []devicewire.State{{
+		Machine: proto.Machine{ID: "member", Name: "member", Online: true}, Connected: true, Derived: true,
+	}}})
 
 	const validate = "/api/v1/execution/validate"
 	const catalog = "/api/v1/execution/catalog"
@@ -195,14 +199,18 @@ func TestExecutionRoutesByMachineOwner(t *testing.T) {
 	}{
 		{"validate owner", "POST", validate, check, "", owner},
 		{"catalog owner", "GET", catalog + "?machine=box&purpose=assistant", "", "", owner},
+		{"validate mesh member", "POST", validate, `{"machine":"member"}`, "", assistantwire.AssistantID},
+		{"catalog mesh member", "GET", catalog + "?machine=member", "", "", assistantwire.AssistantID},
 		{"validate header", "POST", validate, check, assistantwire.AssistantID, assistantwire.AssistantID},
 		{"catalog header", "GET", catalog + "?machine=box&manager=" + owner, "", def, def},
-		{"validate manager query", "POST", validate + "?manager=" + def, check, "", def},
-		{"catalog manager query", "GET", catalog + "?machine=box&manager=" + def, "", "", def},
+		{"validate manager query", "POST", validate + "?manager=" + assistantwire.AssistantID, check, "", assistantwire.AssistantID},
+		{"catalog manager query", "GET", catalog + "?machine=box&manager=" + assistantwire.AssistantID, "", "", assistantwire.AssistantID},
 		{"validate no machine", "POST", validate, `{"spec":{"runtime":"claude"}}`, "", def},
 		{"catalog no machine", "GET", catalog, "", "", def},
 		{"validate unknown", "POST", validate, `{"machine":"missing"}`, "", def},
 		{"catalog unknown", "GET", catalog + "?machine=missing", "", "", def},
+		{"validate invalid JSON", "POST", validate, `{"machine":"box",`, "", def},
+		{"validate beyond peek limit", "POST", validate, strings.Repeat(" ", 1<<14) + check, "", def},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, err := http.NewRequestWithContext(t.Context(), tc.method, srv.URL+tc.path, strings.NewReader(tc.body))
@@ -236,6 +244,7 @@ func TestExecutionRoutesByMachineOwner(t *testing.T) {
 		{"validate other computer", "POST", validate, `{"machine":"other"}`, http.StatusForbidden},
 		{"catalog own computer", "GET", catalog + "?machine=box", "", http.StatusOK},
 		{"catalog other computer", "GET", catalog + "?machine=other", "", http.StatusForbidden},
+		{"catalog mesh member", "GET", catalog + "?machine=member", "", http.StatusForbidden},
 		{"catalog no computer", "GET", catalog, "", http.StatusOK},
 	} {
 		t.Run("extension/"+tc.name, func(t *testing.T) {
@@ -256,6 +265,53 @@ func TestExecutionRoutesByMachineOwner(t *testing.T) {
 				t.Fatalf("got %v, want extension's manager %q", got, owner)
 			}
 		})
+	}
+}
+
+func TestExecutionRoutesRejectUnreadableInput(t *testing.T) {
+	h := newTestHub(t)
+	h.cfg.Machines = []MachineConfig{{ID: "box", Name: "box", Kind: "local", OwnerRequired: true}}
+	h.bus.idents = newMemManagerStore()
+	srv := serveTestBusHub(t, h)
+	manager := connectFakeManager(t, h, srv, assistantwire.AssistantID)
+	mux := http.NewServeMux()
+	h.assistantRoutesRelayed(mux)
+
+	const validate = "/api/v1/execution/validate"
+	for _, state := range []string{"missing", "failed"} {
+		if state == "failed" {
+			// A failed refresh must withhold even a previously assigned computer.
+			h.devices.mu.Lock()
+			h.devices.assign = map[string]string{"box": assistantwire.AssistantID}
+			h.devices.assignFailed = true
+			h.devices.mu.Unlock()
+		}
+		for _, r := range []*http.Request{
+			httptest.NewRequest("POST", validate, strings.NewReader(`{"machine":"box"}`)),
+			httptest.NewRequest("GET", "/api/v1/execution/catalog?machine=box", nil),
+		} {
+			t.Run(state+"/"+r.Method, func(t *testing.T) {
+				w := httptest.NewRecorder()
+				mux.ServeHTTP(w, r)
+				if w.Code != http.StatusServiceUnavailable || errorCodeOf(w.Body.Bytes()) != "owners_unknown" {
+					t.Fatalf("got %d %s, want 503 owners_unknown", w.Code, w.Body)
+				}
+			})
+		}
+	}
+	t.Run("body read error", func(t *testing.T) {
+		// The second read fails once. Retrying it would turn a truncated body into a clean EOF.
+		r := httptest.NewRequest("POST", validate, iotest.TimeoutReader(strings.NewReader(`{"machine":`)))
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("got %d %s, want 400", w.Code, w.Body)
+		}
+	})
+	select {
+	case got := <-manager.got:
+		t.Fatalf("unexpected relay to the default manager: %s", got)
+	default:
 	}
 }
 
