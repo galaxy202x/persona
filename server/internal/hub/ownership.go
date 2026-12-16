@@ -390,7 +390,8 @@ func (h *Hub) byExecutionMachine(r *http.Request) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if id != "" {
+	// An extension's implied manager limits which computers it can ask about.
+	if id != "" && extensionManager(r) == "" {
 		return h.managerOrDefault(r.Context(), id)
 	}
 	var mid string
@@ -411,10 +412,10 @@ func (h *Hub) byExecutionMachine(r *http.Request) (string, error) {
 	}
 	if mid = strings.TrimSpace(mid); mid != "" {
 		if owner, known := h.entryOwnerKnown(mid); known {
-			return owner, nil
+			return h.extensionsOwn(r, owner)
 		}
 	}
-	return h.defaultOwner(r.Context()), nil
+	return h.managerOrDefault(r.Context(), id)
 }
 
 // bySession: the request's session ({mid}/{sid}); an extension's token, only its own manager's.
