@@ -585,8 +585,9 @@ func (h *Hub) byTodo(r *http.Request) (string, error) {
 // owner resolves r's manager with by and answers routing errors before forwarding.
 func (h *Hub) owner(w http.ResponseWriter, r *http.Request, by ownerOf) (string, bool) {
 	id, err := by(r)
-	if e, ok := err.(executionBodyError); ok {
-		writeBodyErr(w, e.error, e.error)
+	var be executionBodyError
+	if errors.As(err, &be) {
+		writeBodyErr(w, be.error, be.error)
 		return "", false
 	}
 	switch {
