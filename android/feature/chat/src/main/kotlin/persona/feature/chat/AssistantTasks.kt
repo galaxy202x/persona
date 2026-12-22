@@ -57,11 +57,13 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import persona.core.contracts.AgentState
 import persona.core.contracts.FeedItem
+import persona.core.contracts.Interaction
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.TaskPlan
 import persona.core.contracts.Todo
 import persona.core.contracts.draftPlaceholder
+import persona.core.contracts.parseTime
 import persona.core.designsystem.DayLine
 import persona.core.designsystem.JButton
 import persona.core.designsystem.JButtonKind
@@ -793,22 +795,121 @@ private fun ReceiptSummary(md: String) {
 
 internal enum class InterruptedReceiptMode { Open, Resumed, Finished }
 
+internal fun FeedItem.receiptSessionKey(): SessionKey? {
+    val machineId = field("machine_id")?.trim().orEmpty()
+    val sessionId = field("session_id")?.trim().orEmpty()
+    return if (machineId.isNotEmpty() && sessionId.isNotEmpty()) SessionKey(machineId, sessionId) else null
+}
+
+private fun Session.activityInstant(): Instant? =
+    parseTime(updatedAt) ?: parseTime(stateSince)
+
+private fun Session.isStaleBefore(receiptAt: Instant?): Boolean {
+    if (receiptAt == null) return false
+    val at = activityInstant() ?: return false
+    return !at.isAfter(receiptAt)
+}
+
+private fun Session.workingAfter(receiptAt: Instant?): Boolean {
+    if (receiptAt == null) return true
+    val started = parseTime(stateSince) ?: parseTime(updatedAt) ?: return false
+    return started.isAfter(receiptAt)
+}
+
+internal fun interruptedReceiptCut(
+    item: FeedItem,
+    agents: List<Session>,
+    loadedByKey: Map<SessionKey, Session>,
+    lead: Session?,
+): Interruption? {
+    val receiptKey = item.receiptSessionKey()
+    if (receiptKey != null) {
+        // Prefer the exact session named by the receipt (#10465); never borrow an unrelated session's error or
+        // non-continuable status when this receipt's session is recoverable or not yet loaded locally.
+        return loadedByKey[receiptKey]?.let { Interruption.of(it) }
+    }
+    return Interruption.of(lead) ?: agents.firstNotNullOfOrNull { Interruption.of(it) }
+}
+
 internal fun interruptedReceiptMode(
     item: FeedItem,
     todo: Todo?,
     state: TaskState?,
     stillInterrupted: Boolean,
-    hasWorkingAgent: Boolean = false,
+    agents: List<Session> = emptyList(),
+    loadedByKey: Map<SessionKey, Session> = emptyMap(),
+    pendingCards: Map<SessionKey, List<Interaction>> = emptyMap(),
 ): InterruptedReceiptMode {
     if (todo == null) return InterruptedReceiptMode.Open
+    if (state == TaskState.Done) return InterruptedReceiptMode.Finished
+
+    val resolutionPending = item.field("resolution") == "pending"
+    val silent = item.field("cause") in silentCauses
+    val receiptKey = item.receiptSessionKey()
+    val receiptAt = parseTime(item.at)
+    val matchedLoaded = receiptKey?.let { loadedByKey[it] }
+
+    val newLinkedAfterReceipt = receiptAt != null && todo.activeAgents.any { a ->
+        a.dismissedAt == null && a.key != receiptKey && parseTime(a.linkedAt)?.isAfter(receiptAt) == true
+    }
+
+    fun isWorking(session: Session): Boolean =
+        todoAgentState(session.key, session, pendingCards) == AgentState.Working
+
+    val matchedWorking = matchedLoaded != null && isWorking(matchedLoaded) && !matchedLoaded.isStaleBefore(receiptAt)
+    val otherWorkingAfterReceipt = receiptAt != null && agents.any { session ->
+        session.key != receiptKey &&
+            loadedByKey[session.key] != null &&
+            isWorking(session) &&
+            session.workingAfter(receiptAt)
+    }
+
+    // Explicit post-receipt resumption on the target session or a newly started/linked session (interruptions.go:298).
+    if (matchedWorking || otherWorkingAfterReceipt || newLinkedAfterReceipt) {
+        return InterruptedReceiptMode.Resumed
+    }
+
+    // When the receipt names a specific session (#10465), judge its interruption state directly rather than letting
+    // pre-existing work on another session or unloaded session details collapse it to Resumed.
+    if (receiptKey != null) {
+        if (matchedLoaded == null) {
+            return if (resolutionPending || stillInterrupted) InterruptedReceiptMode.Open else InterruptedReceiptMode.Resumed
+        }
+        if (matchedLoaded.interrupted && todo.supervision?.state != "parked") {
+            return InterruptedReceiptMode.Open
+        }
+        if (resolutionPending) {
+            // A turn with no output the hub still has pending (#10187): stays open until resolved or worked/finished.
+            if (silent) return InterruptedReceiptMode.Open
+            // A pending non-silent interruption stays open while the loaded session snapshot predates (or matches)
+            // the receipt; once the session advances past the receipt without an error, it has resumed.
+            val activityAt = matchedLoaded.activityInstant()
+            if (receiptAt == null || activityAt == null || !activityAt.isAfter(receiptAt)) {
+                return InterruptedReceiptMode.Open
+            }
+        }
+        return InterruptedReceiptMode.Resumed
+    }
+
+    // Legacy receipts without machine_id/session_id:
     if (stillInterrupted) return InterruptedReceiptMode.Open
-    // A turn with no output the hub still has pending (#10187): the hub's resolution says when it went on (it is sent
-    // again then), so its own sentence stands, not "resumed", unless the task is seen working or done here. The rows of
-    // the task's other Agents (or an offline stand-in for a missing one) say nothing of it.
-    val pendingSilent = item.field("resolution") == "pending" && item.field("cause") in silentCauses &&
-        state != TaskState.Working && state != TaskState.Done && !hasWorkingAgent
-    if (pendingSilent) return InterruptedReceiptMode.Open
-    return if (state == TaskState.Done) InterruptedReceiptMode.Finished else InterruptedReceiptMode.Resumed
+    if (resolutionPending) {
+        val anyLoaded = agents.any { loadedByKey[it.key] != null }
+        if (!anyLoaded) return InterruptedReceiptMode.Open
+        if (silent) {
+            val anyWorking = agents.any {
+                loadedByKey[it.key] != null && isWorking(it) && (receiptAt == null || it.workingAfter(receiptAt))
+            }
+            if (!anyWorking && (receiptAt != null || state != TaskState.Working)) return InterruptedReceiptMode.Open
+        } else if (receiptAt != null) {
+            val anyAdvanced = agents.any { session ->
+                val loaded = loadedByKey[session.key] ?: return@any false
+                !loaded.interrupted && loaded.activityInstant()?.isAfter(receiptAt) == true
+            }
+            if (!anyAdvanced) return InterruptedReceiptMode.Open
+        }
+    }
+    return InterruptedReceiptMode.Resumed
 }
 
 /** A task the model service cut off (#1516): red, why in words, "Continue" while it is still cut off; once its agent went on,
@@ -818,11 +919,11 @@ private fun InterruptedReceipt(item: FeedItem, host: AssistantTaskHost, todos: L
     val todo = todos.firstOrNull { it.id == item.ref }
     val title = receiptTitle(item, todo) ?: stringResource(R.string.chat_tasks_default_title)
     val pendingCards = remember(host.pending) { indexPendingCards(host.pending) }
-    val agents = todo?.let { host.tasks.agentsOf(it, host.sessions) }.orEmpty()
+    val loadedByKey = host.tasks.loadedSessionsByKey(host.sessions)
+    val agents = todo?.let { host.tasks.agentsOf(it, loadedByKey) }.orEmpty()
     val state = todo?.let { host.tasks.stateOfAgents(it, agents, host.pending) }
     val stillInterrupted = todo != null && host.tasks.isInterruptedAgents(todo, agents, host.pending)
-    val hasWorkingAgent = agents.any { todoAgentState(it.key, it, pendingCards) == AgentState.Working }
-    when (val mode = interruptedReceiptMode(item, todo, state, stillInterrupted, hasWorkingAgent)) {
+    when (val mode = interruptedReceiptMode(item, todo, state, stillInterrupted, agents, loadedByKey, pendingCards)) {
         InterruptedReceiptMode.Finished, InterruptedReceiptMode.Resumed -> {
             if (todo != null) {
                 val finished = mode == InterruptedReceiptMode.Finished
@@ -839,10 +940,8 @@ private fun InterruptedReceipt(item: FeedItem, host: AssistantTaskHost, todos: L
         InterruptedReceiptMode.Open -> Unit
     }
     val busy by host.tasks.busy.collectAsStateWithLifecycle()
-    val cut = todo?.let {
-        Interruption.of(host.tasks.leadOfAgents(agents, host.pending))
-            ?: agents.firstNotNullOfOrNull { agent -> Interruption.of(agent) }
-    }
+    val lead = todo?.let { host.tasks.leadOfAgents(agents, host.pending) }
+    val cut = todo?.let { interruptedReceiptCut(item, agents, loadedByKey, lead) }
     val reason = cut?.reason ?: ApiErrorInfo.parse(item.field("error") ?: item.field("summary"))?.reason
     // A turn with no output (#10187): the hub's own sentence, from the lead's row, or the receipt's (its cause says so)
     // when the row is not at hand: never "Model service error".

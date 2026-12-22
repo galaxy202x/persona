@@ -19,6 +19,7 @@ import persona.core.contracts.TaskPlan
 import persona.core.contracts.Todo
 import persona.core.contracts.canonicalMcpToolName
 import persona.core.contracts.draftPlaceholder
+import persona.core.contracts.generated.TodoLineArg
 import persona.core.contracts.generated.TodoListSection
 import persona.core.contracts.generated.TodoReason
 import persona.core.contracts.parseTime
@@ -80,10 +81,11 @@ enum class TaskState(val label: CoreText, val rank: Int) {
             interrupted: Boolean = false,
             waiting: Boolean = false,
             supervisorWork: Boolean = false,
+            nowMs: Long = System.currentTimeMillis(),
         ): TaskState = when {
             todo.doneAt != null && !todo.startError.isNullOrBlank() -> Failed
             todo.doneAt != null -> Done
-            AgentState.NeedsYou in agents || todo.needsOwnerAttention(agents, interrupted, waiting, supervisorWork) -> NeedsYou
+            AgentState.NeedsYou in agents || todo.needsOwnerAttention(agents, interrupted, waiting, supervisorWork, nowMs) -> NeedsYou
             supervisorWork -> Working
             isInterrupted(todo, agents, interrupted, waiting, supervisorWork) -> Interrupted
             AgentState.Unread in agents -> Unread
@@ -97,15 +99,23 @@ enum class TaskState(val label: CoreText, val rank: Int) {
             interrupted: Boolean,
             waiting: Boolean,
             supervisorWork: Boolean,
+            nowMs: Long,
         ): Boolean {
             if (isCancelled) return false
             val summary = view?.takeIf { isKnownTodoView(it) }
+                ?.let { effectiveTodoView(this, it, nowMs) }
+                ?.takeIf { isKnownTodoView(it) }
             if (summary != null) {
                 if (summary.section != TodoListSection.NeedsYou) return false
                 // The hub places unsupervised interrupted runs in NeedsYou with reason=interrupted; keep TaskState.Interrupted
-                // (or Working when superseded locally) unless the task also carries an owner decision ask.
-                if (summary.reason == TodoReason.Interrupted && (interrupted || supervisorWork || waiting || AgentState.Working in agents)) {
-                    return summary.asks.orEmpty().any { it.kind == "decision" || it.isBlockedDelivery }
+                // (or Working when superseded locally) unless a child step leads the row or the row carries rolled-up asks
+                // (decision, retry, run question/approval, blocked delivery, etc., per projection/view.go:995).
+                val stepLed = !summary.line?.args?.get(TodoLineArg.STEP).isNullOrBlank()
+                val hasViewAsks = !summary.asks.isNullOrEmpty()
+                if (summary.reason == TodoReason.Interrupted && !stepLed && !hasViewAsks &&
+                    (interrupted || supervisorWork || waiting || AgentState.Working in agents)
+                ) {
+                    return false
                 }
                 return true
             }

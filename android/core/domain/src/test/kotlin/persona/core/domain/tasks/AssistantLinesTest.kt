@@ -27,6 +27,9 @@ import persona.core.contracts.TaskReview
 import persona.core.contracts.Todo
 import persona.core.contracts.TodoAsk
 import persona.core.contracts.generated.OwnerAsk
+import persona.core.contracts.generated.TodoLine
+import persona.core.contracts.generated.TodoLineArg
+import persona.core.contracts.generated.TodoLineKey
 import persona.core.contracts.generated.TodoListSection
 import persona.core.contracts.generated.TodoPhase
 import persona.core.contracts.generated.TodoReason
@@ -327,7 +330,7 @@ class AssistantLinesTest {
         assertEquals(TaskState.Unread, TaskState.of(awaitsReplyFold, listOf(AgentState.Unread)))
 
         // 5) Unsupervised interrupted run projected in NeedsYou with reason == Interrupted preserves TaskState.Interrupted
-        //    unless the task also carries an owner decision ask.
+        //    unless a child step leads the row or the row carries rolled-up asks (decision, retry, run ask, etc.).
         val interruptedViewOnly = base.copy(
             view = TodoSummary(
                 phase = TodoPhase.NeedsYou,
@@ -348,6 +351,43 @@ class AssistantLinesTest {
         )
         assertEquals(TaskState.NeedsYou, TaskState.of(interruptedViewWithDecision, listOf(AgentState.Unread), interrupted = true))
         assertTrue(TaskState.isInterrupted(interruptedViewWithDecision, listOf(AgentState.Unread), interrupted = true))
+
+        // Parent whose own agent is Working while child steps roll up retry/question/other asks or step-led Interrupted
+        // (projection/view.go:995) MUST stay in NeedsYou.
+        for (rolledKind in listOf("retry", "question", "plan", "tool", "secret", "form", "signin", "steps_proposed", "verify", "duplicate")) {
+            val parentRolledUp = base.copy(
+                view = TodoSummary(
+                    phase = TodoPhase.NeedsYou,
+                    section = TodoListSection.NeedsYou,
+                    reason = TodoReason.Interrupted,
+                    asks = listOf(OwnerAsk(id = "step:sub/todo:$rolledKind@$round", kind = rolledKind, home = "todo")),
+                ),
+            )
+            assertEquals("rolled-up kind=$rolledKind", TaskState.NeedsYou, TaskState.of(parentRolledUp, listOf(AgentState.Working)))
+        }
+        val parentStepInterrupted = base.copy(
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.Interrupted,
+                line = TodoLine(
+                    key = TodoLineKey.Interrupted.raw,
+                    args = mapOf(TodoLineArg.STEP to "Deploy canary", TodoLineArg.RUN to "Runner"),
+                ),
+            ),
+        )
+        assertEquals(TaskState.NeedsYou, TaskState.of(parentStepInterrupted, listOf(AgentState.Working)))
+
+        // 6) Expired todo.view next_change_at is evaluated via effectiveTodoView: once FailedStart expires, the row
+        //    leaves NeedsYou without waiting for a hub refresh.
+        val expiry = "2026-12-22T09:00:00Z"
+        val expiringFailedStart = parentWithBlockedStep.copy(
+            view = parentWithBlockedStep.view!!.copy(nextChangeAt = expiry),
+        )
+        val beforeExpiry = Instant.parse("2026-12-22T08:59:59Z").toEpochMilli()
+        val atExpiry = Instant.parse(expiry).toEpochMilli()
+        assertEquals(TaskState.NeedsYou, TaskState.of(expiringFailedStart, listOf(AgentState.Unread), nowMs = beforeExpiry))
+        assertEquals(TaskState.Unread, TaskState.of(expiringFailedStart, listOf(AgentState.Unread), nowMs = atExpiry))
 
         // An open parked task with an owner ask still needs the owner.
         val parkedWithAsk = base.copy(ask = decideAsk, supervision = Supervision(supervisor = "main", state = "parked"))

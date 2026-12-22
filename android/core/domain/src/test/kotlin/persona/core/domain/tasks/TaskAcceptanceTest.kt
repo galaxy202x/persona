@@ -12,7 +12,12 @@ import org.junit.Assert.*
 import org.junit.Test
 import persona.core.contracts.*
 import persona.core.contracts.api.*
+import persona.core.contracts.generated.OwnerAsk
 import persona.core.contracts.generated.TodoDecisionOption
+import persona.core.contracts.generated.TodoListSection
+import persona.core.contracts.generated.TodoPhase
+import persona.core.contracts.generated.TodoReason
+import persona.core.contracts.generated.TodoSummary
 
 class TaskAcceptanceTest {
     private class Connection : HubConnection {
@@ -358,5 +363,71 @@ class TaskAcceptanceTest {
         assertTrue(task.id in store.awaitingAcceptanceRecheck.value)
         assertEquals("links", store.todos.value.single().supervision?.acceptanceRecheck?.reason)
         assertEquals(true, store.todos.value.single().supervision?.acceptanceRecheck?.queued)
+    }
+
+    @Test fun settlingSoleDecisionInvalidatesStaleNeedsYouViewImmediatelyAndOnDelayedRead() = runTest {
+        val round = "2026-11-01T09:00:00Z"
+        val todoWithView = choice.copy(
+            agents = listOf(TodoAgent("box", "s1")),
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.OwnerDecides,
+                asks = listOf(OwnerAsk(id = "todo:decision@$round", kind = "decision", home = "todo", round = round)),
+            ),
+        )
+        val finishedAgent = Session(machineId = "box", sessionId = "s1", state = "unread")
+        val api = Api(listOf(todoWithView))
+        val store = TasksStore(api, Connection(), backgroundScope)
+        store.reloadTodos(); runCurrent()
+        assertEquals(TaskState.NeedsYou, store.stateOf(store.todos.value.single(), listOf(finishedAgent)))
+
+        // Start a concurrent reload that will return the stale snapshot carrying the answered ask + NeedsYou view.
+        val held = CompletableDeferred<List<Todo>>()
+        api.delayed = held
+        store.reloadTodos(); runCurrent()
+
+        store.answerTask(todoWithView, AskAnswer.Option("Hold"), { throw it }, { fail("unchanged") }) {}
+        runCurrent()
+        // Immediately after local settlement, stale view.section == NeedsYou must no longer hold the task in NeedsYou.
+        assertNull(store.todos.value.single().ask)
+        assertNull(store.todos.value.single().view)
+        assertEquals(TaskState.Unread, store.stateOf(store.todos.value.single(), listOf(finishedAgent)))
+
+        // Even when the delayed stale snapshot lands, the settled round must not resurrect NeedsYou.
+        held.complete(listOf(todoWithView)); runCurrent()
+        assertNull(store.todos.value.single().ask)
+        assertNull(store.todos.value.single().view)
+        assertEquals(TaskState.Unread, store.stateOf(store.todos.value.single(), listOf(finishedAgent)))
+    }
+
+    @Test fun settlingTopDecisionPreservesOtherUnansweredChildAsksInNeedsYouView() = runTest {
+        val round = "2026-11-01T09:00:00Z"
+        val childRetryAsk = OwnerAsk(id = "step:sub/todo:retry@$round", kind = "retry", home = "todo")
+        val todoWithChildAsk = choice.copy(
+            agents = listOf(TodoAgent("box", "s1")),
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.OwnerDecides,
+                asks = listOf(
+                    OwnerAsk(id = "todo:decision@$round", kind = "decision", home = "todo", round = round),
+                    childRetryAsk,
+                ),
+            ),
+        )
+        val finishedAgent = Session(machineId = "box", sessionId = "s1", state = "unread")
+        val api = Api(listOf(todoWithChildAsk))
+        val store = TasksStore(api, Connection(), backgroundScope)
+        store.reloadTodos(); runCurrent()
+
+        store.answerTask(todoWithChildAsk, AskAnswer.Option("Hold"), { throw it }, { fail("unchanged") }) {}
+        runCurrent()
+
+        val updated = store.todos.value.single()
+        assertNull(updated.ask)
+        assertEquals(listOf(childRetryAsk), updated.view?.asks)
+        assertEquals(TodoListSection.NeedsYou, updated.view?.section)
+        assertEquals(TaskState.NeedsYou, store.stateOf(updated, listOf(finishedAgent)))
     }
 }
