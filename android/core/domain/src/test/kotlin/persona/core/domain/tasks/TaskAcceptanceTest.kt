@@ -13,6 +13,9 @@ import org.junit.Test
 import persona.core.contracts.*
 import persona.core.contracts.api.*
 import persona.core.contracts.generated.OwnerAsk
+import persona.core.contracts.generated.TodoAskAnswer
+import persona.core.contracts.generated.TodoAskAnswered
+import persona.core.contracts.generated.TodoAskOutcome
 import persona.core.contracts.generated.TodoDecisionOption
 import persona.core.contracts.generated.TodoListSection
 import persona.core.contracts.generated.TodoPhase
@@ -57,6 +60,17 @@ class TaskAcceptanceTest {
         override suspend fun answerTask(todoId: String, askedAt: String, answer: AskAnswer) {
             answers += Triple(todoId, askedAt, answer)
             answerFailure?.let { throw it }
+        }
+        val askAnswers = mutableListOf<Pair<String, String>>()
+        override val features = MutableStateFlow(emptySet<String>())
+        override suspend fun answerAsk(
+            todoId: String,
+            askId: String,
+            answer: TodoAskAnswer,
+            operationId: String?,
+        ): TodoAskAnswered {
+            askAnswers += todoId to askId
+            return TodoAskAnswered(ask = askId, outcome = TodoAskOutcome.ANSWERED, delivered = "delivered")
         }
         override suspend fun feed(conversation: String, since: String?) = FeedResponse()
         override suspend fun startPlan(id: String, remember: Boolean): TaskPlan = error("unused")
@@ -429,5 +443,137 @@ class TaskAcceptanceTest {
         assertEquals(listOf(childRetryAsk), updated.view?.asks)
         assertEquals(TodoListSection.NeedsYou, updated.view?.section)
         assertEquals(TaskState.NeedsYou, store.stateOf(updated, listOf(finishedAgent)))
+    }
+
+    @Test fun resendingTopLevelBlockedAskViaAskRouteClearsTopAskAndExitsNeedsYou() = runTest {
+        val round = "2026-11-01T09:00:00Z"
+        val blockedTop = Todo(
+            id = "task-blocked",
+            origin = "main",
+            agents = listOf(TodoAgent("box", "s1")),
+            ask = TodoAsk(
+                outcome = "decide",
+                verdict = "Pick route",
+                askedAt = round,
+                delivery = ASK_DELIVERY_BLOCKED,
+                chosen = "Hold",
+            ),
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.OwnerDecides,
+                asks = listOf(
+                    OwnerAsk(
+                        id = "todo:decision@$round",
+                        kind = "decision",
+                        home = "todo",
+                        round = round,
+                        delivery = ASK_DELIVERY_BLOCKED,
+                        chosen = "Hold",
+                    ),
+                ),
+            ),
+        )
+        val finishedAgent = Session(machineId = "box", sessionId = "s1", state = "unread")
+        val api = Api(listOf(blockedTop)).apply { features.value = setOf("todo_asks") }
+        val store = TasksStore(api, Connection(), backgroundScope)
+        store.reloadTodos(); runCurrent()
+
+        val held = CompletableDeferred<List<Todo>>()
+        api.delayed = held
+        store.reloadTodos(); runCurrent()
+
+        val delivery = store.resendBlockedDecision(
+            todoId = blockedTop.id,
+            askedAt = round,
+            chosen = "Hold",
+            manager = null,
+            askId = "todo:decision@$round",
+        )
+        assertEquals(TaskAnswerDelivery.Delivered, delivery)
+        assertEquals(listOf(blockedTop.id to "todo:decision@$round"), api.askAnswers)
+        // Both view and top-level blocked ask are cleared so fallback never resurrects isBlockedDecision -> NeedsYou.
+        assertNull(store.todos.value.single().ask)
+        assertNull(store.todos.value.single().view)
+        assertFalse(store.todos.value.single().isBlockedDecision)
+        assertEquals(TaskState.Unread, store.stateOf(store.todos.value.single(), listOf(finishedAgent)))
+
+        held.complete(listOf(blockedTop)); runCurrent()
+        assertNull(store.todos.value.single().ask)
+        assertNull(store.todos.value.single().view)
+        assertEquals(TaskState.Unread, store.stateOf(store.todos.value.single(), listOf(finishedAgent)))
+    }
+
+    @Test fun settlingStepAskFiltersExactAskIdOnStaleReloadWithoutDroppingSiblingBlockedSteps() = runTest {
+        val r1 = "2026-11-01T09:00:00Z"
+        val r2 = "2026-11-01T09:05:00Z"
+        val step1Ask = OwnerAsk(
+            id = "step:s1/todo:decision@$r1",
+            kind = "decision",
+            home = "todo",
+            round = r1,
+            delivery = ASK_DELIVERY_BLOCKED,
+            chosen = "Option A",
+        )
+        val step2Ask = OwnerAsk(
+            id = "step:s2/todo:decision@$r2",
+            kind = "decision",
+            home = "todo",
+            round = r2,
+            delivery = ASK_DELIVERY_BLOCKED,
+            chosen = "Option B",
+        )
+        val parentOnlyStepAsks = Todo(
+            id = "parent",
+            origin = "main",
+            agents = listOf(TodoAgent("box", "s1")),
+            ask = null,
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.OwnerDecides,
+                asks = listOf(step1Ask, step2Ask),
+            ),
+        )
+        val finishedAgent = Session(machineId = "box", sessionId = "s1", state = "unread")
+        val api = Api(listOf(parentOnlyStepAsks)).apply { features.value = setOf("todo_asks") }
+        val store = TasksStore(api, Connection(), backgroundScope)
+        store.reloadTodos(); runCurrent()
+
+        val held = CompletableDeferred<List<Todo>>()
+        api.delayed = held
+        store.reloadTodos(); runCurrent()
+
+        store.resendBlockedDecision(
+            todoId = parentOnlyStepAsks.id,
+            askedAt = r1,
+            chosen = "Option A",
+            manager = null,
+            askId = step1Ask.id,
+        )
+        assertEquals(listOf(step2Ask), store.todos.value.single().view?.asks)
+        assertEquals(TaskState.NeedsYou, store.stateOf(store.todos.value.single(), listOf(finishedAgent)))
+
+        // Delayed stale reload carrying both step asks must strip settled step1Ask while keeping step2Ask intact.
+        held.complete(listOf(parentOnlyStepAsks)); runCurrent()
+        assertEquals(listOf(step2Ask), store.todos.value.single().view?.asks)
+        assertEquals(TaskState.NeedsYou, store.stateOf(store.todos.value.single(), listOf(finishedAgent)))
+
+        // Settling a top-level blocked ask without an explicit askId must never wipe out step-level blocked asks.
+        val topBlockedWithStep = parentOnlyStepAsks.copy(
+            ask = TodoAsk(outcome = "decide", verdict = "Top", askedAt = r1, delivery = ASK_DELIVERY_BLOCKED, chosen = "Top"),
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.OwnerDecides,
+                asks = listOf(
+                    OwnerAsk(id = "todo:decision@$r1", kind = "decision", home = "todo", round = r1, delivery = ASK_DELIVERY_BLOCKED, chosen = "Top"),
+                    step2Ask,
+                ),
+            ),
+        )
+        val stripped = topBlockedWithStep.withoutSettledAsk(askedAt = r1, askId = null, clearTopAsk = true, clearBlockedAsks = true)
+        assertNull(stripped.ask)
+        assertEquals(listOf(step2Ask), stripped.view?.asks)
     }
 }

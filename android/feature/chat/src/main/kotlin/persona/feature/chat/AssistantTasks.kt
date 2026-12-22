@@ -801,19 +801,9 @@ internal fun FeedItem.receiptSessionKey(): SessionKey? {
     return if (machineId.isNotEmpty() && sessionId.isNotEmpty()) SessionKey(machineId, sessionId) else null
 }
 
-private fun Session.activityInstant(): Instant? =
-    parseTime(updatedAt) ?: parseTime(stateSince)
-
-private fun Session.isStaleBefore(receiptAt: Instant?): Boolean {
-    if (receiptAt == null) return false
-    val at = activityInstant() ?: return false
-    return !at.isAfter(receiptAt)
-}
-
-private fun Session.workingAfter(receiptAt: Instant?): Boolean {
+private fun Session.enteredStateAfter(receiptAt: Instant?): Boolean {
     if (receiptAt == null) return true
-    val started = parseTime(stateSince) ?: parseTime(updatedAt) ?: return false
-    return started.isAfter(receiptAt)
+    return parseTime(stateSince)?.isAfter(receiptAt) == true
 }
 
 internal fun interruptedReceiptCut(
@@ -856,15 +846,16 @@ internal fun interruptedReceiptMode(
     fun isWorking(session: Session): Boolean =
         todoAgentState(session.key, session, pendingCards) == AgentState.Working
 
-    val matchedWorking = matchedLoaded != null && isWorking(matchedLoaded) && !matchedLoaded.isStaleBefore(receiptAt)
+    // Match server interruptions.go:298: only work that entered Working strictly after receiptAt (never a pre-existing
+    // Working turn whose updatedAt merely ticked) or a newly linked agent counts as resumption.
+    val matchedWorking = matchedLoaded != null && isWorking(matchedLoaded) && matchedLoaded.enteredStateAfter(receiptAt)
     val otherWorkingAfterReceipt = receiptAt != null && agents.any { session ->
         session.key != receiptKey &&
             loadedByKey[session.key] != null &&
             isWorking(session) &&
-            session.workingAfter(receiptAt)
+            session.enteredStateAfter(receiptAt)
     }
 
-    // Explicit post-receipt resumption on the target session or a newly started/linked session (interruptions.go:298).
     if (matchedWorking || otherWorkingAfterReceipt || newLinkedAfterReceipt) {
         return InterruptedReceiptMode.Resumed
     }
@@ -881,10 +872,9 @@ internal fun interruptedReceiptMode(
         if (resolutionPending) {
             // A turn with no output the hub still has pending (#10187): stays open until resolved or worked/finished.
             if (silent) return InterruptedReceiptMode.Open
-            // A pending non-silent interruption stays open while the loaded session snapshot predates (or matches)
-            // the receipt; once the session advances past the receipt without an error, it has resumed.
-            val activityAt = matchedLoaded.activityInstant()
-            if (receiptAt == null || activityAt == null || !activityAt.isAfter(receiptAt)) {
+            // A pending non-silent interruption stays open unless the session transitioned to a new non-interrupted
+            // state strictly after the receipt (a bare updatedAt refresh with stateSince <= receiptAt is not recovery).
+            if (receiptAt == null || !matchedLoaded.enteredStateAfter(receiptAt)) {
                 return InterruptedReceiptMode.Open
             }
         }
@@ -898,15 +888,15 @@ internal fun interruptedReceiptMode(
         if (!anyLoaded) return InterruptedReceiptMode.Open
         if (silent) {
             val anyWorking = agents.any {
-                loadedByKey[it.key] != null && isWorking(it) && (receiptAt == null || it.workingAfter(receiptAt))
+                loadedByKey[it.key] != null && isWorking(it) && it.enteredStateAfter(receiptAt)
             }
             if (!anyWorking && (receiptAt != null || state != TaskState.Working)) return InterruptedReceiptMode.Open
         } else if (receiptAt != null) {
-            val anyAdvanced = agents.any { session ->
+            val anyTransitioned = agents.any { session ->
                 val loaded = loadedByKey[session.key] ?: return@any false
-                !loaded.interrupted && loaded.activityInstant()?.isAfter(receiptAt) == true
+                !loaded.interrupted && loaded.enteredStateAfter(receiptAt)
             }
-            if (!anyAdvanced) return InterruptedReceiptMode.Open
+            if (!anyTransitioned) return InterruptedReceiptMode.Open
         }
     }
     return InterruptedReceiptMode.Resumed

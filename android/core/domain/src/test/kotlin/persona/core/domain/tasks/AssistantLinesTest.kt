@@ -379,7 +379,8 @@ class AssistantLinesTest {
         assertEquals(TaskState.NeedsYou, TaskState.of(parentStepInterrupted, listOf(AgentState.Working)))
 
         // 6) Expired todo.view next_change_at is evaluated via effectiveTodoView: once FailedStart expires, the row
-        //    leaves NeedsYou without waiting for a hub refresh.
+        //    leaves NeedsYou without waiting for a hub refresh; when a sibling step still has an unanswered ask, that
+        //    sibling ask is preserved in NeedsYou.
         val expiry = "2026-12-22T09:00:00Z"
         val expiringFailedStart = parentWithBlockedStep.copy(
             view = parentWithBlockedStep.view!!.copy(nextChangeAt = expiry),
@@ -388,6 +389,25 @@ class AssistantLinesTest {
         val atExpiry = Instant.parse(expiry).toEpochMilli()
         assertEquals(TaskState.NeedsYou, TaskState.of(expiringFailedStart, listOf(AgentState.Unread), nowMs = beforeExpiry))
         assertEquals(TaskState.Unread, TaskState.of(expiringFailedStart, listOf(AgentState.Unread), nowMs = atExpiry))
+
+        val siblingDecisionAsk = OwnerAsk(id = "step:b/todo:decision@$round", kind = "decision", home = "todo", round = round)
+        val expiringStepAWithPendingStepB = base.copy(
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.FailedStart,
+                nextChangeAt = expiry,
+                asks = listOf(
+                    OwnerAsk(id = "step:a/todo:retry@$round", kind = "retry", home = "todo"),
+                    siblingDecisionAsk,
+                ),
+            ),
+        )
+        assertEquals(TaskState.NeedsYou, TaskState.of(expiringStepAWithPendingStepB, listOf(AgentState.Unread), nowMs = atExpiry))
+        assertEquals(
+            listOf(siblingDecisionAsk),
+            effectiveTodoView(expiringStepAWithPendingStepB, expiringStepAWithPendingStepB.view!!, atExpiry)?.asks,
+        )
 
         // An open parked task with an owner ask still needs the owner.
         val parkedWithAsk = base.copy(ask = decideAsk, supervision = Supervision(supervisor = "main", state = "parked"))

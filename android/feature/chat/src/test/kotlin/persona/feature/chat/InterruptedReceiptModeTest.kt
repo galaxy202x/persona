@@ -205,8 +205,15 @@ class InterruptedReceiptModeTest {
             interruptedReceiptMode(pendingUnnamed, todo, TaskState.Followup, stillInterrupted = false, agents = listOf(placeholder), loadedByKey = emptyMap()),
         )
 
-        // Loaded snapshot predating the receipt must also stay Open.
-        val staleSession = Session(machineId = "m1", sessionId = "sA", state = "idle", updatedAt = "2026-12-22T08:04:00Z")
+        // Loaded snapshot predating the receipt, or only advancing updatedAt while stateSince <= receiptAt
+        // (both for Working and Unread), must stay Open so the Continue button is never hidden prematurely.
+        val staleSession = Session(
+            machineId = "m1",
+            sessionId = "sA",
+            state = "idle",
+            stateSince = "2026-12-22T08:04:00Z",
+            updatedAt = "2026-12-22T08:04:00Z",
+        )
         assertEquals(
             InterruptedReceiptMode.Open,
             interruptedReceiptMode(
@@ -218,9 +225,52 @@ class InterruptedReceiptModeTest {
                 loadedByKey = mapOf(staleSession.key to staleSession),
             ),
         )
+        val unreadUpdatedOnly = Session(
+            machineId = "m1",
+            sessionId = "sA",
+            state = "unread",
+            stateSince = "2026-12-22T08:04:00Z",
+            updatedAt = "2026-12-22T08:06:00Z",
+        )
+        assertEquals(
+            InterruptedReceiptMode.Open,
+            interruptedReceiptMode(
+                pendingNamed,
+                todo,
+                TaskState.Unread,
+                stillInterrupted = false,
+                agents = listOf(unreadUpdatedOnly),
+                loadedByKey = mapOf(unreadUpdatedOnly.key to unreadUpdatedOnly),
+            ),
+        )
+        val workingStartedBeforeReceipt = Session(
+            machineId = "m1",
+            sessionId = "sA",
+            state = "working",
+            stateSince = "2026-12-22T08:04:00Z",
+            updatedAt = "2026-12-22T08:06:00Z",
+        )
+        assertEquals(
+            InterruptedReceiptMode.Open,
+            interruptedReceiptMode(
+                pendingNamed,
+                todo,
+                TaskState.Working,
+                stillInterrupted = false,
+                agents = listOf(workingStartedBeforeReceipt),
+                loadedByKey = mapOf(workingStartedBeforeReceipt.key to workingStartedBeforeReceipt),
+            ),
+        )
 
-        // Once the loaded session advances past the receipt without an error, it collapses to Resumed.
-        val recoveredSession = Session(machineId = "m1", sessionId = "sA", state = "unread", updatedAt = "2026-12-22T08:06:00Z")
+        // Once the loaded session enters a new non-interrupted state strictly after the receipt (stateSince > receiptAt),
+        // it collapses to Resumed.
+        val recoveredSession = Session(
+            machineId = "m1",
+            sessionId = "sA",
+            state = "unread",
+            stateSince = "2026-12-22T08:06:00Z",
+            updatedAt = "2026-12-22T08:06:00Z",
+        )
         assertEquals(
             InterruptedReceiptMode.Resumed,
             interruptedReceiptMode(

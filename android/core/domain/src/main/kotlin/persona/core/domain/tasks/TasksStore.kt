@@ -224,6 +224,7 @@ class TasksStore(
     private var answered: List<Todo>? = null
     private val acceptedAsks = mutableSetOf<Pair<String, String>>()
     private val settledBlockedAsks = mutableSetOf<Pair<String, String>>()
+    private val settledAskIds = mutableSetOf<Pair<String, String>>()
     /** Confirmed writes fence only reads already in flight; a later read may legitimately reopen the task. */
     private val finishedTasks = mutableMapOf<String, Pair<TodoAsk, Todo>>()
     private val writing = Mutex()
@@ -519,17 +520,36 @@ class TasksStore(
                 synchronized(todosLock) {
                     val shown = snapshot.todos.map { todo ->
                         val completion = finishedTasks[todo.id]?.takeIf { it != completionsBeforeRead[todo.id] }
-                        val settledAsk = todo.ask?.takeIf { ask ->
-                            val key = todo.id to ask.askedAt
-                            if (ask.isBlockedDelivery) key in settledBlockedAsks else key in acceptedAsks
-                        }
-                        when {
-                            completion != null && (todo.ask == null || todo.ask == completion.first) -> completion.second
-                            settledAsk != null -> todo.withoutSettledAsk(
-                                askedAt = settledAsk.askedAt,
-                                clearBlockedAsks = settledAsk.isBlockedDelivery,
-                            )
-                            else -> todo
+                        if (completion != null && (todo.ask == null || todo.ask == completion.first)) {
+                            completion.second
+                        } else {
+                            var reconciled = todo
+                            val settledTopAsk = reconciled.ask?.takeIf { ask ->
+                                val key = reconciled.id to ask.askedAt
+                                if (ask.isBlockedDelivery) key in settledBlockedAsks else key in acceptedAsks
+                            }
+                            if (settledTopAsk != null) {
+                                reconciled = reconciled.withoutSettledAsk(
+                                    askedAt = settledTopAsk.askedAt,
+                                    clearTopAsk = true,
+                                    clearBlockedAsks = settledTopAsk.isBlockedDelivery,
+                                )
+                            }
+                            val viewAsks = reconciled.view?.asks
+                            if (!viewAsks.isNullOrEmpty()) {
+                                for (ownerAsk in viewAsks) {
+                                    val askId = ownerAsk.id.trim()
+                                    if (askId.isNotEmpty() && (reconciled.id to askId) in settledAskIds) {
+                                        reconciled = reconciled.withoutSettledAsk(
+                                            askedAt = ownerAsk.round.orEmpty(),
+                                            askId = askId,
+                                            clearTopAsk = false,
+                                            clearBlockedAsks = false,
+                                        )
+                                    }
+                                }
+                            }
+                            reconciled
                         }
                     }
                     val windowIds = shown.mapTo(HashSet()) { it.id }
@@ -982,16 +1002,24 @@ class TasksStore(
         val delivery = recordDeliveryOutcome(todoId, askedAt, opId, chosen, outcome)
         val settled = delivery != TaskAnswerDelivery.Pending && delivery != TaskAnswerDelivery.RecordedRefused
         synchronized(todosLock) {
-            if (settled && askedAt.isNotBlank()) {
-                acceptedAsks += todoId to askedAt
-                settledBlockedAsks += todoId to askedAt
-            }
+            val isStepAsk = effectiveAskId?.startsWith("step:") == true
             if (settled) {
+                if (effectiveAskId != null) {
+                    settledAskIds += todoId to effectiveAskId
+                }
+                if (!isStepAsk && askedAt.isNotBlank()) {
+                    acceptedAsks += todoId to askedAt
+                    settledBlockedAsks += todoId to askedAt
+                }
                 _todos.update { rows ->
                     rows.map { row ->
                         if (row.id != todoId) row
                         else {
-                            val clearTopAsk = !useAskRoute && (row.ask?.askedAt == askedAt || row.ask?.isBlockedDelivery == true)
+                            val rowAsk = row.ask
+                            val clearTopAsk = !isStepAsk && (
+                                (askedAt.isNotBlank() && rowAsk?.askedAt?.trim() == askedAt.trim()) ||
+                                    (rowAsk?.isBlockedDelivery == true && (askedAt.isBlank() || rowAsk.askedAt.trim() == askedAt.trim()))
+                            )
                             row.withoutSettledAsk(
                                 askedAt = askedAt,
                                 askId = effectiveAskId,
@@ -1026,7 +1054,12 @@ class TasksStore(
             )
         }
         synchronized(todosLock) {
-            if (askedAt.isNotBlank()) {
+            val trimmedAskId = askId.trim()
+            val isStepAsk = trimmedAskId.startsWith("step:")
+            if (trimmedAskId.isNotEmpty()) {
+                settledAskIds += todoId to trimmedAskId
+            }
+            if (!isStepAsk && askedAt.isNotBlank()) {
                 acceptedAsks += todoId to askedAt
                 settledBlockedAsks += todoId to askedAt
             }
@@ -1037,7 +1070,7 @@ class TasksStore(
                         row.withoutSettledAsk(
                             askedAt = askedAt,
                             askId = askId,
-                            clearTopAsk = row.ask?.isBlockedDelivery == true,
+                            clearTopAsk = !isStepAsk && row.ask?.isBlockedDelivery == true,
                             clearBlockedAsks = true,
                         )
                     }
@@ -1881,8 +1914,14 @@ class TasksStore(
             onDone(taken, delivery)
             val settled = delivery != TaskAnswerDelivery.Pending && delivery != TaskAnswerDelivery.RecordedRefused
             if (taken && settled && answer is persona.core.contracts.api.AskAnswer.Option) synchronized(todosLock) {
-                acceptedAsks += todo.id to askedAt
-                if (todo.isBlockedDecision) settledBlockedAsks += todo.id to askedAt
+                val trimmedBlockedId = blockedAskId?.trim()?.takeIf(String::isNotEmpty)
+                if (trimmedBlockedId != null) {
+                    settledAskIds += todo.id to trimmedBlockedId
+                }
+                if (!stepOrViewBlocked && askedAt.isNotBlank()) {
+                    acceptedAsks += todo.id to askedAt
+                    if (todo.isBlockedDecision) settledBlockedAsks += todo.id to askedAt
+                }
                 _todos.update { rows ->
                     rows.map { row ->
                         if (row.id == todo.id && (row.ask == ask || row.blockedDecisionRound() == askedAt || (blockedAskId != null && row.blockedDecisionAskId() == blockedAskId))) {
@@ -1937,7 +1976,12 @@ class TasksStore(
             }
             onDone(taken, reply)
             if (taken) synchronized(todosLock) {
-                if (askedAt.isNotBlank()) {
+                val trimmedAskId = askId.trim()
+                val isStepAsk = trimmedAskId.startsWith("step:")
+                if (trimmedAskId.isNotEmpty()) {
+                    settledAskIds += todo.id to trimmedAskId
+                }
+                if (!isStepAsk && askedAt.isNotBlank()) {
                     acceptedAsks += todo.id to askedAt
                     settledBlockedAsks += todo.id to askedAt
                 }
@@ -1948,7 +1992,7 @@ class TasksStore(
                             row.withoutSettledAsk(
                                 askedAt = askedAt,
                                 askId = askId,
-                                clearTopAsk = row.ask == ask || row.ask?.isBlockedDelivery == true,
+                                clearTopAsk = !isStepAsk && (row.ask == ask || row.ask?.isBlockedDelivery == true),
                                 clearBlockedAsks = true,
                             )
                         }
@@ -2503,7 +2547,11 @@ internal fun Todo.withoutSettledAsk(
     fun matchesSettled(ownerAsk: OwnerAsk): Boolean {
         val id = ownerAsk.id.trim()
         if (trimmedAskId != null && id == trimmedAskId) return true
-        if (clearBlockedAsks && ownerAsk.isBlockedDelivery && (trimmedAskId == null || id == trimmedAskId)) return true
+        if (clearBlockedAsks && ownerAsk.isBlockedDelivery) {
+            if (trimmedAskId != null) return id == trimmedAskId
+            if (id.startsWith("step:")) return false
+            return trimmedRound.isEmpty() || ownerAsk.round?.trim() == trimmedRound || id == "todo:decision@$trimmedRound"
+        }
         if (!clearTopAsk || trimmedRound.isEmpty()) return false
         if (id.startsWith("step:")) return false
         if (id == "todo:decision@$trimmedRound") return true
@@ -2523,10 +2571,11 @@ internal fun Todo.withoutSettledAsk(
             else -> summary
         }
     }
-    val updatedSupervision = if (clearTopAsk && updatedView == null && supervision?.state == "needs_user") {
-        supervision.copy(state = "")
+    val sup = supervision
+    val updatedSupervision = if (clearTopAsk && updatedView == null && sup?.state == "needs_user") {
+        sup.copy(state = "")
     } else {
-        supervision
+        sup
     }
     return copy(
         ask = if (clearTopAsk) null else ask,
