@@ -53,7 +53,6 @@
   "image_unavailable": "画像を利用できません",
   "image_rejected": "利用不可（{reason}）",
   "image_open": "「{name}」を開く",
-  "image_preview_open": "プレビューを開く",
   "metrics_section": "指標の比較",
   "sent": "送信してエージェントに任せました",
   "sent_persona": "「{target}」に任せました",

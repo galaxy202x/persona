@@ -276,7 +276,11 @@ fun DecisionVisualEvidenceSection(
                                         }
                                     },
                                     onOpenExternalPreview = { url ->
-                                        runCatching { uriHandler.openUri(url) }
+                                        try {
+                                            uriHandler.openUri(url)
+                                        } catch (_: Exception) {
+                                            // The device may have no app that can open this preview.
+                                        }
                                     },
                                 )
                             }

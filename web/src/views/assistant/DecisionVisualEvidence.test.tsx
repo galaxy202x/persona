@@ -80,7 +80,11 @@ describe("DecisionVisualEvidence rejected screenshots (#28548)", () => {
     const ask = {
       visual_evidence: {
         screenshots: [
-          { label: "Vanished shot", image_url: "/api/v1/todos/todo-1/images/decision-2026-01-01T00:00:00Z-1" },
+          {
+            label: "Vanished shot",
+            image_url: "/api/v1/todos/todo-1/images/decision-2026-01-01T00:00:00Z-1",
+            preview_url: "https://external.example/vanished.png",
+          },
         ],
       },
     } as unknown as TodoAsk;
@@ -337,7 +341,7 @@ describe("DecisionVisualEvidence rejected screenshots (#28548)", () => {
     root.unmount();
   });
 
-  it("prioritizes unavailable over preview_url and never renders external preview_url inside <img> (#38512)", async () => {
+  it("hides rejected previews and waits for the Hub image when an image URL is present", async () => {
     let resolveHub: ((blob: Blob) => void) | undefined;
     blobMock.mockImplementation(
       () => new Promise<Blob>((resolve) => {
@@ -358,8 +362,9 @@ describe("DecisionVisualEvidence rejected screenshots (#28548)", () => {
             preview_url: "https://external.example/leak.png",
           },
           {
-            label: "External preview only",
-            preview_url: "https://external.example/preview.png",
+            label: "Rejected preview",
+            rejected_reason: "Outside the allowed folder",
+            preview_url: "https://external.example/rejected.png",
           },
         ],
       },
@@ -376,11 +381,8 @@ describe("DecisionVisualEvidence rejected screenshots (#28548)", () => {
 
     // While Hub image is still loading, external preview_url must NOT be auto-fetched via <img src>.
     expect(host.querySelector("img")).toBeNull();
-    // Preview-only shot renders as an explicit user-clicked external link, not an auto-loaded image.
-    const previewLinks = host.querySelectorAll('a[data-image-preview-link="true"]');
-    expect(previewLinks).toHaveLength(1);
-    expect(previewLinks[0]?.getAttribute("href")).toBe("https://external.example/preview.png");
-    expect(previewLinks[0]?.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(host.querySelector("a")).toBeNull();
+    expect(host.textContent).toContain(t("todos.image_rejected", { reason: "Outside the allowed folder" }));
 
     // Once Hub blob resolves, only the authenticated blob URL enters <img>.
     act(() => {
@@ -392,6 +394,34 @@ describe("DecisionVisualEvidence rejected screenshots (#28548)", () => {
     expect(imgs[0]?.getAttribute("src")).toBe("blob:mock-url");
     expect(blobMock).toHaveBeenCalledTimes(1);
     root.unmount();
+  });
+
+  it("opens a safe preview-only thumbnail in the shared viewer without fetching a Hub blob", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    const preview = "https://external.example/preview.png";
+    const { host, root } = mount({
+      verdict: "Review the screenshot",
+      asked_at: "2026-01-01T00:00:00Z",
+      visual_evidence: { screenshots: [
+        { label: "External preview", preview_url: preview },
+        { label: "Unsupported URL", preview_url: "file:///preview.png" },
+      ] },
+    });
+    try {
+      const thumbnails = host.querySelectorAll("img");
+      expect(thumbnails).toHaveLength(1);
+      expect(thumbnails[0].getAttribute("src")).toBe(preview);
+      const opener = host.querySelector<HTMLButtonElement>('button[aria-label*="External preview"]')!;
+      act(() => opener.click());
+      await act(async () => { await vi.dynamicImportSettled(); });
+      await vi.waitFor(() => {
+        expect(document.querySelector(`[role="dialog"] img[src="${preview}"]`)).not.toBeNull();
+      });
+      expect(blobMock).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
   });
 
   it("renders metrics-only visual evidence without screenshots (#38512)", async () => {

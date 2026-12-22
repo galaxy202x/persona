@@ -325,11 +325,9 @@ export function DecisionVisualEvidence({ ask, todo }: { ask: TodoAsk; todo: Pick
     shot.unavailable === true || Boolean(shot.rejected_reason?.trim());
   const isUnavailable = (shot: (typeof screenshots)[number]) =>
     isRejected(shot) || (!!shot.image_url && failed[shot.image_url] === true);
-  // Only render Hub-authenticated blobs inside `<img>`; never auto-fetch external `preview_url`
-  // into `<img src>` (prevents leaking requests to third-party hosts or hiding `unavailable`).
   const images = screenshots.flatMap((shot, index) => {
     if (isRejected(shot)) return [];
-    const url = shot.image_url ? files[shot.image_url] : undefined;
+    const url = shot.image_url ? files[shot.image_url] : safeWebURL(shot.preview_url);
     if (!url) return [];
     const name = shot.label?.trim() || t("todos.image_label", { n: index + 1 });
     return [{ id: `decision-visual-${index}`, name, url, caption: shot.caption?.trim() }];
@@ -370,22 +368,6 @@ export function DecisionVisualEvidence({ ask, todo }: { ask: TodoAsk; todo: Pick
             const name = shot.label?.trim() || t("todos.image_label", { n: index + 1 });
             const unavailable = isUnavailable(shot);
             const reason = shot.rejected_reason?.trim();
-            const previewHref = !unavailable && !shot.image_url ? safeWebURL(shot.preview_url) : undefined;
-            if (previewHref) {
-              return (
-                <a
-                  key={`preview-${index}`}
-                  href={previewHref}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  data-image-preview-link="true"
-                  className="inline-flex min-w-0 items-baseline gap-x-1.5 text-submeta text-accent hover:underline"
-                >
-                  <span className="truncate font-medium">{name}</span>
-                  <span className="shrink-0">{t("todos.image_preview_open")}</span>
-                </a>
-              );
-            }
             return (
               <span
                 key={`missing-${index}`}
