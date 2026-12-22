@@ -94,6 +94,7 @@ import persona.core.domain.tasks.TaskState
 import persona.core.domain.tasks.indexPendingCards
 import persona.core.domain.tasks.isSupervisorHandling
 import persona.core.domain.tasks.ownerPendingCards
+import persona.core.domain.tasks.todoAgentState
 import persona.core.domain.tasks.prerequisiteWait
 import persona.core.domain.tasks.receiptState
 import persona.core.domain.tasks.receiptTitle
@@ -623,11 +624,14 @@ internal fun PlanCard(given: TaskPlan, host: AssistantTaskHost) {
 @Composable
 private fun TaskCard(todo: Todo, host: AssistantTaskHost, todos: List<Todo>) {
     val pendingCards = remember(host.pending) { indexPendingCards(host.pending) }
-    val state = host.tasks.stateOf(todo, host.sessions, host.pending)
-    val lead = host.tasks.lead(todo, host.sessions, host.pending)
+    val agents = host.tasks.agentsOf(todo, host.sessions)
+    val state = host.tasks.stateOfAgents(todo, agents, host.pending)
+    val lead = host.tasks.leadOfAgents(agents, host.pending)
     val supervisorHandling = todo.isSupervisorHandling(state, pendingCards)
     val busy by host.tasks.busy.collectAsStateWithLifecycle()
-    val cut = if (state == TaskState.Interrupted) Interruption.of(lead) else null
+    val cut = if (host.tasks.isInterruptedAgents(todo, agents, host.pending)) {
+        Interruption.of(lead) ?: agents.firstNotNullOfOrNull { Interruption.of(it) }
+    } else null
     val progress = TaskNow.of(lead, lead?.agentState == AgentState.Working)
     val clock by rememberNow(30_000, state == TaskState.Working) // how long its step has gone on
     // what its agent's card asks while it waits for you (#3964)
@@ -787,30 +791,58 @@ private fun ReceiptSummary(md: String) {
     Text(summaryWords(md), style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink2, maxLines = 4, overflow = TextOverflow.Ellipsis)
 }
 
+internal enum class InterruptedReceiptMode { Open, Resumed, Finished }
+
+internal fun interruptedReceiptMode(
+    item: FeedItem,
+    todo: Todo?,
+    state: TaskState?,
+    stillInterrupted: Boolean,
+    hasWorkingAgent: Boolean = false,
+): InterruptedReceiptMode {
+    if (todo == null) return InterruptedReceiptMode.Open
+    if (stillInterrupted) return InterruptedReceiptMode.Open
+    // A turn with no output the hub still has pending (#10187): the hub's resolution says when it went on (it is sent
+    // again then), so its own sentence stands, not "resumed", unless the task is seen working or done here. The rows of
+    // the task's other Agents (or an offline stand-in for a missing one) say nothing of it.
+    val pendingSilent = item.field("resolution") == "pending" && item.field("cause") in silentCauses &&
+        state != TaskState.Working && state != TaskState.Done && !hasWorkingAgent
+    if (pendingSilent) return InterruptedReceiptMode.Open
+    return if (state == TaskState.Done) InterruptedReceiptMode.Finished else InterruptedReceiptMode.Resumed
+}
+
 /** A task the model service cut off (#1516): red, why in words, "Continue" while it is still cut off; once its agent went on,
  *  a quiet line that opens the task (a later receipt says how it ended). */
 @Composable
 private fun InterruptedReceipt(item: FeedItem, host: AssistantTaskHost, todos: List<Todo>) {
     val todo = todos.firstOrNull { it.id == item.ref }
     val title = receiptTitle(item, todo) ?: stringResource(R.string.chat_tasks_default_title)
-    val state = todo?.let { host.tasks.stateOf(it, host.sessions) }
-    // A turn with no output the hub still has pending (#10187): the hub's resolution says when it went on (it is sent
-    // again then), so its own sentence stands, not "resumed", unless the task is seen working or done here. The rows of
-    // the task's other Agents (or an offline stand-in for a missing one) say nothing of it.
-    val pendingSilent = todo != null && item.field("resolution") == "pending" && item.field("cause") in silentCauses &&
-        state != TaskState.Working && state != TaskState.Done
-    if (todo != null && state != TaskState.Interrupted && !pendingSilent) {
-        Row(Modifier.clip(PersonaTheme.shapes.controlShape).clickable { openTask(host, todo) }.padding(vertical = Tokens.Space.xs),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
-            JIcon(if (state == TaskState.Done) PhIcons.Check else PhIcons.ArrowClockwise, decorative = true, size = Tokens.Space.m,
-                tint = PersonaTheme.palette.ink2)
-            Text(stringResource(if (state == TaskState.Done) R.string.chat_tasks_finished_line else R.string.chat_tasks_resumed_line, title), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2, maxLines = 1,
-                overflow = TextOverflow.Ellipsis)
+    val pendingCards = remember(host.pending) { indexPendingCards(host.pending) }
+    val agents = todo?.let { host.tasks.agentsOf(it, host.sessions) }.orEmpty()
+    val state = todo?.let { host.tasks.stateOfAgents(it, agents, host.pending) }
+    val stillInterrupted = todo != null && host.tasks.isInterruptedAgents(todo, agents, host.pending)
+    val hasWorkingAgent = agents.any { todoAgentState(it.key, it, pendingCards) == AgentState.Working }
+    when (val mode = interruptedReceiptMode(item, todo, state, stillInterrupted, hasWorkingAgent)) {
+        InterruptedReceiptMode.Finished, InterruptedReceiptMode.Resumed -> {
+            if (todo != null) {
+                val finished = mode == InterruptedReceiptMode.Finished
+                Row(Modifier.clip(PersonaTheme.shapes.controlShape).clickable { openTask(host, todo) }.padding(vertical = Tokens.Space.xs),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+                    JIcon(if (finished) PhIcons.Check else PhIcons.ArrowClockwise, decorative = true, size = Tokens.Space.m,
+                        tint = PersonaTheme.palette.ink2)
+                    Text(stringResource(if (finished) R.string.chat_tasks_finished_line else R.string.chat_tasks_resumed_line, title), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
+                }
+                return
+            }
         }
-        return
+        InterruptedReceiptMode.Open -> Unit
     }
     val busy by host.tasks.busy.collectAsStateWithLifecycle()
-    val cut = todo?.let { Interruption.of(host.tasks.lead(it, host.sessions)) }
+    val cut = todo?.let {
+        Interruption.of(host.tasks.leadOfAgents(agents, host.pending))
+            ?: agents.firstNotNullOfOrNull { agent -> Interruption.of(agent) }
+    }
     val reason = cut?.reason ?: ApiErrorInfo.parse(item.field("error") ?: item.field("summary"))?.reason
     // A turn with no output (#10187): the hub's own sentence, from the lead's row, or the receipt's (its cause says so)
     // when the row is not at hand: never "Model service error".

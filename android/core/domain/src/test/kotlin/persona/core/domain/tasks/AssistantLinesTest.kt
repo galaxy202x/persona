@@ -17,11 +17,20 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 import persona.core.contracts.AgentState
+import persona.core.contracts.DecisionReview
 import persona.core.contracts.FeedItem
 import persona.core.contracts.Item
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.Session
+import persona.core.contracts.Supervision
+import persona.core.contracts.TaskReview
 import persona.core.contracts.Todo
+import persona.core.contracts.TodoAsk
+import persona.core.contracts.generated.OwnerAsk
+import persona.core.contracts.generated.TodoListSection
+import persona.core.contracts.generated.TodoPhase
+import persona.core.contracts.generated.TodoReason
+import persona.core.contracts.generated.TodoSummary
 import persona.core.domain.lines.ApiErrorInfo
 import persona.core.domain.lines.ChatLine
 import persona.core.domain.lines.ChatRow
@@ -193,6 +202,206 @@ class AssistantLinesTest {
         assertEquals(TaskState.Failed, TaskState.of(failed, emptyList()))
         assertEquals("没开起来", (TaskState.Failed.label).zhAny())
         assertEquals(TaskState.NotStarted, TaskState.of(failed.copy(doneAt = null, startError = null), emptyList()))
+    }
+
+    @Test fun openTaskPendingOwnerDecisionIsNeedsYou() {
+        val round = "2026-12-22T08:00:00Z"
+        val base = Todo("t", "t")
+        val decideAsk = TodoAsk(outcome = "decide", verdict = "Choose rollout route", askedAt = round)
+        val cannotAsk = TodoAsk(outcome = "cannot", verdict = "Blocked on missing credential", askedAt = round)
+        val doneAsk = TodoAsk(outcome = "done", verdict = "Deployed, please verify", askedAt = round)
+        val plainVerifyAsk = TodoAsk(outcome = null, verdict = "Please verify on device", askedAt = round)
+        val blankOutcomeAsk = TodoAsk(outcome = "", verdict = "Please verify", askedAt = round)
+        val missingAskedAt = TodoAsk(outcome = "decide", verdict = "Choose rollout route", askedAt = "")
+        val missingVerdict = TodoAsk(outcome = "decide", verdict = "", askedAt = round)
+        val blockedViewUnknown = TodoSummary(
+            asks = listOf(
+                OwnerAsk(
+                    id = "step:s1/todo:decision@$round",
+                    kind = "decision",
+                    home = "todo",
+                    round = round,
+                    delivery = ASK_DELIVERY_BLOCKED,
+                    chosen = "Proceed",
+                ),
+            ),
+        )
+
+        // Legacy fallback (view == null or unknown closed enum): blocking decisions and needs_user must not fall
+        // through to green Unread ("Done").
+        val withDecideAsk = base.copy(ask = decideAsk)
+        val withCannotAsk = base.copy(ask = cannotAsk)
+        val withNeedsUser = base.copy(supervision = Supervision(supervisor = "main", state = "needs_user"))
+        val withBlockedAsk = base.copy(ask = decideAsk.copy(delivery = ASK_DELIVERY_BLOCKED, chosen = "Proceed"))
+        val withBlockedViewUnknown = base.copy(view = blockedViewUnknown)
+        assertTrue(withBlockedAsk.isBlockedDecision)
+        assertTrue(withBlockedViewUnknown.isBlockedDecision)
+
+        for (pending in listOf(withDecideAsk, withCannotAsk, withNeedsUser, withBlockedAsk, withBlockedViewUnknown)) {
+            assertEquals(TaskState.NeedsYou, TaskState.of(pending, listOf(AgentState.Unread)))
+            assertEquals(TaskState.NeedsYou, TaskState.of(pending, listOf(AgentState.Working)))
+            assertEquals(TaskState.NeedsYou, TaskState.of(pending, listOf(AgentState.Unread), interrupted = true))
+            assertEquals(TaskState.NeedsYou, TaskState.of(pending, listOf(AgentState.Working), supervisorWork = true))
+            assertEquals(TaskState.NeedsYou, TaskState.of(pending, emptyList()))
+        }
+
+        // Legacy fallback must NOT treat outcome=="done", plain/empty-outcome verify asks, or incomplete asks missing
+        // askedAt/verdict as urgent NeedsYou.
+        for (nonBlocking in listOf(doneAsk, plainVerifyAsk, blankOutcomeAsk, missingAskedAt, missingVerdict)) {
+            assertEquals(TaskState.Unread, TaskState.of(base.copy(ask = nonBlocking), listOf(AgentState.Unread)))
+        }
+
+        // Plain user_check (accepted, left to the owner to verify) is NOT urgent NeedsYou, matching hub projection,
+        // web todo-triage, and Apple AssistantActionBar; only an escalated blocking decision makes it NeedsYou.
+        val userCheckLegacy = base.copy(supervision = Supervision(supervisor = "main", state = "user_check"))
+        assertEquals(TaskState.Unread, TaskState.of(userCheckLegacy, listOf(AgentState.Unread)))
+        assertEquals(TaskState.Unread, TaskState.of(userCheckLegacy.copy(ask = doneAsk), listOf(AgentState.Unread)))
+        assertEquals(TaskState.Unread, TaskState.of(userCheckLegacy.copy(ask = plainVerifyAsk), listOf(AgentState.Unread)))
+        assertEquals(TaskState.NeedsYou, TaskState.of(userCheckLegacy.copy(ask = decideAsk), listOf(AgentState.Unread)))
+        val userCheckJustFinished = userCheckLegacy.copy(
+            ask = doneAsk,
+            view = TodoSummary(
+                phase = TodoPhase.Ready,
+                section = TodoListSection.JustFinished,
+                reason = TodoReason.FinishedUnseen,
+            ),
+        )
+        val userCheckSeenTodo = userCheckLegacy.copy(
+            ask = doneAsk,
+            view = TodoSummary(
+                phase = TodoPhase.Todo,
+                section = TodoListSection.Todo,
+                reason = TodoReason.FinishedSeen,
+            ),
+        )
+        assertEquals(TaskState.Unread, TaskState.of(userCheckJustFinished, listOf(AgentState.Unread)))
+        assertEquals(TaskState.Unread, TaskState.of(userCheckSeenTodo, listOf(AgentState.Unread)))
+
+        // Server-projected todo.view takes precedence over legacy fields:
+        // 1) "Later" (decision_later) leaves top-level ask present while moving view.section out of NeedsYou.
+        val deferredLater = base.copy(
+            ask = decideAsk,
+            supervision = Supervision(supervisor = "main", state = "needs_user"),
+            view = TodoSummary(
+                phase = TodoPhase.Todo,
+                section = TodoListSection.Todo,
+                reason = TodoReason.Rest,
+            ),
+        )
+        assertEquals(TaskState.Unread, TaskState.of(deferredLater, listOf(AgentState.Unread)))
+        assertEquals(TaskState.Working, TaskState.of(deferredLater, listOf(AgentState.Working)))
+
+        // 2) Parent task with no top-level ask whose subtask failed start / needs retry (view.section == NeedsYou).
+        val parentWithBlockedStep = base.copy(
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.FailedStart,
+                asks = listOf(OwnerAsk(id = "step:sub@2026-12-22T08:00:00Z", kind = "retry", home = "todo")),
+            ),
+        )
+        assertEquals(TaskState.NeedsYou, TaskState.of(parentWithBlockedStep, listOf(AgentState.Unread)))
+        assertEquals(TaskState.NeedsYou, TaskState.of(parentWithBlockedStep, emptyList()))
+
+        // 3) Briefing / can_wait owner decision stays in section == NeedsYou with canWait == true and must remain NeedsYou.
+        val briefingDecision = base.copy(
+            ask = decideAsk.copy(forBriefing = true),
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.CanWait,
+                canWait = true,
+            ),
+        )
+        assertEquals(TaskState.NeedsYou, TaskState.of(briefingDecision, listOf(AgentState.Unread)))
+
+        // 4) Plain-text quiet fold (section == CanWait, reason == AwaitsReply) is NOT urgent NeedsYou.
+        val awaitsReplyFold = base.copy(
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.CanWait,
+                reason = TodoReason.AwaitsReply,
+                canWait = true,
+            ),
+        )
+        assertEquals(TaskState.Unread, TaskState.of(awaitsReplyFold, listOf(AgentState.Unread)))
+
+        // 5) Unsupervised interrupted run projected in NeedsYou with reason == Interrupted preserves TaskState.Interrupted
+        //    unless the task also carries an owner decision ask.
+        val interruptedViewOnly = base.copy(
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.Interrupted,
+            ),
+        )
+        assertEquals(TaskState.Interrupted, TaskState.of(interruptedViewOnly, listOf(AgentState.Unread), interrupted = true))
+        assertEquals(TaskState.Working, TaskState.of(interruptedViewOnly, listOf(AgentState.Working), interrupted = true))
+        val interruptedViewWithDecision = base.copy(
+            ask = decideAsk,
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.Interrupted,
+                asks = listOf(OwnerAsk(id = "todo:decision@$round", kind = "decision", home = "todo", round = round)),
+            ),
+        )
+        assertEquals(TaskState.NeedsYou, TaskState.of(interruptedViewWithDecision, listOf(AgentState.Unread), interrupted = true))
+        assertTrue(TaskState.isInterrupted(interruptedViewWithDecision, listOf(AgentState.Unread), interrupted = true))
+
+        // An open parked task with an owner ask still needs the owner.
+        val parkedWithAsk = base.copy(ask = decideAsk, supervision = Supervision(supervisor = "main", state = "parked"))
+        assertEquals(TaskState.NeedsYou, TaskState.of(parkedWithAsk, listOf(AgentState.Unread), interrupted = true))
+
+        // A dismissed review round no longer claims NeedsYou on legacy fallback.
+        val dismissed = base.copy(
+            supervision = Supervision(
+                supervisor = "main",
+                state = "needs_user",
+                reviews = listOf(TaskReview(at = round, verdict = "needs_user")),
+            ),
+            ask = decideAsk,
+            decisionReview = DecisionReview(reviewAt = round, dismissalId = "dismiss-1"),
+        )
+        assertTrue(dismissed.decisionDismissed())
+        assertEquals(TaskState.Unread, TaskState.of(dismissed, listOf(AgentState.Unread)))
+
+        // Closed tasks keep Done / Failed even if stale ask, supervision, or view fields remain.
+        val stalePending = base.copy(
+            ask = decideAsk,
+            supervision = Supervision(supervisor = "main", state = "needs_user"),
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.OwnerDecides,
+            ),
+        )
+        assertEquals(TaskState.Done, TaskState.of(stalePending.copy(doneAt = ago(1)), listOf(AgentState.Unread)))
+        assertEquals(
+            TaskState.Failed,
+            TaskState.of(stalePending.copy(doneAt = ago(1), startError = "launcher unavailable"), listOf(AgentState.Unread)),
+        )
+
+        // Ordinary Unread, pending_review, parked, and supervisorWork without owner attention do not regress.
+        assertEquals(TaskState.Unread, TaskState.of(base, listOf(AgentState.Unread)))
+        assertEquals(
+            TaskState.Unread,
+            TaskState.of(base.copy(supervision = Supervision(supervisor = "main", state = "pending_review")), listOf(AgentState.Unread)),
+        )
+        assertEquals(
+            TaskState.Unread,
+            TaskState.of(base.copy(supervision = Supervision(supervisor = "main", state = "parked")), listOf(AgentState.Unread), interrupted = true),
+        )
+        assertEquals(TaskState.Working, TaskState.of(base, listOf(AgentState.Unread), supervisorWork = true))
+        assertEquals(TaskState.Unread, TaskState.of(withDecideAsk.copy(cancelledAt = ago(1)), listOf(AgentState.Unread)))
+
+        // TaskState.isInterrupted tracks actual interruption independently of NeedsYou precedence.
+        assertTrue(TaskState.isInterrupted(withDecideAsk, listOf(AgentState.Unread), interrupted = true))
+        assertFalse(TaskState.isInterrupted(withDecideAsk, listOf(AgentState.Working), interrupted = true))
+        assertFalse(TaskState.isInterrupted(withDecideAsk, listOf(AgentState.Unread), interrupted = true, waiting = true))
+        assertFalse(TaskState.isInterrupted(withDecideAsk, listOf(AgentState.Unread), interrupted = true, supervisorWork = true))
+        assertFalse(TaskState.isInterrupted(parkedWithAsk, listOf(AgentState.Unread), interrupted = true))
+        assertFalse(TaskState.isInterrupted(withDecideAsk.copy(doneAt = ago(1)), listOf(AgentState.Unread), interrupted = true))
     }
 
     @Test fun aTaskCutOffByTheModelServiceIsInterrupted() {

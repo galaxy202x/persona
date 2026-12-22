@@ -117,6 +117,23 @@ class TaskLaunchReconciliationTest {
             turnErrorKind = "unrecoverable", turnErrorCode = "compaction_sealed",
             work = WorkState(phase = "blocked", on = "transient"))
         assertEquals(TaskState.Interrupted, store.stateOf(linked, listOf(invalid)))
+        assertTrue(store.isInterrupted(linked, listOf(invalid)))
+    }
+
+    @Test fun interruptedAgentWithPendingOwnerDecisionStaysInterruptedAlongsideNeedsYou() = runTest {
+        val store = TasksStore(Api(), Connection(), backgroundScope)
+        val cut = Session(
+            machineId = "box",
+            sessionId = "original",
+            state = "unread",
+            turnError = "API Error: Connection lost mid-response.",
+        )
+        val pendingDecision = linked.copy(
+            ask = TodoAsk(outcome = "decide", verdict = "Pick rollout path", askedAt = "2026-12-22T08:00:00Z"),
+        )
+        assertEquals(TaskState.NeedsYou, store.stateOf(pendingDecision, listOf(cut)))
+        assertTrue(store.isInterrupted(pendingDecision, listOf(cut)))
+        assertFalse(store.isInterrupted(pendingDecision, listOf(cut.copy(state = "working", turnError = null))))
     }
 
     @Test fun delayedAcknowledgementAndReconnectRecoverTheExistingBinding() = runTest {

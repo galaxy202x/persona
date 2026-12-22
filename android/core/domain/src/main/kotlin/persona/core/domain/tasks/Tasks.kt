@@ -19,6 +19,8 @@ import persona.core.contracts.TaskPlan
 import persona.core.contracts.Todo
 import persona.core.contracts.canonicalMcpToolName
 import persona.core.contracts.draftPlaceholder
+import persona.core.contracts.generated.TodoListSection
+import persona.core.contracts.generated.TodoReason
 import persona.core.contracts.parseTime
 import persona.core.contracts.stripToolResultTimestampHeaders
 import persona.core.domain.lines.ApiErrorInfo
@@ -54,6 +56,22 @@ enum class TaskState(val label: CoreText, val rank: Int) {
     Failed(CoreText.of(Key.TaskFailed), 4);
 
     companion object {
+        /** Whether [todo] currently has an active, unsuperseded model/turn interruption, independent of whether
+         *  an owner decision or agent question takes display precedence as [NeedsYou]. */
+        fun isInterrupted(
+            todo: Todo,
+            agents: List<AgentState>,
+            interrupted: Boolean = false,
+            waiting: Boolean = false,
+            supervisorWork: Boolean = false,
+        ): Boolean =
+            todo.doneAt == null &&
+                !supervisorWork &&
+                interrupted &&
+                AgentState.Working !in agents &&
+                !waiting &&
+                todo.supervision?.state != "parked"
+
         /** [interrupted]: one of its agents stopped on a model API error (`Session.interrupted`). A current working or
          *  [waiting] replacement supersedes that old interruption. */
         fun of(
@@ -65,13 +83,40 @@ enum class TaskState(val label: CoreText, val rank: Int) {
         ): TaskState = when {
             todo.doneAt != null && !todo.startError.isNullOrBlank() -> Failed
             todo.doneAt != null -> Done
-            AgentState.NeedsYou in agents -> NeedsYou
+            AgentState.NeedsYou in agents || todo.needsOwnerAttention(agents, interrupted, waiting, supervisorWork) -> NeedsYou
             supervisorWork -> Working
-            interrupted && AgentState.Working !in agents && !waiting && todo.supervision?.state != "parked" -> Interrupted
+            isInterrupted(todo, agents, interrupted, waiting, supervisorWork) -> Interrupted
             AgentState.Unread in agents -> Unread
             AgentState.Working in agents -> Working
             agents.isNotEmpty() -> Followup
             else -> NotStarted
+        }
+
+        private fun Todo.needsOwnerAttention(
+            agents: List<AgentState>,
+            interrupted: Boolean,
+            waiting: Boolean,
+            supervisorWork: Boolean,
+        ): Boolean {
+            if (isCancelled) return false
+            val summary = view?.takeIf { isKnownTodoView(it) }
+            if (summary != null) {
+                if (summary.section != TodoListSection.NeedsYou) return false
+                // The hub places unsupervised interrupted runs in NeedsYou with reason=interrupted; keep TaskState.Interrupted
+                // (or Working when superseded locally) unless the task also carries an owner decision ask.
+                if (summary.reason == TodoReason.Interrupted && (interrupted || supervisorWork || waiting || AgentState.Working in agents)) {
+                    return summary.asks.orEmpty().any { it.kind == "decision" || it.isBlockedDelivery }
+                }
+                return true
+            }
+            return hasLegacyOwnerDecision()
+        }
+
+        private fun Todo.hasLegacyOwnerDecision(): Boolean {
+            if (decisionDismissed()) return false
+            if (isBlockedDecision) return true
+            val pendingAsk = openAsk
+            return reviewState == "needs_user" || pendingAsk?.outcome == "decide" || pendingAsk?.outcome == "cannot"
         }
     }
 }

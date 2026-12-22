@@ -1368,12 +1368,34 @@ class TasksStore(
         stateOfAgents(todo, agentsOf(todo, sessions), pending)
 
     fun stateOfAgents(todo: Todo, agents: List<Session>, pending: List<Interaction> = emptyList()): TaskState {
+        val signals = agentSignals(agents, pending)
+        return TaskState.of(todo, signals.states, signals.interrupted, signals.waiting, supervisorWork = signals.supervisorWork)
+    }
+
+    /** Whether [todo] currently has an active, unsuperseded interrupted agent, even when a pending owner decision
+     *  or agent question puts [stateOf] in [TaskState.NeedsYou]. */
+    fun isInterrupted(todo: Todo, sessions: List<Session>, pending: List<Interaction> = emptyList()): Boolean =
+        isInterruptedAgents(todo, agentsOf(todo, sessions), pending)
+
+    fun isInterruptedAgents(todo: Todo, agents: List<Session>, pending: List<Interaction> = emptyList()): Boolean {
+        val signals = agentSignals(agents, pending)
+        return TaskState.isInterrupted(todo, signals.states, signals.interrupted, signals.waiting, supervisorWork = signals.supervisorWork)
+    }
+
+    private data class AgentSignals(
+        val states: List<AgentState>,
+        val supervisorWork: Boolean,
+        val waiting: Boolean,
+        val interrupted: Boolean,
+    )
+
+    private fun agentSignals(agents: List<Session>, pending: List<Interaction>): AgentSignals {
         val pendingCards = indexPendingCards(pending)
         val states = agents.map { todoAgentState(it.key, it, pendingCards) }
         val supervisorWork = pendingCards.isNotEmpty() && agents.any { cardOwner(it.key, pendingCards) == CardOwner.Supervisor }
         val waiting = agents.size > 1 && agents.any { it.waitsWithoutBackground() && Interruption.of(it)?.invalid != true }
         val interrupted = agents.any { it.interrupted && (agents.size == 1 || Interruption.of(it)?.invalid == true || !it.waitsWithoutBackground()) }
-        return TaskState.of(todo, states, interrupted, waiting, supervisorWork = supervisorWork)
+        return AgentSignals(states, supervisorWork, waiting, interrupted)
     }
 
     /** The agent to open first: the one waiting for the user, then one cut off (#1516), then working, then the latest. */
