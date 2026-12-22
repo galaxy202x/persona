@@ -492,6 +492,7 @@ class TaskDecisionAnswersTest {
         rule.onNodeWithTag("decision-expand-toggle").assertDoesNotExist()
     }
 
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test fun taskDecisionAnswersRendersVisualEvidenceAndLoadsHubScreenshot() {
         val png = tinyPngBytes()
         val (baseTodo, baseAsk) = todoWithAsk()
@@ -537,6 +538,7 @@ class TaskDecisionAnswersTest {
         )
     }
 
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test fun taskOwnerDecisionRendersVisualEvidenceForOptionlessAcceptCard() {
         val png = tinyPngBytes()
         val ask = TodoAsk(

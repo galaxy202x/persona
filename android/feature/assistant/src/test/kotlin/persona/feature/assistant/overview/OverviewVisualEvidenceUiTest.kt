@@ -14,6 +14,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.DecisionVisualEvidence
 import persona.core.contracts.DecisionVisualMetric
 import persona.core.contracts.DecisionVisualScreenshot
@@ -28,6 +29,7 @@ import persona.core.domain.tasks.TodoImagesSource
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35], qualifiers = "en-w360dp-h800dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class OverviewVisualEvidenceUiTest {
     @get:Rule val rule = createComposeRule()
 
