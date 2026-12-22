@@ -716,7 +716,9 @@ struct ToVerifyImageThumb: View {
         .buttonStyle(.plain)
         .accessibilityLabel(image.label)
         .accessibilityHint(String(localized: "Image, tap to enlarge"))
-        .task(id: image.id) {
+        .task(id: loadIdentity) {
+            loaded = nil
+            failed = false
             if cachedImage != nil { return }
             switch image.source {
             case .machineFile(let ref):
@@ -737,7 +739,16 @@ struct ToVerifyImageThumb: View {
                     failed = true
                 }
             case .hubPath(let path):
-                let origin = group.isEmpty ? nil : AppModel.shared.api(group)
+                let origin: APIClient?
+                if group.isEmpty {
+                    origin = nil
+                } else {
+                    guard let resolved = AppModel.shared.api(group) else {
+                        failed = true
+                        return
+                    }
+                    origin = resolved
+                }
                 if let img = await LarkMedia.shared.image(path, size: nil, maxPixel: pixelSide, using: origin) {
                     guard !Task.isCancelled else { return }
                     loaded = img
@@ -749,16 +760,24 @@ struct ToVerifyImageThumb: View {
         }
     }
 
+    private var loadIdentity: String { "\(group)\0\(image.id)" }
+
     private var cachedImage: UIImage? {
         switch image.source {
         case .machineFile(let ref):
             return ChatImageLoader.cached(ref, side: pixelSide)
         case .remoteURL(let url):
             let path = ReplyPictureSource.path(url.absoluteString, size: Int(pixelSide))
-            return LarkMedia.shared.cached(path, size: Int(pixelSide))
+            return LarkMedia.shared.cached(path, size: Int(pixelSide), maxPixel: pixelSide)
         case .hubPath(let path):
-            let origin = group.isEmpty ? nil : AppModel.shared.api(group)
-            return LarkMedia.shared.cached(path, size: nil, using: origin)
+            let origin: APIClient?
+            if group.isEmpty {
+                origin = nil
+            } else {
+                guard let resolved = AppModel.shared.api(group) else { return nil }
+                origin = resolved
+            }
+            return LarkMedia.shared.cached(path, size: nil, maxPixel: pixelSide, using: origin)
         }
     }
 }

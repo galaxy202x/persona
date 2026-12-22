@@ -25,6 +25,8 @@ import persona.core.contracts.BriefRow
 import persona.core.contracts.BriefSetup
 import persona.core.contracts.BriefTake
 import persona.core.contracts.FeedItem
+import persona.core.contracts.api.AssistantManagerChoice
+import persona.core.contracts.api.ManagerRoster
 import persona.core.contracts.brief
 import persona.core.designsystem.DecisionVisualEvidenceSection
 import persona.core.designsystem.JButton
@@ -207,12 +209,14 @@ private fun BriefAcceptRow(row: BriefRow, host: AssistantTaskHost) {
     val outcomes by host.tasks.briefOutcomes.collectAsStateWithLifecycle()
     val todos by host.tasks.todos.collectAsStateWithLifecycle()
     val outcome = outcomes[briefAcceptOutcomeKey(row.id, row.askedAt.orEmpty())]
+    val managerChoice by AssistantManagerChoice.current.collectAsStateWithLifecycle()
+    val defaultManagerId = managerChoice.defaultId.ifBlank { ManagerRoster.ASSISTANT_MANAGER }
     val askedAt = row.askedAt?.trim().orEmpty()
-    val expectedManager = host.manager?.trim().orEmpty()
+    val expectedManager = normalizeBriefManager(host.manager, defaultManagerId)
     val liveTodo = if (askedAt.isNotEmpty()) {
         todos.firstOrNull { candidate ->
             candidate.id == row.id &&
-                candidate.manager?.trim().orEmpty() == expectedManager &&
+                normalizeBriefManager(candidate.manager, defaultManagerId) == expectedManager &&
                 briefAskedAtMatches(askedAt, candidate.ask?.askedAt)
         }
     } else null
@@ -397,6 +401,9 @@ private fun BriefProgress(brief: BriefBody, host: AssistantTaskHost) {
         BriefMore(brief.progressMore)
     }
 }
+
+internal fun normalizeBriefManager(manager: String?, defaultManagerId: String): String =
+    manager?.trim()?.takeIf(String::isNotEmpty) ?: defaultManagerId.ifBlank { ManagerRoster.ASSISTANT_MANAGER }
 
 /**
  * Confirms that a briefing row and a live task ask refer to the exact same decision round.

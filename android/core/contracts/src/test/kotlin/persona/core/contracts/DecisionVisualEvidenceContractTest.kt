@@ -173,8 +173,13 @@ class DecisionVisualEvidenceContractTest {
         assertNull(parseDecisionImagePath("/api/v1/todos/$validId/images\\$validImage", validId))
         // Invalid calendar date (Feb 30)
         assertNull(parseDecisionImagePath("/api/v1/todos/$validId/images/decision-2026-02-30T08:15:30Z-0", validId))
-        // Leading zero index
+        // Leading zero index (including Z-00)
+        assertNull(parseDecisionImagePath("/api/v1/todos/$validId/images/decision-2026-12-22T08:15:30Z-00", validId))
         assertNull(parseDecisionImagePath("/api/v1/todos/$validId/images/decision-2026-12-22T08:15:30Z-01", validId))
+        // Trailing empty query and leading/trailing whitespace
+        assertNull(parseDecisionImagePath("/api/v1/todos/$validId/images/$validImage?", validId))
+        assertNull(parseDecisionImagePath(" /api/v1/todos/$validId/images/$validImage", validId))
+        assertNull(parseDecisionImagePath("/api/v1/todos/$validId/images/$validImage ", validId))
         // Unknown or malformed query param
         assertNull(parseDecisionImagePath("/api/v1/todos/$validId/images/$validImage?token=leak", validId))
         assertNull(parseDecisionImagePath("/api/v1/todos/$validId/images/$validImage?manager=UPPER", validId))

@@ -512,13 +512,13 @@ nonisolated enum ToVerifyPresentation {
         return summary.isEmpty ? nil : summary
     }
 
-    /// Returns true only when both briefing and live ask carry non-empty timestamps for the exact same round.
+    /// Returns true only when both briefing and live ask carry non-empty timestamps for the exact same round
+    /// with full sub-millisecond/nanosecond precision.
     /// Prevents legacy briefings without `asked_at` from attaching a later round's live visual evidence.
     static func matchesBriefRound(rowAskedAt: String?, liveAskedAt: String?) -> Bool {
         guard let a = nonEmpty(rowAskedAt), let b = nonEmpty(liveAskedAt) else { return false }
         if a == b { return true }
-        guard let dateA = JSON.parseDate(a), let dateB = JSON.parseDate(b) else { return false }
-        return dateA == dateB
+        return JSON.compareOccurrenceTimes(a, b) == .orderedSame
     }
 
     private static let maxDecisionImagePathLength = 2048
@@ -527,12 +527,12 @@ nonisolated enum ToVerifyPresentation {
     /// Strictly validates a Hub-relative decision screenshot path (`/api/v1/(tasks|todos)/<todoID>/images/decision-<RFC3339Nano>-<index>(?manager=<id>)?`).
     /// Returns the normalized relative path with `?manager=` attached when applicable, or `nil` when invalid/foreign.
     static func decisionImagePath(_ raw: String?, todoID: String, fallbackManager: String?) -> String? {
-        guard let trimmed = nonEmpty(raw), trimmed.count <= maxDecisionImagePathLength else { return nil }
+        guard let raw, !raw.isEmpty, raw.count <= maxDecisionImagePathLength else { return nil }
         guard isValidDecisionTodoID(todoID) else { return nil }
-        if trimmed.contains("//") || trimmed.contains("\\") || trimmed.contains("#") { return nil }
-        if trimmed.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value == 0x7F }) { return nil }
+        if raw.contains("//") || raw.contains("\\") || raw.contains("#") { return nil }
+        if raw.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value == 0x7F }) { return nil }
 
-        let parts = trimmed.split(separator: "?", omittingEmptySubsequences: false)
+        let parts = raw.split(separator: "?", omittingEmptySubsequences: false)
         guard parts.count <= 2 else { return nil }
         let pathPart = String(parts[0])
         var managerFromQuery: String?

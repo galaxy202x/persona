@@ -88,13 +88,16 @@ final class LarkMedia {
 
     // MARK: Images
 
-    func cached(_ url: String, size: Int? = nil, using origin: APIClient? = nil) -> UIImage? {
-        images.object(forKey: Self.cacheKey(url, size: size, origin: origin) as NSString)
+    func cached(_ url: String, size: Int? = nil, maxPixel: CGFloat? = nil, using origin: APIClient? = nil) -> UIImage? {
+        if let maxPixel {
+            return images.object(forKey: Self.imageCacheKey(url, size: size, maxPixel: maxPixel, origin: origin) as NSString)
+        }
+        return images.object(forKey: Self.cacheKey(url, size: size, origin: origin) as NSString)
     }
 
     /// Decoded image, downsampled to `maxPixel` on its long edge (thumbnails are fetched at `size` when the hub can).
     func image(_ url: String, size: Int? = nil, maxPixel: CGFloat = 1600, using origin: APIClient? = nil) async -> UIImage? {
-        let key = Self.cacheKey(url, size: size, origin: origin)
+        let key = Self.imageCacheKey(url, size: size, maxPixel: maxPixel, origin: origin)
         if let img = images.object(forKey: key as NSString) { return img }
         if let t = inflight[key] { return await t.value }
         let t = Task<UIImage?, Never> {
@@ -104,7 +107,19 @@ final class LarkMedia {
         inflight[key] = t
         let img = await t.value
         inflight[key] = nil
-        if let img { images.setObject(img, forKey: key as NSString, cost: Int(img.size.width * img.size.height * img.scale * img.scale * 4)) }
+        if let img {
+            let cost = Int(img.size.width * img.size.height * img.scale * img.scale * 4)
+            images.setObject(img, forKey: key as NSString, cost: cost)
+            // Keep the base resource key populated for callers that probe `cached(_:size:)` without a `maxPixel`,
+            // upgrading it only when the new decode is at least as large so thumbnails never overwrite full-res entries.
+            let baseKey = Self.cacheKey(url, size: size, origin: origin) as NSString
+            let existing = images.object(forKey: baseKey)
+            let newLongEdge = max(img.size.width * img.scale, img.size.height * img.scale)
+            let oldLongEdge = existing.map { max($0.size.width * $0.scale, $0.size.height * $0.scale) } ?? 0
+            if existing == nil || newLongEdge >= oldLongEdge {
+                images.setObject(img, forKey: baseKey, cost: cost)
+            }
+        }
         return img
     }
 
@@ -129,6 +144,12 @@ final class LarkMedia {
         }
         let digest = SHA256.hash(data: Data(key.utf8))
         return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Decoded bitmap cache key: extends `cacheKey` with `maxPixel` so thumbnails and fullscreen viewers
+    /// reuse raw bytes on disk without serving a downsampled thumbnail into fullscreen (#38512).
+    nonisolated static func imageCacheKey(_ url: String, size: Int?, maxPixel: CGFloat, origin: APIClient? = nil) -> String {
+        "\(cacheKey(url, size: size, origin: origin))#px=\(Int(maxPixel.rounded()))"
     }
 
     /// `url` as manager `manager` reads it (docs/assistant/managers.md "Clients"): a hub path gets `manager=`, as a picture

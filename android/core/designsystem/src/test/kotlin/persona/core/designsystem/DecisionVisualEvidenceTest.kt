@@ -160,7 +160,7 @@ class DecisionVisualEvidenceTest {
     }
 
     @Test
-    fun isolatesScreenshotCacheWhenSwitchingSourceOrManagerForSamePath() {
+    fun isolatesScreenshotCacheWhenSwitchingLoaderOnlyForSamePath() {
         val pngA = tinyPngBytes()
         val pngB = tinyPngBytes()
         val callsA = mutableListOf<String>()
@@ -183,7 +183,6 @@ class DecisionVisualEvidenceTest {
             ),
         )
 
-        var activeManager by mutableStateOf("hub-a")
         var activeLoader by mutableStateOf(loaderA)
 
         rule.setContent {
@@ -191,7 +190,7 @@ class DecisionVisualEvidenceTest {
                 DecisionVisualEvidenceSection(
                     todoId = "t1",
                     evidence = evidence,
-                    manager = activeManager,
+                    manager = "hub-a",
                     loadImageBytes = activeLoader,
                 )
             }
@@ -203,16 +202,125 @@ class DecisionVisualEvidenceTest {
         assertEquals(listOf("hub-a:decision-2026-12-22T08:15:30Z-0"), callsA)
         assertTrue(callsB.isEmpty())
 
-        // Switch source and manager while keeping the exact same relative imageUrl path.
+        // Switch ONLY the loader while keeping manager and path identical.
         rule.runOnIdle {
-            activeManager = "hub-b"
             activeLoader = loaderB
         }
 
         rule.waitUntil(timeoutMillis = 5_000) {
             callsB.size == 1 && rule.onAllNodesWithTag("decision-visual-evidence-thumb-0").fetchSemanticsNodes().isNotEmpty()
         }
-        assertEquals(listOf("hub-b:decision-2026-12-22T08:15:30Z-0"), callsB)
+        assertEquals(listOf("hub-a:decision-2026-12-22T08:15:30Z-0"), callsB)
+    }
+
+    @Test
+    fun isolatesScreenshotCacheWhenSwitchingManagerOnlyForSamePath() {
+        val png = tinyPngBytes()
+        val calls = mutableListOf<String>()
+        val loader: suspend (String, String, String?) -> ByteArray = { _, imageId, manager ->
+            calls += "${manager.orEmpty()}:$imageId"
+            png
+        }
+
+        val evidence = DecisionVisualEvidence(
+            screenshots = listOf(
+                DecisionVisualScreenshot(
+                    label = "Shared path",
+                    imageUrl = "/api/v1/todos/t1/images/decision-2026-12-22T08:15:30Z-0",
+                ),
+            ),
+        )
+
+        var activeManager by mutableStateOf("hub-a")
+
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true) {
+                DecisionVisualEvidenceSection(
+                    todoId = "t1",
+                    evidence = evidence,
+                    manager = activeManager,
+                    loadImageBytes = loader,
+                )
+            }
+        }
+
+        rule.waitUntil(timeoutMillis = 5_000) {
+            calls.size == 1 && rule.onAllNodesWithTag("decision-visual-evidence-thumb-0").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(listOf("hub-a:decision-2026-12-22T08:15:30Z-0"), calls)
+
+        // Switch ONLY the manager while keeping loader and path identical.
+        rule.runOnIdle {
+            activeManager = "hub-b"
+        }
+
+        rule.waitUntil(timeoutMillis = 5_000) {
+            calls.size == 2 && rule.onAllNodesWithTag("decision-visual-evidence-thumb-0").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(
+            listOf(
+                "hub-a:decision-2026-12-22T08:15:30Z-0",
+                "hub-b:decision-2026-12-22T08:15:30Z-0",
+            ),
+            calls,
+        )
+    }
+
+    @Test
+    fun preservesFirstScreenshotWhenSecondScreenshotIsAppended() {
+        val png = tinyPngBytes()
+        val calls = mutableListOf<String>()
+        val loader: suspend (String, String, String?) -> ByteArray = { _, imageId, _ ->
+            calls += imageId
+            png
+        }
+        val shot0 = DecisionVisualScreenshot(
+            label = "First shot",
+            caption = "Before refresh",
+            imageUrl = "/api/v1/todos/t1/images/decision-2026-12-22T08:15:30Z-0",
+        )
+        val shot1 = DecisionVisualScreenshot(
+            label = "Second shot",
+            imageUrl = "/api/v1/todos/t1/images/decision-2026-12-22T08:15:30Z-1",
+        )
+
+        var evidence by mutableStateOf(DecisionVisualEvidence(screenshots = listOf(shot0)))
+
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true) {
+                DecisionVisualEvidenceSection(
+                    todoId = "t1",
+                    evidence = evidence,
+                    loadImageBytes = loader,
+                )
+            }
+        }
+
+        rule.waitUntil(timeoutMillis = 5_000) {
+            rule.onAllNodesWithTag("decision-visual-evidence-thumb-0").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(listOf("decision-2026-12-22T08:15:30Z-0"), calls)
+
+        // Update caption on shot 0 and append shot 1: shot 0 must remain displayed without refetching.
+        rule.runOnIdle {
+            evidence = DecisionVisualEvidence(
+                screenshots = listOf(shot0.copy(caption = "Updated caption"), shot1),
+            )
+        }
+
+        rule.waitUntil(timeoutMillis = 5_000) {
+            rule.onAllNodesWithTag("decision-visual-evidence-thumb-0").fetchSemanticsNodes().isNotEmpty() &&
+                rule.onAllNodesWithTag("decision-visual-evidence-thumb-1").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithTag("decision-visual-evidence-thumb-0").assertIsDisplayed()
+        rule.onNodeWithTag("decision-visual-evidence-thumb-1").assertIsDisplayed()
+        assertEquals(
+            listOf(
+                "decision-2026-12-22T08:15:30Z-0",
+                "decision-2026-12-22T08:15:30Z-1",
+            ),
+            calls,
+        )
     }
 
     @Test

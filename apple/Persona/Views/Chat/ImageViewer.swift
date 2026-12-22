@@ -511,7 +511,13 @@ enum ViewerLoader {
         if let bytes = item.bytes { return await ChatImageLoader.decode(bytes, side: side) }
         if let p = item.payload, let image = await ChatImageLoader.image(p, side: side) { return image }
         if let url = item.url {
-            let origin = item.group.isEmpty ? nil : AppModel.shared.api(item.group)
+            let origin: APIClient?
+            if item.group.isEmpty {
+                origin = nil
+            } else {
+                guard let resolved = AppModel.shared.api(item.group) else { return nil }
+                origin = resolved
+            }
             if let side {
                 let thumbSize = url.hasPrefix("/") && !url.contains("/images/decision-") ? larkThumbEdge(points: side / 3) : nil
                 return await LarkMedia.shared.image(url, size: thumbSize, maxPixel: side, using: origin)

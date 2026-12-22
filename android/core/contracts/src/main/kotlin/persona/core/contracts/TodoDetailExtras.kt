@@ -188,23 +188,22 @@ private val DECISION_MANAGER_QUERY_RE = Regex("^manager=([a-z][a-z0-9-]{0,31})$"
  * Mirrors Web `parseDecisionImagePath` (`web/src/views/assistant/DecisionVisualEvidence.tsx`).
  */
 fun parseDecisionImagePath(raw: String?, expectedTodoId: String): ParsedDecisionImagePath? {
-    val trimmed = raw?.trim().orEmpty()
-    if (trimmed.isEmpty() || trimmed.length > MAX_DECISION_IMAGE_PATH_LEN) return null
+    if (raw.isNullOrEmpty() || raw.length > MAX_DECISION_IMAGE_PATH_LEN) return null
     if (!DECISION_IMAGE_ID_RE.matches(expectedTodoId)) return null
-    if (trimmed.contains("//") || trimmed.any { it == '\\' || it == '#' || it.code <= 0x20 || it.code == 0x7F }) {
+    if (raw.contains("//") || raw.any { it == '\\' || it == '#' || it.code <= 0x20 || it.code == 0x7F }) {
         return null
     }
-    val qIndex = trimmed.indexOf('?')
+    val qIndex = raw.indexOf('?')
     val pathPart: String
     val manager: String?
     if (qIndex >= 0) {
-        if (trimmed.indexOf('?', qIndex + 1) >= 0) return null
-        pathPart = trimmed.substring(0, qIndex)
-        val query = trimmed.substring(qIndex + 1)
+        if (raw.indexOf('?', qIndex + 1) >= 0) return null
+        pathPart = raw.substring(0, qIndex)
+        val query = raw.substring(qIndex + 1)
         val managerMatch = DECISION_MANAGER_QUERY_RE.matchEntire(query) ?: return null
         manager = managerMatch.groupValues[1]
     } else {
-        pathPart = trimmed
+        pathPart = raw
         manager = null
     }
     val match = DECISION_IMAGE_PATH_RE.matchEntire(pathPart) ?: return null
@@ -230,7 +229,7 @@ fun parseDecisionImagePath(raw: String?, expectedTodoId: String): ParsedDecision
         todoId = expectedTodoId,
         imageId = imageId,
         manager = manager,
-        path = trimmed,
+        path = raw,
     )
 }
 

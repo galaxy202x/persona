@@ -561,11 +561,16 @@ struct ToVerifyPresentationTests {
         #expect(summary?.screenshots.count == 4)
         #expect(summary?.readyImages.count == 4)
 
-        // Foreign todo ID, traversal, absolute URL, invalid date, empty segments, Unicode digits, or unexpected query param must be rejected.
+        // Foreign todo ID, traversal, absolute URL, invalid date, empty segments, Unicode digits, leading zeros, trailing ?, whitespace, or unexpected query param must be rejected.
         #expect(ToVerifyPresentation.decisionImagePath("/api/v1/todos/other/images/decision-2026-12-22T08:00:00Z-0", todoID: "todo_cap", fallbackManager: nil) == nil)
         #expect(ToVerifyPresentation.decisionImagePath("https://hub.example/api/v1/todos/todo_cap/images/decision-2026-12-22T08:00:00Z-0", todoID: "todo_cap", fallbackManager: nil) == nil)
         #expect(ToVerifyPresentation.decisionImagePath("/api/v1/todos/todo_cap/images/decision-2026-02-30T08:00:00Z-0", todoID: "todo_cap", fallbackManager: nil) == nil)
         #expect(ToVerifyPresentation.decisionImagePath("/api/v1/todos/todo_cap/images/decision-2026--12-22T08:00:00Z-0", todoID: "todo_cap", fallbackManager: nil) == nil)
+        #expect(ToVerifyPresentation.decisionImagePath("/api/v1/todos/todo_cap/images/decision-2026-12-22T08:00:00Z-00", todoID: "todo_cap", fallbackManager: nil) == nil)
+        #expect(ToVerifyPresentation.decisionImagePath("/api/v1/todos/todo_cap/images/decision-2026-12-22T08:00:00Z-01", todoID: "todo_cap", fallbackManager: nil) == nil)
+        #expect(ToVerifyPresentation.decisionImagePath("/api/v1/todos/todo_cap/images/decision-2026-12-22T08:00:00Z-0?", todoID: "todo_cap", fallbackManager: nil) == nil)
+        #expect(ToVerifyPresentation.decisionImagePath(" /api/v1/todos/todo_cap/images/decision-2026-12-22T08:00:00Z-0", todoID: "todo_cap", fallbackManager: nil) == nil)
+        #expect(ToVerifyPresentation.decisionImagePath("/api/v1/todos/todo_cap/images/decision-2026-12-22T08:00:00Z-0 ", todoID: "todo_cap", fallbackManager: nil) == nil)
         #expect(ToVerifyPresentation.decisionImagePath("/api/v1/todos/todo_cap/images/decision-2026-12-22T08:00:00Z-٢", todoID: "todo_cap", fallbackManager: nil) == nil)
         #expect(ToVerifyPresentation.decisionImagePath("/api/v1/todos/todo.bad/images/decision-2026-12-22T08:00:00Z-0", todoID: "todo.bad", fallbackManager: nil) == nil)
         let overlongID = "t" + String(repeating: "a", count: 64)
@@ -574,10 +579,19 @@ struct ToVerifyPresentationTests {
         #expect(ToVerifyPresentation.decisionImagePath("/api/v1/tasks/todo_cap/images/decision-2026-12-22T08:00:00Z-0?manager=alpha", todoID: "todo_cap", fallbackManager: "fallback") == "/api/v1/tasks/todo_cap/images/decision-2026-12-22T08:00:00Z-0?manager=alpha")
     }
 
-    @Test func briefRoundMatchingRejectsMissingAskedAtAndHandlesFractionalSeconds() {
+    @Test func briefRoundMatchingRejectsMissingAskedAtAndPreservesNanosecondPrecision() {
         #expect(!ToVerifyPresentation.matchesBriefRound(rowAskedAt: nil, liveAskedAt: "2026-12-22T08:00:00Z"))
         #expect(!ToVerifyPresentation.matchesBriefRound(rowAskedAt: "", liveAskedAt: "2026-12-22T08:00:00Z"))
         #expect(!ToVerifyPresentation.matchesBriefRound(rowAskedAt: "2026-12-22T08:00:00Z", liveAskedAt: "2026-12-22T09:00:00Z"))
-        #expect(ToVerifyPresentation.matchesBriefRound(rowAskedAt: "2026-12-22T08:00:00Z", liveAskedAt: "2026-12-22T08:00:00.000Z"))
+        #expect(!ToVerifyPresentation.matchesBriefRound(rowAskedAt: "2026-12-22T08:00:00.000000001Z", liveAskedAt: "2026-12-22T08:00:00.000000002Z"))
+        #expect(ToVerifyPresentation.matchesBriefRound(rowAskedAt: "2026-12-22T08:00:00Z", liveAskedAt: "2026-12-22T08:00:00.000000000Z"))
+    }
+
+    @Test func larkMediaImageCacheKeySeparatesThumbnailAndFullscreenMaxPixel() {
+        let path = "/api/v1/todos/todo_vis/images/decision-2026-12-22T08:15:30Z-0"
+        let thumbKey = LarkMedia.imageCacheKey(path, size: nil, maxPixel: 192)
+        let fullKey = LarkMedia.imageCacheKey(path, size: nil, maxPixel: 4096)
+        #expect(thumbKey != fullKey)
+        #expect(LarkMedia.cacheKey(path, size: nil) == LarkMedia.cacheKey(path, size: nil))
     }
 }

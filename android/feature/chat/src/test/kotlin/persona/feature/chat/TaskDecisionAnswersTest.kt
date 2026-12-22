@@ -584,6 +584,14 @@ class TaskDecisionAnswersTest {
         assertEquals(true, briefAskedAtMatches("2026-12-22T09:00:00Z", "2026-12-22T09:00:00.000Z"))
     }
 
+    @Test fun normalizeBriefManagerMapsNullAndDefaultManagerTogether() {
+        assertEquals("assistant", normalizeBriefManager(null, "assistant"))
+        assertEquals("assistant", normalizeBriefManager("", "assistant"))
+        assertEquals("assistant", normalizeBriefManager("assistant", "assistant"))
+        assertEquals("team-a", normalizeBriefManager("team-a", "assistant"))
+        assertEquals("custom-default", normalizeBriefManager(null, "custom-default"))
+    }
+
     private fun tinyPngBytes(): ByteArray {
         val bmp = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
         val out = ByteArrayOutputStream()

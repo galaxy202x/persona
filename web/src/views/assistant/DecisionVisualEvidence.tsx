@@ -22,7 +22,7 @@ const DECISION_IMAGE_MANAGER_RE = /^[a-z][a-z0-9-]{0,31}$/;
  * (an optional 1–9 digit fraction, always `Z` for UTC) followed by `-<non-negative index>`.
  */
 const DECISION_IMAGE_KEY_RE =
-  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?Z-(\d+)$/;
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?Z-(0|[1-9]\d*)$/;
 
 export interface ParsedDecisionImagePath {
   /** The domain the URL targets: the new Core `/tasks` read path or the legacy `/todos` twin. */
@@ -101,7 +101,8 @@ export function parseDecisionImagePath(raw: unknown, expectedId?: string): Parse
   if (day > daysInMonth) return null;
 
   let manager: string | undefined;
-  if (queryPart) {
+  if (queryIndex >= 0) {
+    if (!queryPart) return null;
     let managerOccurrences = 0;
     for (const pair of queryPart.split("&")) {
       const equals = pair.indexOf("=");

@@ -26,6 +26,7 @@ import { reset } from "../../lib/store";
 import type { Todo, TodoAsk } from "../../lib/todos";
 import { AcceptRow } from "./Brief";
 import { TaskDecision } from "./TaskDecision";
+import { VerifyDrawer } from "./VerifyDrawer";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -163,6 +164,39 @@ describe("TaskDecision optionless AcceptRow visual evidence (#38512)", () => {
     );
 
     expect(host.querySelector("[data-drawer-body]")).not.toBeNull();
+    expect(host.querySelectorAll("[data-decision-visual-evidence]")).toHaveLength(1);
+    expect(host.querySelectorAll("img")).toHaveLength(1);
+    expect(blobMock).toHaveBeenCalledTimes(1);
+    expect(blobMock.mock.calls[0]?.[0]).toBe("/todos/todo-optless/images/decision-2026-12-22T08:00:00Z-0");
+    expect(blobMock.mock.calls[0]?.[1]?.headers).toEqual({ [MANAGER_HEADER]: "m1" });
+  });
+
+  it("renders visual evidence exactly once through real VerifyDrawer entry and fetches image once", async () => {
+    blobMock.mockResolvedValue(new Blob(["png"], { type: "image/png" }));
+    const ask: TodoAsk = {
+      verdict: "Ready for verification",
+      asked_at: at,
+      visual_evidence: {
+        screenshots: [
+          {
+            label: "Verified layout",
+            image_url: "/api/v1/todos/todo-optless/images/decision-2026-12-22T08:00:00Z-0",
+          },
+        ],
+      },
+    };
+    const todo: Todo = {
+      ...makeTodo(ask),
+      supervision: { supervisor: "c1", state: "user_check", reviews: [{ at, verdict: "pass", note: "Checked build" }] },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify(todo), { headers: { "Content-Type": "application/json" } })),
+    );
+
+    await render(<VerifyDrawer todo={todo} conversation="conv-1" />);
+
+    expect(host.querySelector("[data-verify-drawer-head]")).not.toBeNull();
     expect(host.querySelectorAll("[data-decision-visual-evidence]")).toHaveLength(1);
     expect(host.querySelectorAll("img")).toHaveLength(1);
     expect(blobMock).toHaveBeenCalledTimes(1);

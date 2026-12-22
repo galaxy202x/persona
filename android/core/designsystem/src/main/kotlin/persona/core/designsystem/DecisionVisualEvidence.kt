@@ -186,18 +186,37 @@ fun DecisionVisualEvidenceSection(
     val type = PersonaTheme.type
     val uriHandler = LocalUriHandler.current
 
-    val bitmapStates = remember(todoId, normalizedManager, sourceIdentity, model.screenshots) {
+    val bitmapStates = remember(todoId, normalizedManager, sourceIdentity) {
         mutableStateMapOf<String, ShotBitmapState>()
     }
-    val cachedBytes = remember(todoId, normalizedManager, sourceIdentity, model.screenshots) {
+    val cachedBytes = remember(todoId, normalizedManager, sourceIdentity) {
         mutableStateMapOf<String, ByteArray>()
     }
-    var viewerStartIndex by remember(todoId, normalizedManager, sourceIdentity, model.screenshots) {
+    var viewerStartIndex by remember(todoId, normalizedManager, sourceIdentity) {
         mutableStateOf<Int?>(null)
     }
 
     val hubShots = remember(model.screenshots) {
         model.screenshots.filter { !it.unavailable && it.parsedImage != null }
+    }
+    val activeCacheKeys = remember(hubShots, sourceIdentity, normalizedManager) {
+        hubShots.mapNotNull { entry ->
+            entry.parsedImage?.let { parsed ->
+                val resolvedManager = parsed.manager ?: normalizedManager.takeIf(String::isNotEmpty)
+                decisionImageCacheKey(sourceIdentity, resolvedManager, parsed.path)
+            }
+        }.toSet()
+    }
+    LaunchedEffect(bitmapStates, cachedBytes, activeCacheKeys) {
+        bitmapStates.keys.toList().forEach { key ->
+            if (key !in activeCacheKeys) bitmapStates.remove(key)
+        }
+        cachedBytes.keys.toList().forEach { key ->
+            if (key !in activeCacheKeys) cachedBytes.remove(key)
+        }
+        if (viewerStartIndex != null && hubShots.isEmpty()) {
+            viewerStartIndex = null
+        }
     }
 
     Column(
@@ -334,7 +353,7 @@ private fun DecisionScreenshotTile(
         val resolvedManager = parsed.manager ?: fallbackManager?.trim()?.takeIf(String::isNotEmpty)
         val cacheKey = decisionImageCacheKey(sourceIdentity, resolvedManager, parsed.path)
         val state = bitmapStates[cacheKey] ?: ShotBitmapState.Loading
-        LaunchedEffect(todoId, cacheKey, effectiveLoader) {
+        LaunchedEffect(todoId, cacheKey, effectiveLoader, bitmapStates) {
             if (bitmapStates[cacheKey] is ShotBitmapState.Ready) return@LaunchedEffect
             bitmapStates[cacheKey] = ShotBitmapState.Loading
             val result = try {
