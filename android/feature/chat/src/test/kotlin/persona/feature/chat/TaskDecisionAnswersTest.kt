@@ -97,7 +97,7 @@ class TaskDecisionAnswersTest {
         private val onTodoImage: suspend (String, String, String?) -> ByteArray = { _, _, _ -> ByteArray(0) },
     ) : TasksApi {
         val answers = mutableListOf<Pair<String, AskAnswer>>()
-        val imageRequests = mutableListOf<Triple<String, String, String?>>()
+        val imageRequests = java.util.concurrent.CopyOnWriteArrayList<Triple<String, String, String?>>()
 
         override suspend fun taskAgent(key: SessionKey): Session? = null
         override suspend fun todos(): List<Todo> = rows

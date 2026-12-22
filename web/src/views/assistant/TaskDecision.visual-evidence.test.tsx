@@ -187,7 +187,7 @@ describe("TaskDecision optionless AcceptRow visual evidence (#38512)", () => {
     };
     const todo: Todo = {
       ...makeTodo(ask),
-      supervision: { supervisor: "c1", state: "user_check", reviews: [{ at, verdict: "pass", note: "Checked build" }] },
+      supervision: { supervisor: "c1", state: "user_check", reviews: [{ at, verdict: "accepted", note: "Checked build" }] },
     };
     vi.stubGlobal(
       "fetch",

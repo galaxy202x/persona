@@ -192,8 +192,8 @@ fun DecisionVisualEvidenceSection(
     val cachedBytes = remember(todoId, normalizedManager, sourceIdentity) {
         mutableStateMapOf<String, ByteArray>()
     }
-    var viewerStartIndex by remember(todoId, normalizedManager, sourceIdentity) {
-        mutableStateOf<Int?>(null)
+    var viewerImageKey by remember(todoId, normalizedManager, sourceIdentity) {
+        mutableStateOf<String?>(null)
     }
 
     val hubShots = remember(model.screenshots) {
@@ -214,8 +214,8 @@ fun DecisionVisualEvidenceSection(
         cachedBytes.keys.toList().forEach { key ->
             if (key !in activeCacheKeys) cachedBytes.remove(key)
         }
-        if (viewerStartIndex != null && hubShots.isEmpty()) {
-            viewerStartIndex = null
+        if (viewerImageKey != null && viewerImageKey !in activeCacheKeys) {
+            viewerImageKey = null
         }
     }
 
@@ -270,8 +270,10 @@ fun DecisionVisualEvidenceSection(
                                     cachedBytes = cachedBytes,
                                     testTagPrefix = testTagPrefix,
                                     onOpenViewer = {
-                                        val idx = hubShots.indexOfFirst { it.index == entry.index }
-                                        if (idx >= 0) viewerStartIndex = idx
+                                        entry.parsedImage?.let { parsed ->
+                                            val resolvedManager = parsed.manager ?: normalizedManager.takeIf(String::isNotEmpty)
+                                            viewerImageKey = decisionImageCacheKey(sourceIdentity, resolvedManager, parsed.path)
+                                        }
                                     },
                                     onOpenExternalPreview = { url ->
                                         runCatching { uriHandler.openUri(url) }
@@ -301,8 +303,8 @@ fun DecisionVisualEvidenceSection(
         }
     }
 
-    val startIndex = viewerStartIndex
-    if (startIndex != null && hubShots.isNotEmpty() && effectiveLoader != null) {
+    val openKey = viewerImageKey
+    if (openKey != null && hubShots.isNotEmpty() && effectiveLoader != null) {
         val viewerImages = hubShots.map { entry ->
             val parsed = entry.parsedImage!!
             val title = entry.label ?: stringResource(R.string.designsystem_decision_visual_screenshot_label, entry.index + 1)
@@ -318,11 +320,14 @@ fun DecisionVisualEvidenceSection(
                 },
             )
         }
-        ImageViewer(
-            images = viewerImages,
-            initialIndex = startIndex.coerceIn(0, viewerImages.lastIndex),
-            onDismiss = { viewerStartIndex = null },
-        )
+        val resolvedIndex = viewerImages.indexOfFirst { it.key == openKey }
+        if (resolvedIndex >= 0) {
+            ImageViewer(
+                images = viewerImages,
+                initialIndex = resolvedIndex,
+                onDismiss = { viewerImageKey = null },
+            )
+        }
     }
 }
 

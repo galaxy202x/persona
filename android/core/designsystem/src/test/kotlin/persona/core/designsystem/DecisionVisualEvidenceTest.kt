@@ -29,6 +29,7 @@ import persona.core.contracts.MAX_DECISION_VISUAL_SCREENSHOTS
 import persona.core.contracts.generated.TodoCardLink
 import persona.core.contracts.generated.TodoCardLinkKind
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.CopyOnWriteArrayList
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35])
@@ -75,7 +76,7 @@ class DecisionVisualEvidenceTest {
 
     @Test
     fun rendersAuthenticatedScreenshotUnavailableMarkerMetricsAndLinks() {
-        val loadedRequests = mutableListOf<Triple<String, String, String?>>()
+        val loadedRequests = CopyOnWriteArrayList<Triple<String, String, String?>>()
         val openedUrls = mutableListOf<String>()
         val pngBytes = tinyPngBytes()
 
@@ -163,8 +164,8 @@ class DecisionVisualEvidenceTest {
     fun isolatesScreenshotCacheWhenSwitchingLoaderOnlyForSamePath() {
         val pngA = tinyPngBytes()
         val pngB = tinyPngBytes()
-        val callsA = mutableListOf<String>()
-        val callsB = mutableListOf<String>()
+        val callsA = CopyOnWriteArrayList<String>()
+        val callsB = CopyOnWriteArrayList<String>()
         val loaderA: suspend (String, String, String?) -> ByteArray = { _, imageId, manager ->
             callsA += "${manager.orEmpty()}:$imageId"
             pngA
@@ -216,7 +217,7 @@ class DecisionVisualEvidenceTest {
     @Test
     fun isolatesScreenshotCacheWhenSwitchingManagerOnlyForSamePath() {
         val png = tinyPngBytes()
-        val calls = mutableListOf<String>()
+        val calls = CopyOnWriteArrayList<String>()
         val loader: suspend (String, String, String?) -> ByteArray = { _, imageId, manager ->
             calls += "${manager.orEmpty()}:$imageId"
             png
@@ -269,7 +270,7 @@ class DecisionVisualEvidenceTest {
     @Test
     fun preservesFirstScreenshotWhenSecondScreenshotIsAppended() {
         val png = tinyPngBytes()
-        val calls = mutableListOf<String>()
+        val calls = CopyOnWriteArrayList<String>()
         val loader: suspend (String, String, String?) -> ByteArray = { _, imageId, _ ->
             calls += imageId
             png

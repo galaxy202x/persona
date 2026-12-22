@@ -565,6 +565,8 @@ struct ToVerifyPresentationTests {
         #expect(ToVerifyPresentation.decisionImagePath("/api/v1/todos/other/images/decision-2026-12-22T08:00:00Z-0", todoID: "todo_cap", fallbackManager: nil) == nil)
         #expect(ToVerifyPresentation.decisionImagePath("https://hub.example/api/v1/todos/todo_cap/images/decision-2026-12-22T08:00:00Z-0", todoID: "todo_cap", fallbackManager: nil) == nil)
         #expect(ToVerifyPresentation.decisionImagePath("/api/v1/todos/todo_cap/images/decision-2026-02-30T08:00:00Z-0", todoID: "todo_cap", fallbackManager: nil) == nil)
+        #expect(ToVerifyPresentation.decisionImagePath("/api/v1/todos/todo_cap/images/decision-1969-12-31T23:59:59Z-0", todoID: "todo_cap", fallbackManager: nil) == nil)
+        #expect(ToVerifyPresentation.decisionImagePath("/api/v1/todos/todo_cap/images/decision-2026-12-22T08:00:00Z-0?manager=%61lpha", todoID: "todo_cap", fallbackManager: nil) == nil)
         #expect(ToVerifyPresentation.decisionImagePath("/api/v1/todos/todo_cap/images/decision-2026--12-22T08:00:00Z-0", todoID: "todo_cap", fallbackManager: nil) == nil)
         #expect(ToVerifyPresentation.decisionImagePath("/api/v1/todos/todo_cap/images/decision-2026-12-22T08:00:00Z-00", todoID: "todo_cap", fallbackManager: nil) == nil)
         #expect(ToVerifyPresentation.decisionImagePath("/api/v1/todos/todo_cap/images/decision-2026-12-22T08:00:00Z-01", todoID: "todo_cap", fallbackManager: nil) == nil)

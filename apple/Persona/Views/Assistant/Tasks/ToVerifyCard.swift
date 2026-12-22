@@ -679,7 +679,9 @@ struct ToVerifyImageThumb: View {
     var open: () -> Void
     @Environment(\.displayScale) private var scale
     @State private var loaded: UIImage?
+    @State private var loadedIdentity: String?
     @State private var failed = false
+    @State private var failedIdentity: String?
 
     private var pixelSide: CGFloat {
         max(Theme.Size.box64 * scale, Theme.Size.box64)
@@ -687,14 +689,16 @@ struct ToVerifyImageThumb: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
-        let shown = loaded ?? cachedImage
+        let currentIdentity = loadIdentity
+        let shown = (loadedIdentity == currentIdentity ? loaded : nil) ?? cachedImage
+        let showFailed = failed && failedIdentity == currentIdentity
         Button(action: open) {
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                 Theme.Fill.well
                     .overlay {
                         if let shown {
                             Image(uiImage: shown).resizable().scaledToFill()
-                        } else if failed {
+                        } else if showFailed {
                             ThemedIcon(Theme.Icon.photo)
                                 .font(Theme.Font.caption)
                                 .foregroundStyle(.secondary)
@@ -717,26 +721,33 @@ struct ToVerifyImageThumb: View {
         .accessibilityLabel(image.label)
         .accessibilityHint(String(localized: "Image, tap to enlarge"))
         .task(id: loadIdentity) {
+            let taskIdentity = loadIdentity
             loaded = nil
+            loadedIdentity = nil
             failed = false
+            failedIdentity = nil
             if cachedImage != nil { return }
             switch image.source {
             case .machineFile(let ref):
                 if let img = try? await ChatImageLoader.image(ref, side: pixelSide) {
                     guard !Task.isCancelled else { return }
                     loaded = img
+                    loadedIdentity = taskIdentity
                 } else {
                     guard !Task.isCancelled else { return }
                     failed = true
+                    failedIdentity = taskIdentity
                 }
             case .remoteURL(let url):
                 let path = ReplyPictureSource.path(url.absoluteString, size: Int(pixelSide))
                 if let img = await LarkMedia.shared.image(path, size: Int(pixelSide), maxPixel: pixelSide) {
                     guard !Task.isCancelled else { return }
                     loaded = img
+                    loadedIdentity = taskIdentity
                 } else {
                     guard !Task.isCancelled else { return }
                     failed = true
+                    failedIdentity = taskIdentity
                 }
             case .hubPath(let path):
                 let origin: APIClient?
@@ -745,6 +756,7 @@ struct ToVerifyImageThumb: View {
                 } else {
                     guard let resolved = AppModel.shared.api(group) else {
                         failed = true
+                        failedIdentity = taskIdentity
                         return
                     }
                     origin = resolved
@@ -752,9 +764,11 @@ struct ToVerifyImageThumb: View {
                 if let img = await LarkMedia.shared.image(path, size: nil, maxPixel: pixelSide, using: origin) {
                     guard !Task.isCancelled else { return }
                     loaded = img
+                    loadedIdentity = taskIdentity
                 } else {
                     guard !Task.isCancelled else { return }
                     failed = true
+                    failedIdentity = taskIdentity
                 }
             }
         }

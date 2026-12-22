@@ -487,6 +487,8 @@ describe("parseDecisionImagePath dual-prefix validation", () => {
     ["calendar-impossible stamp", "/api/v1/tasks/todo_abc123/images/decision-2026-13-40T99:99:99Z-0"],
     ["calendar rollover day", "/api/v1/tasks/todo_abc123/images/decision-2026-02-30T00:00:00Z-0"],
     ["calendar rollover leap day", "/api/v1/tasks/todo_abc123/images/decision-2025-02-29T00:00:00Z-0"],
+    ["pre-1970 year", "/api/v1/tasks/todo_abc123/images/decision-1969-12-31T23:59:59Z-0"],
+    ["percent-encoded manager", `${tasksUrl}?manager=%61lpha`],
     ["path traversal", "/api/v1/tasks/..%2f..%2fetc/images/decision-2026-01-01T00:00:00Z-0"],
     ["encoded slash in id", "/api/v1/tasks/todo%2Fetc/images/decision-2026-01-01T00:00:00Z-0"],
     ["dot segment id", "/api/v1/tasks/../images/decision-2026-01-01T00:00:00Z-0"],

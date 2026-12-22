@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.CopyOnWriteArrayList
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -32,7 +33,7 @@ class OverviewVisualEvidenceUiTest {
 
     @Test fun overviewDecisionCardRendersVisualEvidenceWhenPresent() {
         val png = tinyPngBytes()
-        val requested = mutableListOf<Triple<String, String, String?>>()
+        val requested = CopyOnWriteArrayList<Triple<String, String, String?>>()
         val fakeImages = object : TodoImagesSource {
             override suspend fun todoImageBytes(todoId: String, imageId: String, manager: String?): ByteArray {
                 requested += Triple(todoId, imageId, manager)

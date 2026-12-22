@@ -92,7 +92,7 @@ export function parseDecisionImagePath(raw: unknown, expectedId?: string): Parse
   const second = Number(secondS);
   const index = Number(indexS);
   if (
-    month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59
+    year < 1970 || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59
     || !Number.isSafeInteger(index) || index < 0
   ) {
     return null;
@@ -106,20 +106,13 @@ export function parseDecisionImagePath(raw: unknown, expectedId?: string): Parse
     let managerOccurrences = 0;
     for (const pair of queryPart.split("&")) {
       const equals = pair.indexOf("=");
-      const rawKey = equals < 0 ? pair : pair.slice(0, equals);
-      const rawValue = equals < 0 ? "" : pair.slice(equals + 1);
-      let queryKey: string;
-      let queryValue: string;
-      try {
-        queryKey = decodeURIComponent(rawKey);
-        queryValue = decodeURIComponent(rawValue);
-      } catch {
-        return null;
-      }
-      if (queryKey !== "manager") return null; // this route carries only the manager selector
+      if (equals < 0) return null;
+      const rawKey = pair.slice(0, equals);
+      const rawValue = pair.slice(equals + 1);
+      if (rawKey !== "manager") return null; // this route carries only the manager selector
       managerOccurrences += 1;
-      if (managerOccurrences > 1 || !DECISION_IMAGE_MANAGER_RE.test(queryValue)) return null;
-      manager = queryValue;
+      if (managerOccurrences > 1 || !DECISION_IMAGE_MANAGER_RE.test(rawValue)) return null;
+      manager = rawValue;
     }
   }
 
