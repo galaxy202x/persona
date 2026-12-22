@@ -39,8 +39,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -122,6 +124,7 @@ data class ViewerAction(
  * background fades while pulling). Top: ✕ and "n / m" (more than one picture). Bottom: [actions], one line each,
  * icons only when the labels do not fit. Pictures load with a spinner, a failed one says "Image failed to load" with "Retry"; decoding
  * runs off the main thread, sampled for the screen. Back and ✕ call [onDismiss].
+ * A live gallery can retain the key from [onImageChange] and supply its new [initialIndex] when the list changes.
  */
 @Composable
 fun ImageViewer(
@@ -130,6 +133,7 @@ fun ImageViewer(
     onDismiss: () -> Unit,
     actions: List<ViewerAction> = emptyList(),
     modifier: Modifier = Modifier,
+    onImageChange: ((String) -> Unit)? = null,
 ) {
     if (images.isEmpty()) {
         val dismiss by rememberUpdatedState(onDismiss)
@@ -143,7 +147,11 @@ fun ImageViewer(
         CompositionLocalProvider(LocalPalette provides palette.copy(background = Color.Transparent)) {
             JFullScreen(onDismiss) {
                 CompositionLocalProvider(LocalPalette provides palette, LocalReadingInset provides 0.dp) {
-                    ViewerBody(images, initialIndex, onDismiss, actions, modifier)
+                    // For a live gallery the caller resolves the selected key to its new initialIndex.
+                    val pageKeys = if (onImageChange != null) images.map { it.key } else null
+                    key(pageKeys) {
+                        ViewerBody(images, initialIndex, onDismiss, actions, modifier, onImageChange)
+                    }
                 }
             }
         }
@@ -216,6 +224,7 @@ private fun ViewerBody(
     onDismiss: () -> Unit,
     actions: List<ViewerAction>,
     modifier: Modifier,
+    onImageChange: ((String) -> Unit)?,
 ) {
     val actionFailed = stringResource(R.string.designsystem_viewer_action_failed)
     val palette = PersonaTheme.palette
@@ -243,6 +252,10 @@ private fun ViewerBody(
     val haze = remember { HazeState() }
     val showChrome by remember { derivedStateOf { chrome && pull == 0f } }
     val page = pager.currentPage.coerceIn(0, images.lastIndex)
+    if (onImageChange != null && page != initialIndex) {
+        val selectedKey = images[page].key
+        SideEffect { onImageChange(selectedKey) }
+    }
     val fade: EnterTransition = if (reduce) EnterTransition.None else fadeIn(tween(motion.quick))
     val vanish: ExitTransition = if (reduce) ExitTransition.None else fadeOut(tween(motion.quick))
 

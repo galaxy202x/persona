@@ -330,6 +330,7 @@ fun DecisionVisualEvidenceSection(
                 images = viewerImages,
                 initialIndex = resolvedIndex,
                 onDismiss = { viewerImageKey = null },
+                onImageChange = { viewerImageKey = it },
             )
         }
     }

@@ -8,11 +8,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -322,6 +325,36 @@ class DecisionVisualEvidenceTest {
             ),
             calls,
         )
+    }
+
+    @Test
+    fun viewerFollowsThePagedToScreenshotAcrossRefreshAndClosesWhenItIsRemoved() {
+        val screenshots = List(2) { index ->
+            DecisionVisualScreenshot(
+                label = "Shot $index",
+                imageUrl = "/api/v1/todos/t1/images/decision-2026-12-22T08:15:30Z-$index",
+            )
+        }
+        val png = tinyPngBytes()
+        val loader: suspend (String, String, String?) -> ByteArray = { _, _, _ -> png }
+        var evidence by mutableStateOf(DecisionVisualEvidence(screenshots = screenshots))
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true) {
+                DecisionVisualEvidenceSection(todoId = "t1", evidence = evidence, loadImageBytes = loader)
+            }
+        }
+
+        rule.waitUntil(timeoutMillis = 5_000) {
+            rule.onAllNodesWithTag("decision-visual-evidence-thumb-0").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithTag("decision-visual-evidence-thumb-0").performClick()
+        rule.onNode(hasScrollToIndexAction()).performScrollToIndex(1)
+        rule.onNodeWithText("2 / 2").assertIsDisplayed()
+
+        rule.runOnIdle { evidence = DecisionVisualEvidence(screenshots = screenshots.reversed()) }
+        rule.onNodeWithText("1 / 2").assertIsDisplayed()
+        rule.runOnIdle { evidence = DecisionVisualEvidence(screenshots = screenshots.take(1)) }
+        rule.onNode(isDialog()).assertDoesNotExist()
     }
 
     @Test
