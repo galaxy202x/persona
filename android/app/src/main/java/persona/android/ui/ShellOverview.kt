@@ -314,6 +314,7 @@ private fun ShellOverviewPage(
                 navigator.navigate(TerminalRoute(scoped.machineId, scoped.sessionId))
             },
             sendReceipts = session.tasks,
+            todoImages = session.tasks,
         )
     }
 

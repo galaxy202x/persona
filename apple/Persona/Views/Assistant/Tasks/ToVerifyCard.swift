@@ -166,8 +166,8 @@ struct ToVerifyCardView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Theme.Space.s) {
                         ForEach(Array(deliverables.images.enumerated()), id: \.element.id) { index, image in
-                            ToVerifyImageThumb(image: image) {
-                                openedImage = OpenedImage(items: Self.viewerItems(for: deliverables.images), index: index)
+                            ToVerifyImageThumb(image: image, group: group) {
+                                openedImage = OpenedImage(items: Self.viewerItems(for: deliverables.images, group: group), index: index)
                             }
                         }
                     }
@@ -518,7 +518,7 @@ struct ToVerifyCardView: View {
         }
     }
 
-    private static func viewerItems(for images: [ToVerifyPresentation.DeliverableImage]) -> [ViewerImage] {
+    static func viewerItems(for images: [ToVerifyPresentation.DeliverableImage], group: String = "") -> [ViewerImage] {
         images.map { image in
             switch image.source {
             case .machineFile(let ref):
@@ -526,14 +526,156 @@ struct ToVerifyCardView: View {
             case .remoteURL(let url):
                 let path = ReplyPictureSource.path(url.absoluteString, size: ReplyPictureSource.viewerSize)
                 return ViewerImage(url: path, title: image.label, detail: image.caption ?? ReplyPictureSource.host(url.absoluteString))
+            case .hubPath(let path):
+                return ViewerImage(url: path, group: group, title: image.label, detail: image.caption)
             }
         }
     }
 }
 
+/// Reusable visual evidence strip shared by ordinary decision cards (`DecisionRow`, `BriefAcceptRow`, #38512).
+/// Reuses `ToVerifyImageThumb`, `ToVerifyCardView.viewerItems`, `ImageViewer`, and `TodoCardLinks`.
+struct DecisionVisualEvidenceView: View {
+    var todo: TodoItem
+    var ask: TodoAsk?
+    var group: String
+
+    @State private var openedImage: OpenedVisualImage?
+
+    private struct OpenedVisualImage: Identifiable {
+        let id = UUID()
+        let items: [ViewerImage]
+        let index: Int
+    }
+
+    var body: some View {
+        if let summary = ToVerifyPresentation.visualEvidence(todo: todo, ask: ask) {
+            VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                if !summary.screenshots.isEmpty {
+                    screenshotsStrip(summary)
+                }
+                if !summary.metrics.isEmpty {
+                    metricsSection(summary.metrics)
+                }
+                if !summary.links.isEmpty {
+                    TodoCardLinks(links: summary.links, legacy: nil)
+                }
+            }
+            .accessibilityIdentifier("decision.visual-evidence.\(todo.id)")
+            .fullScreenCover(item: $openedImage) { chosen in
+                ImageViewer(items: chosen.items, index: chosen.index)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func screenshotsStrip(_ summary: ToVerifyPresentation.VisualEvidenceSummary) -> some View {
+        let readyImages = summary.readyImages
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .top, spacing: Theme.Space.s) {
+                ForEach(summary.screenshots) { shot in
+                    if !shot.unavailable, let image = shot.image {
+                        ToVerifyImageThumb(image: image, group: group) {
+                            let idx = readyImages.firstIndex(where: { $0.id == image.id }) ?? 0
+                            openedImage = OpenedVisualImage(
+                                items: ToVerifyCardView.viewerItems(for: readyImages, group: group),
+                                index: idx
+                            )
+                        }
+                    } else {
+                        DecisionUnavailableImageThumb(label: shot.label, rejectedReason: shot.rejectedReason)
+                    }
+                }
+            }
+        }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .accessibilityIdentifier("decision.visual-evidence.images.\(todo.id)")
+    }
+
+    private func metricsSection(_ metrics: [ToVerifyPresentation.VisualMetricItem]) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
+        return VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+            Text(String(localized: "Metrics [Decision Visual Evidence]"))
+                .font(Theme.Font.labelStrong)
+                .foregroundStyle(.secondary)
+            ForEach(metrics) { row in
+                HStack(spacing: Theme.Space.xs) {
+                    if !row.metric.isEmpty {
+                        Text(row.metric)
+                            .font(Theme.Font.captionMedium)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: Theme.Space.xs)
+                    if !row.comparison.isEmpty {
+                        Text(row.comparison)
+                            .font(Theme.Font.label)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    if let delta = row.delta {
+                        Text(delta)
+                            .font(Theme.Font.labelStrong)
+                            .foregroundStyle(Self.metricColor(row.tone))
+                            .lineLimit(1)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, Theme.Space.s)
+        .padding(.vertical, Theme.Space.xs)
+        .background(Theme.Fill.well, in: shape)
+        .overlay(shape.stroke(Theme.cardStroke, lineWidth: Theme.Size.hairline))
+        .accessibilityIdentifier("decision.visual-evidence.metrics.\(todo.id)")
+    }
+
+    private static func metricColor(_ tone: ToVerifyPresentation.DeliverableLink.Tone) -> Color {
+        switch tone {
+        case .positive: Theme.positive
+        case .caution: Theme.cautionText
+        case .danger: Theme.danger
+        case .neutral: .secondary
+        }
+    }
+}
+
+/// Placeholder tile shown when a decision screenshot is unavailable or rejected by the hub (#38512).
+private struct DecisionUnavailableImageThumb: View {
+    var label: String
+    var rejectedReason: String?
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
+        let statusText: String = if let rejectedReason {
+            String(localized: "Unavailable (\(rejectedReason)) [Decision Visual Evidence]")
+        } else {
+            String(localized: "Image unavailable [Decision Visual Evidence]")
+        }
+        VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+            Theme.Fill.well
+                .overlay {
+                    ThemedIcon(Theme.Icon.error)
+                        .font(Theme.Font.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .scaledFrame(width: Theme.Size.box64, height: Theme.Size.box64)
+                .clipShape(shape)
+                .overlay(shape.stroke(Theme.cardStroke, lineWidth: Theme.Size.hairline))
+            Text(statusText)
+                .font(Theme.Font.label)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .scaledFrame(width: Theme.Size.box64, alignment: .leading)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(label), \(statusText)")
+    }
+}
+
 /// Compact deliverable screenshot thumbnail decoded off the main thread (docs/apple/performance.md P8); tap opens `ImageViewer`.
-private struct ToVerifyImageThumb: View {
+struct ToVerifyImageThumb: View {
     var image: ToVerifyPresentation.DeliverableImage
+    var group: String = ""
     var open: () -> Void
     @Environment(\.displayScale) private var scale
     @State private var loaded: UIImage?
@@ -594,6 +736,15 @@ private struct ToVerifyImageThumb: View {
                     guard !Task.isCancelled else { return }
                     failed = true
                 }
+            case .hubPath(let path):
+                let origin = group.isEmpty ? nil : AppModel.shared.api(group)
+                if let img = await LarkMedia.shared.image(path, size: nil, maxPixel: pixelSide, using: origin) {
+                    guard !Task.isCancelled else { return }
+                    loaded = img
+                } else {
+                    guard !Task.isCancelled else { return }
+                    failed = true
+                }
             }
         }
     }
@@ -605,6 +756,9 @@ private struct ToVerifyImageThumb: View {
         case .remoteURL(let url):
             let path = ReplyPictureSource.path(url.absoluteString, size: Int(pixelSide))
             return LarkMedia.shared.cached(path, size: Int(pixelSide))
+        case .hubPath(let path):
+            let origin = group.isEmpty ? nil : AppModel.shared.api(group)
+            return LarkMedia.shared.cached(path, size: nil, using: origin)
         }
     }
 }

@@ -1,0 +1,9 @@
+<resources>
+    <string name="designsystem_decision_visual_screenshots">Screenshots</string>
+    <string name="designsystem_decision_visual_screenshot_label">Screenshot %1$d</string>
+    <string name="designsystem_decision_visual_image_unavailable">Image unavailable</string>
+    <string name="designsystem_decision_visual_image_rejected">Unavailable (%1$s)</string>
+    <string name="designsystem_decision_visual_image_open">View screenshot</string>
+    <string name="designsystem_decision_visual_preview_open">Open preview</string>
+    <string name="designsystem_decision_visual_metrics">Metrics</string>
+</resources>

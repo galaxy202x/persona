@@ -155,3 +155,128 @@ fun safeCausalTraceUrl(raw: String?): String? {
     if (parsed.rawUserInfo != null || parsed.host.isNullOrBlank()) return null
     return trimmed
 }
+
+/** Maximum number of visual-evidence screenshots rendered per decision card across clients (#38512). */
+const val MAX_DECISION_VISUAL_SCREENSHOTS = 4
+
+/** Maximum raw length of a decision visual-evidence image path (aligned with Web). */
+private const val MAX_DECISION_IMAGE_PATH_LEN = 2048
+private const val MAX_SAFE_DECISION_IMAGE_INDEX = 9_007_199_254_740_991L
+
+/**
+ * Validated relative Hub media route for a decision card's visual-evidence screenshot (#38512).
+ */
+data class ParsedDecisionImagePath(
+    val domain: String,
+    val todoId: String,
+    val imageId: String,
+    val manager: String? = null,
+    val path: String,
+)
+
+private val DECISION_IMAGE_ID_RE = Regex("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+private val DECISION_IMAGE_PATH_RE = Regex(
+    "^/api/v1/(tasks|todos)/([^/]+)/images/(decision-([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\\.([0-9]{1,9}))?Z-(0|[1-9][0-9]*))$",
+)
+private val DECISION_MANAGER_QUERY_RE = Regex("^manager=([a-z][a-z0-9-]{0,31})$")
+
+/**
+ * Validates that [raw] is a strict Hub-relative decision screenshot path belonging to [expectedTodoId]:
+ * `/api/v1/(tasks|todos)/<todoId>/images/decision-<RFC3339Nano>-<index>(?manager=<id>)?`.
+ * Rejects absolute URLs, traversal segments, foreign or malformed todo IDs, unknown query parameters,
+ * non-ASCII digits, overflowing indexes, and invalid timestamps.
+ * Mirrors Web `parseDecisionImagePath` (`web/src/views/assistant/DecisionVisualEvidence.tsx`).
+ */
+fun parseDecisionImagePath(raw: String?, expectedTodoId: String): ParsedDecisionImagePath? {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty() || trimmed.length > MAX_DECISION_IMAGE_PATH_LEN) return null
+    if (!DECISION_IMAGE_ID_RE.matches(expectedTodoId)) return null
+    if (trimmed.contains("//") || trimmed.any { it == '\\' || it == '#' || it.code <= 0x20 || it.code == 0x7F }) {
+        return null
+    }
+    val qIndex = trimmed.indexOf('?')
+    val pathPart: String
+    val manager: String?
+    if (qIndex >= 0) {
+        if (trimmed.indexOf('?', qIndex + 1) >= 0) return null
+        pathPart = trimmed.substring(0, qIndex)
+        val query = trimmed.substring(qIndex + 1)
+        val managerMatch = DECISION_MANAGER_QUERY_RE.matchEntire(query) ?: return null
+        manager = managerMatch.groupValues[1]
+    } else {
+        pathPart = trimmed
+        manager = null
+    }
+    val match = DECISION_IMAGE_PATH_RE.matchEntire(pathPart) ?: return null
+    val domain = match.groupValues[1]
+    val encodedTodoSegment = match.groupValues[2]
+    val imageId = match.groupValues[3]
+    val decodedTodo = decodeTodoPathSegmentStrict(encodedTodoSegment) ?: return null
+    if (!DECISION_IMAGE_ID_RE.matches(decodedTodo) || decodedTodo != expectedTodoId) return null
+
+    val year = match.groupValues[4].toIntOrNull() ?: return null
+    val month = match.groupValues[5].toIntOrNull() ?: return null
+    val day = match.groupValues[6].toIntOrNull() ?: return null
+    val hour = match.groupValues[7].toIntOrNull() ?: return null
+    val minute = match.groupValues[8].toIntOrNull() ?: return null
+    val second = match.groupValues[9].toIntOrNull() ?: return null
+    if (!isValidUtcDateTime(year, month, day, hour, minute, second)) return null
+
+    val index = match.groupValues[11].toLongOrNull() ?: return null
+    if (index < 0L || index > MAX_SAFE_DECISION_IMAGE_INDEX) return null
+
+    return ParsedDecisionImagePath(
+        domain = domain,
+        todoId = expectedTodoId,
+        imageId = imageId,
+        manager = manager,
+        path = trimmed,
+    )
+}
+
+private fun decodeTodoPathSegmentStrict(segment: String): String? {
+    if (segment.isEmpty() || segment == "." || segment == "..") return null
+    val out = ByteArray(segment.length)
+    var outLen = 0
+    var i = 0
+    while (i < segment.length) {
+        val ch = segment[i]
+        if (ch == '%') {
+            if (i + 2 >= segment.length) return null
+            val hi = hexNibble(segment[i + 1])
+            val lo = hexNibble(segment[i + 2])
+            if (hi < 0 || lo < 0) return null
+            val b = (hi shl 4) or lo
+            // Reject encoded path separators or NUL bytes.
+            if (b == 0 || b == '/'.code || b == '\\'.code) return null
+            out[outLen++] = b.toByte()
+            i += 3
+        } else {
+            val code = ch.code
+            if (code > 0x7F || code <= 0x20 || code == 0x7F) return null
+            out[outLen++] = code.toByte()
+            i += 1
+        }
+    }
+    val decoded = out.copyOf(outLen).toString(Charsets.UTF_8)
+    if (decoded == "." || decoded == "..") return null
+    return decoded
+}
+
+private fun hexNibble(ch: Char): Int = when (ch) {
+    in '0'..'9' -> ch - '0'
+    in 'a'..'f' -> ch - 'a' + 10
+    in 'A'..'F' -> ch - 'A' + 10
+    else -> -1
+}
+
+private fun isValidUtcDateTime(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int): Boolean {
+    if (year < 1970 || month !in 1..12 || hour !in 0..23 || minute !in 0..59 || second !in 0..59) return false
+    val maxDay = when (month) {
+        1, 3, 5, 7, 8, 10, 12 -> 31
+        4, 6, 9, 11 -> 30
+        2 -> if ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0) 29 else 28
+        else -> return false
+    }
+    return day in 1..maxDay
+}

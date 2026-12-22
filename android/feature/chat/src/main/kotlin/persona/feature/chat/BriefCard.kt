@@ -16,6 +16,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.time.Instant
 import persona.core.contracts.BriefBody
 import persona.core.contracts.BriefDone
 import persona.core.contracts.BriefFailed
@@ -25,6 +26,7 @@ import persona.core.contracts.BriefSetup
 import persona.core.contracts.BriefTake
 import persona.core.contracts.FeedItem
 import persona.core.contracts.brief
+import persona.core.designsystem.DecisionVisualEvidenceSection
 import persona.core.designsystem.JButton
 import persona.core.designsystem.TodoCardLinks
 import persona.core.designsystem.JButtonKind
@@ -203,8 +205,18 @@ private fun BriefAccept(brief: BriefBody, host: AssistantTaskHost) {
 private fun BriefAcceptRow(row: BriefRow, host: AssistantTaskHost) {
     val busy by host.tasks.busy.collectAsStateWithLifecycle()
     val outcomes by host.tasks.briefOutcomes.collectAsStateWithLifecycle()
+    val todos by host.tasks.todos.collectAsStateWithLifecycle()
     val outcome = outcomes[briefAcceptOutcomeKey(row.id, row.askedAt.orEmpty())]
-    val askedAt = row.askedAt.orEmpty()
+    val askedAt = row.askedAt?.trim().orEmpty()
+    val expectedManager = host.manager?.trim().orEmpty()
+    val liveTodo = if (askedAt.isNotEmpty()) {
+        todos.firstOrNull { candidate ->
+            candidate.id == row.id &&
+                candidate.manager?.trim().orEmpty() == expectedManager &&
+                briefAskedAtMatches(askedAt, candidate.ask?.askedAt)
+        }
+    } else null
+    val liveVisualEvidence = liveTodo?.ask?.visualEvidence
     val sending = "accept:${row.id}" in busy
     Column(Modifier.fillMaxWidth().padding(vertical = Tokens.Space.xs), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs)) {
         Text(row.title, style = PersonaTheme.type.bodyStrong, color = PersonaTheme.palette.ink)
@@ -214,6 +226,15 @@ private fun BriefAcceptRow(row: BriefRow, host: AssistantTaskHost) {
             Text(stringResource(R.string.chat_tray_recommended, it), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
         }
         TodoCardLinks(row.links, row.evidenceLink)
+        if (liveVisualEvidence != null) {
+            DecisionVisualEvidenceSection(
+                todoId = row.id,
+                evidence = liveVisualEvidence,
+                manager = liveTodo?.manager ?: host.manager,
+                todoImages = host.tasks,
+                testTagPrefix = "brief-visual-evidence-${row.id}",
+            )
+        }
         Text(briefMeta(row), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
         if (outcome != null) {
             val (text, color) = when (outcome) {
@@ -375,4 +396,18 @@ private fun BriefProgress(brief: BriefBody, host: AssistantTaskHost) {
         }
         BriefMore(brief.progressMore)
     }
+}
+
+/**
+ * Confirms that a briefing row and a live task ask refer to the exact same decision round.
+ * Returns false whenever either timestamp is missing/blank so legacy briefings never attach newer-round screenshots.
+ */
+internal fun briefAskedAtMatches(briefAskedAt: String?, liveAskedAt: String?): Boolean {
+    val a = briefAskedAt?.trim().orEmpty()
+    val b = liveAskedAt?.trim().orEmpty()
+    if (a.isEmpty() || b.isEmpty()) return false
+    if (a == b) return true
+    val parsedA = runCatching { Instant.parse(a) }.getOrNull()
+    val parsedB = runCatching { Instant.parse(b) }.getOrNull()
+    return parsedA != null && parsedB != null && parsedA == parsedB
 }

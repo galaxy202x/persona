@@ -270,6 +270,11 @@ struct BriefAcceptRow: View {
                 if let verdict = lines.verdict { Text(verdict).font(Theme.Font.caption) }
                 if let detail = lines.detail { Text(detail).font(Theme.Font.caption).foregroundStyle(.secondary) }
                 TodoCardLinks(links: row.links, legacy: row.evidenceLink)
+                if let liveTodo, let liveAsk = liveTodo.ask,
+                   ToVerifyPresentation.matchesBriefRound(rowAskedAt: row.askedAt, liveAskedAt: liveAsk.askedAt),
+                   liveAsk.visualEvidence?.hasAny == true {
+                    DecisionVisualEvidenceView(todo: liveTodo, ask: liveAsk, group: group)
+                }
                 if let option = row.recommend, !option.isEmpty {
                     Text("Recommended: \(option)").font(Theme.Font.caption).foregroundStyle(.secondary)
                 }

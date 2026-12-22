@@ -116,6 +116,13 @@ internal fun TaskOwnerDecision(
                 }
             }
             TodoCardLinks(ask.links, ask.link)
+            DecisionVisualEvidenceSection(
+                todoId = todo.id,
+                evidence = ask.visualEvidence,
+                manager = todo.manager ?: host.manager,
+                todoImages = host.tasks,
+                testTagPrefix = "owner-decision-visual-evidence-${todo.id}",
+            )
             if (recheckWaiting) {
                 AcceptanceRecheckStatus(recheck = recheck, todoId = todo.id)
             }
@@ -246,6 +253,13 @@ private fun TaskDecisionRecommendation(todo: Todo, ask: TodoAsk, host: Assistant
             if (onOpen != null) Text(todo.title, style = PersonaTheme.type.bodyStrong, color = PersonaTheme.palette.ink)
             CardLinkText(parsed.text, style = PersonaTheme.type.callout.copy(color = PersonaTheme.palette.ink), inlineCodeStyle = true)
             TodoCardLinks(ask.links, ask.link)
+            DecisionVisualEvidenceSection(
+                todoId = todo.id,
+                evidence = ask.visualEvidence,
+                manager = todo.manager ?: host.manager,
+                todoImages = host.tasks,
+                testTagPrefix = "decision-rec-visual-evidence-${todo.id}",
+            )
             ask.recommend?.takeIf(String::isNotBlank)?.let {
                 CardLinkText(stringResource(R.string.chat_tray_recommended, it), style = PersonaTheme.type.caption.copy(color = PersonaTheme.palette.ink2))
             }

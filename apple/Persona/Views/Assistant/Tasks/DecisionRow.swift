@@ -507,6 +507,9 @@ struct DecisionRow: View {
                 DecisionRowTextBody(ask: ask, options: keptChoice == nil ? options : [])
                     .id(ask.askedAt)
                 TodoCardLinks(links: ask.links, legacy: ask.link)
+                if ask.visualEvidence?.hasAny == true {
+                    DecisionVisualEvidenceView(todo: todo, ask: ask, group: group)
+                }
                 // Held for the briefing (#5803): nothing was pushed for it, which is why it did not ring.
                 if ask.isForBriefing, state?.ended != true { BriefHeldMark(id: todo.id) }
                 footer.padding(.top, Theme.Space.xs)

@@ -31,6 +31,7 @@ import persona.core.contracts.api.TodoAnswerDeliveryRecord
 import persona.core.contracts.api.TodoAnswerDeliveryStatus
 import persona.core.contracts.api.TodoSendReceiptSource
 import persona.core.designsystem.BlockedRoundSection
+import persona.core.designsystem.DecisionVisualEvidenceSection
 import persona.core.designsystem.FeedbackStyle
 import persona.core.designsystem.GroupPosition
 import persona.core.designsystem.JButton
@@ -47,6 +48,7 @@ import persona.core.designsystem.Status
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.Tone
 import persona.core.domain.tasks.OverviewDecisionItem
+import persona.core.domain.tasks.TodoImagesSource
 import persona.core.domain.tasks.blockedDecisionChoice
 import persona.core.domain.tasks.blockedDecisionRound
 import persona.core.domain.tasks.blockedDecisionTerminal
@@ -86,6 +88,7 @@ internal fun LazyListScope.overviewNeedsYouSection(
                 onDeclineBlocked = actions.onDeclineBlockedDecision,
                 onOpenTerminal = actions.onOpenTerminal,
                 sendReceipts = actions.sendReceipts,
+                todoImages = actions.todoImages,
             )
         }
     }
@@ -138,6 +141,7 @@ fun OverviewDecisionCard(
     onDeclineBlocked: OverviewBlockedDecliner? = null,
     onOpenTerminal: ((SessionKey) -> Unit)? = null,
     sendReceipts: TodoSendReceiptSource? = null,
+    todoImages: TodoImagesSource? = null,
 ) {
     val palette = PersonaTheme.palette
     val type = PersonaTheme.type
@@ -275,6 +279,14 @@ fun OverviewDecisionCard(
                     JTag(stringResource(R.string.assistant_overview_decision_badge), status = Status.NeedsYou)
                 }
             }
+
+            DecisionVisualEvidenceSection(
+                todoId = decision.todo.id,
+                evidence = decision.todo.ask?.visualEvidence,
+                manager = decision.todo.manager,
+                todoImages = todoImages,
+                testTagPrefix = "overview-decision-visual-evidence-${decision.todo.id}",
+            )
 
             if (answered) {
                 val chosenConfirmationLabel = answeredLabel

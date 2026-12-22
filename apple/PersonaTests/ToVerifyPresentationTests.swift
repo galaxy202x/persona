@@ -465,4 +465,119 @@ struct ToVerifyPresentationTests {
         actions.clearInlineError(accepting: "todo_err", askedAt: errRow.askedAt, group: "")
         #expect(actions.inlineError(accepting: "todo_err", askedAt: errRow.askedAt, group: "") == nil)
     }
+
+    @Test func visualEvidenceDecodesHubImageURLUnavailableRejectedAndMetrics() throws {
+        let todo: TodoItem = try decode([
+            "id": "todo_vis",
+            "title": "Check new card layout",
+            "manager": "work",
+            "ask": [
+                "outcome": "decide",
+                "asked_at": "2026-12-22T08:15:30.123Z",
+                "question": "Approve updated header?",
+                "options": [["label": "Approve"], ["label": "Revise"]],
+                "visual_evidence": [
+                    "screenshots": [
+                        [
+                            "label": "After",
+                            "caption": "Aligned title",
+                            "image_url": "/api/v1/todos/todo_vis/images/decision-2026-12-22T08:15:30.123Z-0",
+                        ],
+                        [
+                            "label": "Too large",
+                            "unavailable": true,
+                            "rejected_reason": "file_too_large",
+                        ],
+                        [
+                            "label": "Unavailable without reason",
+                            "unavailable": true,
+                        ],
+                    ],
+                    "metrics": [
+                        [
+                            "metric": "First paint",
+                            "before": "420ms",
+                            "after": "280ms",
+                            "delta": "-33%",
+                            "status": "improved",
+                        ],
+                    ],
+                    "links": [
+                        [
+                            "label": "Preview build",
+                            "url": "https://example.com/preview/42",
+                            "kind": "preview",
+                        ],
+                    ],
+                ],
+            ],
+        ])
+
+        let summary = try #require(ToVerifyPresentation.visualEvidence(todo: todo, ask: todo.ask))
+        #expect(summary.screenshots.count == 3)
+        #expect(summary.screenshots[0].unavailable == false)
+        #expect(summary.screenshots[0].image?.source == .hubPath("/api/v1/todos/todo_vis/images/decision-2026-12-22T08:15:30.123Z-0?manager=work"))
+        #expect(summary.screenshots[1].unavailable == true)
+        #expect(summary.screenshots[1].rejectedReason == "file_too_large")
+        #expect(summary.screenshots[2].unavailable == true)
+        #expect(summary.screenshots[2].rejectedReason == nil)
+        #expect(summary.readyImages.count == 1)
+
+        #expect(summary.metrics.count == 1)
+        #expect(summary.metrics[0].metric == "First paint")
+        #expect(summary.metrics[0].comparison == "420ms → 280ms")
+        #expect(summary.metrics[0].delta == "-33%")
+        #expect(summary.metrics[0].tone == .positive)
+
+        #expect(summary.links.count == 1)
+        #expect(summary.links[0].label == "Preview build")
+
+        let viewer = ToVerifyCardView.viewerItems(for: summary.readyImages, group: "hub-b")
+        #expect(viewer.count == 1)
+        #expect(viewer[0].url == "/api/v1/todos/todo_vis/images/decision-2026-12-22T08:15:30.123Z-0?manager=work")
+        #expect(viewer[0].group == "hub-b")
+        #expect(viewer[0].title == "After")
+        #expect(viewer[0].detail == "Aligned title")
+        let viewerDefault = ToVerifyCardView.viewerItems(for: summary.readyImages, group: "")
+        #expect(viewer[0].id != viewerDefault[0].id)
+    }
+
+    @Test func visualEvidenceCapsAtFourAndRejectsForeignOrMalformedHubPaths() {
+        let validShots = (0..<6).map { idx in
+            TodoAsk.VisualEvidence.Screenshot(
+                label: "Shot \(idx)",
+                imageURL: "/api/v1/todos/todo_cap/images/decision-2026-12-22T08:00:00Z-\(idx)"
+            )
+        }
+        let todo = TodoItem(
+            id: "todo_cap",
+            title: "Cap check",
+            ask: TodoAsk(
+                askedAt: "2026-12-22T08:00:00Z",
+                visualEvidence: TodoAsk.VisualEvidence(screenshots: validShots)
+            )
+        )
+        let summary = ToVerifyPresentation.visualEvidence(todo: todo, ask: todo.ask)
+        #expect(summary?.screenshots.count == 4)
+        #expect(summary?.readyImages.count == 4)
+
+        // Foreign todo ID, traversal, absolute URL, invalid date, empty segments, Unicode digits, or unexpected query param must be rejected.
+        #expect(ToVerifyPresentation.decisionImagePath("/api/v1/todos/other/images/decision-2026-12-22T08:00:00Z-0", todoID: "todo_cap", fallbackManager: nil) == nil)
+        #expect(ToVerifyPresentation.decisionImagePath("https://hub.example/api/v1/todos/todo_cap/images/decision-2026-12-22T08:00:00Z-0", todoID: "todo_cap", fallbackManager: nil) == nil)
+        #expect(ToVerifyPresentation.decisionImagePath("/api/v1/todos/todo_cap/images/decision-2026-02-30T08:00:00Z-0", todoID: "todo_cap", fallbackManager: nil) == nil)
+        #expect(ToVerifyPresentation.decisionImagePath("/api/v1/todos/todo_cap/images/decision-2026--12-22T08:00:00Z-0", todoID: "todo_cap", fallbackManager: nil) == nil)
+        #expect(ToVerifyPresentation.decisionImagePath("/api/v1/todos/todo_cap/images/decision-2026-12-22T08:00:00Z-٢", todoID: "todo_cap", fallbackManager: nil) == nil)
+        #expect(ToVerifyPresentation.decisionImagePath("/api/v1/todos/todo.bad/images/decision-2026-12-22T08:00:00Z-0", todoID: "todo.bad", fallbackManager: nil) == nil)
+        let overlongID = "t" + String(repeating: "a", count: 64)
+        #expect(ToVerifyPresentation.decisionImagePath("/api/v1/todos/\(overlongID)/images/decision-2026-12-22T08:00:00Z-0", todoID: overlongID, fallbackManager: nil) == nil)
+        #expect(ToVerifyPresentation.decisionImagePath("/api/v1/todos/todo_cap/images/decision-2026-12-22T08:00:00Z-0?token=leak", todoID: "todo_cap", fallbackManager: nil) == nil)
+        #expect(ToVerifyPresentation.decisionImagePath("/api/v1/tasks/todo_cap/images/decision-2026-12-22T08:00:00Z-0?manager=alpha", todoID: "todo_cap", fallbackManager: "fallback") == "/api/v1/tasks/todo_cap/images/decision-2026-12-22T08:00:00Z-0?manager=alpha")
+    }
+
+    @Test func briefRoundMatchingRejectsMissingAskedAtAndHandlesFractionalSeconds() {
+        #expect(!ToVerifyPresentation.matchesBriefRound(rowAskedAt: nil, liveAskedAt: "2026-12-22T08:00:00Z"))
+        #expect(!ToVerifyPresentation.matchesBriefRound(rowAskedAt: "", liveAskedAt: "2026-12-22T08:00:00Z"))
+        #expect(!ToVerifyPresentation.matchesBriefRound(rowAskedAt: "2026-12-22T08:00:00Z", liveAskedAt: "2026-12-22T09:00:00Z"))
+        #expect(ToVerifyPresentation.matchesBriefRound(rowAskedAt: "2026-12-22T08:00:00Z", liveAskedAt: "2026-12-22T08:00:00.000Z"))
+    }
 }

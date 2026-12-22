@@ -37,11 +37,13 @@ struct ViewerImage: Identifiable, Hashable {
     /// A reply's machine-local image: read in full through ChatImageLoader, not a path-only FileThumbnails entry.
     var download: FileRef?
     var url: String?
+    /// Owning hub group for hub-relative `url` reads so multi-hub viewers keep auth and cache isolated (#38512).
+    var group: String = ""
     var title: String?
     var detail: String?
     var id: String {
         if let download { return "download:" + download.machineRef.path + ":" + (download.cwd ?? "") + ":" + download.path }
-        return payload?.identity ?? file.map { "file:" + $0.id } ?? url.map { "url:" + $0 } ?? ""
+        return payload?.identity ?? file.map { "file:" + $0.id } ?? url.map { group.isEmpty ? "url:" + $0 : "url:" + group + ":" + $0 } ?? ""
     }
 
     /// Width × height in pixels when known before decoding.
@@ -509,8 +511,12 @@ enum ViewerLoader {
         if let bytes = item.bytes { return await ChatImageLoader.decode(bytes, side: side) }
         if let p = item.payload, let image = await ChatImageLoader.image(p, side: side) { return image }
         if let url = item.url {
-            if let side { return await LarkMedia.shared.image(url, size: url.hasPrefix("/") ? larkThumbEdge(points: side / 3) : nil, maxPixel: side) }
-            return await LarkMedia.shared.image(url, maxPixel: 4096)
+            let origin = item.group.isEmpty ? nil : AppModel.shared.api(item.group)
+            if let side {
+                let thumbSize = url.hasPrefix("/") && !url.contains("/images/decision-") ? larkThumbEdge(points: side / 3) : nil
+                return await LarkMedia.shared.image(url, size: thumbSize, maxPixel: side, using: origin)
+            }
+            return await LarkMedia.shared.image(url, maxPixel: 4096, using: origin)
         }
         if let f = item.download {
             // Reply-local files use the same complete download and cwd-aware cache as their thumbnails.

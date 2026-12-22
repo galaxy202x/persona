@@ -61,17 +61,28 @@ nonisolated struct TodoAsk: Codable, Hashable, Sendable {
             var caption: String?
             var imgKey: String?
             var previewURL: String?
+            var imageURL: String?
+            var unavailable: Bool
+            var rejectedReason: String?
 
             enum CodingKeys: String, CodingKey {
-                case label, caption
-                case imgKey = "img_key", previewURL = "preview_url"
+                case label, caption, unavailable
+                case imgKey = "img_key"
+                case previewURL = "preview_url"
+                case imageURL = "image_url"
+                case rejectedReason = "rejected_reason"
             }
 
-            init(label: String? = nil, caption: String? = nil, imgKey: String? = nil, previewURL: String? = nil) {
+            init(label: String? = nil, caption: String? = nil, imgKey: String? = nil,
+                 previewURL: String? = nil, imageURL: String? = nil,
+                 unavailable: Bool = false, rejectedReason: String? = nil) {
                 self.label = label
                 self.caption = caption
                 self.imgKey = imgKey
                 self.previewURL = previewURL
+                self.imageURL = imageURL
+                self.unavailable = unavailable
+                self.rejectedReason = rejectedReason
             }
 
             init(from decoder: Decoder) throws {
@@ -80,20 +91,64 @@ nonisolated struct TodoAsk: Codable, Hashable, Sendable {
                 caption = try? c.decodeIfPresent(String.self, forKey: .caption)
                 imgKey = try? c.decodeIfPresent(String.self, forKey: .imgKey)
                 previewURL = try? c.decodeIfPresent(String.self, forKey: .previewURL)
+                imageURL = try? c.decodeIfPresent(String.self, forKey: .imageURL)
+                unavailable = (try? c.decodeIfPresent(Bool.self, forKey: .unavailable)) ?? false
+                rejectedReason = try? c.decodeIfPresent(String.self, forKey: .rejectedReason)
+            }
+        }
+
+        nonisolated struct Metric: Codable, Hashable, Sendable {
+            var metric: String
+            var before: String
+            var after: String
+            var delta: String?
+            var status: String?
+
+            enum CodingKeys: String, CodingKey {
+                case metric, before, after, delta, status
+            }
+
+            init(metric: String = "", before: String = "", after: String = "",
+                 delta: String? = nil, status: String? = nil) {
+                self.metric = metric
+                self.before = before
+                self.after = after
+                self.delta = delta
+                self.status = status
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                metric = (try? c.decodeIfPresent(String.self, forKey: .metric)) ?? ""
+                before = (try? c.decodeIfPresent(String.self, forKey: .before)) ?? ""
+                after = (try? c.decodeIfPresent(String.self, forKey: .after)) ?? ""
+                delta = try? c.decodeIfPresent(String.self, forKey: .delta)
+                status = try? c.decodeIfPresent(String.self, forKey: .status)
             }
         }
 
         var screenshots: [Screenshot]
+        var metrics: [Metric]
         var links: [TodoCardLink]
 
-        init(screenshots: [Screenshot] = [], links: [TodoCardLink] = []) {
+        enum CodingKeys: String, CodingKey {
+            case screenshots, metrics, links
+        }
+
+        var hasAny: Bool {
+            !screenshots.isEmpty || !metrics.isEmpty || !links.isEmpty
+        }
+
+        init(screenshots: [Screenshot] = [], metrics: [Metric] = [], links: [TodoCardLink] = []) {
             self.screenshots = screenshots
+            self.metrics = metrics
             self.links = links
         }
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             screenshots = (try? c.decodeIfPresent([Screenshot].self, forKey: .screenshots)) ?? []
+            metrics = (try? c.decodeIfPresent([Metric].self, forKey: .metrics)) ?? []
             links = (try? c.decodeIfPresent([TodoCardLink].self, forKey: .links)) ?? []
         }
     }

@@ -1,0 +1,9 @@
+<resources>
+    <string name="designsystem_decision_visual_screenshots">截图</string>
+    <string name="designsystem_decision_visual_screenshot_label">截图 %1$d</string>
+    <string name="designsystem_decision_visual_image_unavailable">图片无法显示</string>
+    <string name="designsystem_decision_visual_image_rejected">无法显示（%1$s）</string>
+    <string name="designsystem_decision_visual_image_open">查看截图</string>
+    <string name="designsystem_decision_visual_preview_open">打开预览</string>
+    <string name="designsystem_decision_visual_metrics">指标对比</string>
+</resources>

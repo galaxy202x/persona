@@ -78,6 +78,7 @@ import persona.core.domain.tasks.OverviewActiveItem
 import persona.core.domain.tasks.OverviewGreetingBucket
 import persona.core.domain.tasks.OverviewSnapshot
 import persona.core.domain.tasks.OverviewUnreadItem
+import persona.core.domain.tasks.TodoImagesSource
 import persona.core.domain.tasks.overviewGreetingBucket
 import persona.feature.assistant.NeedsYouLine
 import persona.feature.assistant.R
@@ -97,6 +98,7 @@ data class OverviewActions(
     val onDeclineBlockedDecision: OverviewBlockedDecliner? = null,
     val onOpenTerminal: ((SessionKey) -> Unit)? = null,
     val sendReceipts: TodoSendReceiptSource? = null,
+    val todoImages: TodoImagesSource? = null,
 )
 
 /**

@@ -336,6 +336,105 @@ describe("DecisionVisualEvidence rejected screenshots (#28548)", () => {
     expect(host.querySelector('[data-image-unavailable="true"]')).not.toBeNull();
     root.unmount();
   });
+
+  it("prioritizes unavailable over preview_url and never renders external preview_url inside <img> (#38512)", async () => {
+    let resolveHub: ((blob: Blob) => void) | undefined;
+    blobMock.mockImplementation(
+      () => new Promise<Blob>((resolve) => {
+        resolveHub = resolve;
+      }),
+    );
+    const ask = {
+      visual_evidence: {
+        screenshots: [
+          {
+            label: "Blocked shot",
+            unavailable: true,
+            preview_url: "https://external.example/blocked.png",
+          },
+          {
+            label: "Hub shot",
+            image_url: "/api/v1/todos/todo-1/images/decision-2026-01-01T00:00:00Z-0",
+            preview_url: "https://external.example/leak.png",
+          },
+          {
+            label: "External preview only",
+            preview_url: "https://external.example/preview.png",
+          },
+        ],
+      },
+    } as unknown as TodoAsk;
+
+    const { host, root } = mount(ask);
+    await flush();
+
+    // Unavailable shot shows unavailable marker and never falls back to external preview_url.
+    const unavailable = host.querySelector('[data-image-unavailable="true"]');
+    expect(unavailable).not.toBeNull();
+    expect(unavailable?.textContent).toContain("Blocked shot");
+    expect(unavailable?.textContent).toContain(t("todos.image_unavailable"));
+
+    // While Hub image is still loading, external preview_url must NOT be auto-fetched via <img src>.
+    expect(host.querySelector("img")).toBeNull();
+    // Preview-only shot renders as an explicit user-clicked external link, not an auto-loaded image.
+    const previewLinks = host.querySelectorAll('a[data-image-preview-link="true"]');
+    expect(previewLinks).toHaveLength(1);
+    expect(previewLinks[0]?.getAttribute("href")).toBe("https://external.example/preview.png");
+    expect(previewLinks[0]?.getAttribute("rel")).toBe("noopener noreferrer");
+
+    // Once Hub blob resolves, only the authenticated blob URL enters <img>.
+    act(() => {
+      resolveHub?.(new Blob(["png"], { type: "image/png" }));
+    });
+    await flush();
+    const imgs = host.querySelectorAll("img");
+    expect(imgs).toHaveLength(1);
+    expect(imgs[0]?.getAttribute("src")).toBe("blob:mock-url");
+    expect(blobMock).toHaveBeenCalledTimes(1);
+    root.unmount();
+  });
+
+  it("renders metrics-only visual evidence without screenshots (#38512)", async () => {
+    const ask = {
+      visual_evidence: {
+        metrics: [
+          { metric: "First paint", before: "420ms", after: "280ms", delta: "-33%", status: "improved" },
+        ],
+      },
+    } as unknown as TodoAsk;
+
+    const { host, root } = mount(ask);
+    await flush();
+
+    expect(host.querySelector("[data-decision-visual-evidence]")).not.toBeNull();
+    const metricsBlock = host.querySelector("[data-decision-visual-metrics]");
+    expect(metricsBlock).not.toBeNull();
+    expect(metricsBlock?.textContent).toContain("First paint");
+    expect(metricsBlock?.textContent).toContain("420ms → 280ms");
+    expect(metricsBlock?.textContent).toContain("-33%");
+    expect(blobMock).not.toHaveBeenCalled();
+    root.unmount();
+  });
+
+  it("renders links-only visual evidence without screenshots (#38512)", async () => {
+    const ask = {
+      visual_evidence: {
+        links: [
+          { label: "Preview build", url: "https://preview.example/build/42", kind: "preview" },
+        ],
+      },
+    } as unknown as TodoAsk;
+
+    const { host, root } = mount(ask);
+    await flush();
+
+    expect(host.querySelector("[data-decision-visual-evidence]")).not.toBeNull();
+    const linksBlock = host.querySelector("[data-decision-visual-links]");
+    expect(linksBlock).not.toBeNull();
+    expect(linksBlock?.textContent).toContain("Preview build");
+    expect(blobMock).not.toHaveBeenCalled();
+    root.unmount();
+  });
 });
 
 describe("parseDecisionImagePath dual-prefix validation", () => {

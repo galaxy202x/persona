@@ -374,6 +374,13 @@ internal fun TaskDecisionAnswers(
             }
             if (ask.forBriefing) ForBriefingMark()
             TodoCardLinks(ask.links, ask.link)
+            DecisionVisualEvidenceSection(
+                todoId = todo.id,
+                evidence = ask.visualEvidence,
+                manager = todo.manager ?: host.manager,
+                todoImages = host.tasks,
+                testTagPrefix = "decision-visual-evidence-${todo.id}",
+            )
             if (!isBlockedOrRefused) {
                 Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
                     options.forEachIndexed { index, option ->

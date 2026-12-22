@@ -1,3 +1,4 @@
+import type { TodoCardLink } from "./card-links-wire";
 import type { TodoGoalReview } from "./criterion-evidence-wire";
 import type { DeliveryVerification } from "./delivery-verification";
 import { formatDate, t } from "../i18n";
@@ -394,6 +395,29 @@ export function orphanedLine(todo: Pick<Todo, "orphaned" | "done_at">): { lead: 
  * supervisor recommends when it has one). `verdict` is the line its Lark card says, in the request's language;
  * `asked_at` is the round, which POST /todos/{id}/accept takes back (an earlier round's is 409).
  */
+export interface TodoDecisionVisualMetric {
+  metric: string;
+  before: string;
+  after: string;
+  delta?: string;
+  status?: string;
+}
+
+export interface TodoDecisionVisualEvidence {
+  screenshots?: {
+    label?: string;
+    caption?: string;
+    img_key?: string;
+    preview_url?: string;
+    image_url?: string;
+    /** The server deterministically rejected this image (outside roots, unreadable, too large, wrong type). */
+    unavailable?: boolean;
+    rejected_reason?: string;
+  }[];
+  metrics?: TodoDecisionVisualMetric[];
+  links?: TodoCardLink[];
+}
+
 export interface TodoAsk extends TodoDecisionAsk {
   /** An expired ask_user's original form. Answer it on the to-do, not its expired interaction. */
   questions?: Question[];
@@ -401,17 +425,18 @@ export interface TodoAsk extends TodoDecisionAsk {
    *  tray without making it an origin task. Absent on every other ask. */
   ask_conversation?: string;
   /** Sanitized visual evidence supplied with a needs_user decision. */
-  visual_evidence?: {
-    screenshots?: {
-      label?: string;
-      caption?: string;
-      img_key?: string;
-      preview_url?: string;
-      image_url?: string;
-      /** The server deterministically rejected this image (outside roots, unreadable, too large, wrong type). */
-      unavailable?: boolean;
-    }[];
-  };
+  visual_evidence?: TodoDecisionVisualEvidence;
+}
+
+/** True when an ask carries any renderable visual evidence (screenshots, metrics, or links). */
+export function hasVisualEvidence(ask?: Pick<TodoAsk, "visual_evidence"> | null): boolean {
+  const ve = ask?.visual_evidence;
+  if (!ve) return false;
+  return Boolean(
+    ve.screenshots?.length
+    || ve.metrics?.some((m) => m && typeof m.metric === "string" && m.metric.trim())
+    || ve.links?.some((l) => l && typeof l.url === "string" && l.url.trim()),
+  );
 }
 
 /** The fixed answers of a decision the web app knows (`TodoAsk.responses`); views/assistant/DecisionRow lists them. */

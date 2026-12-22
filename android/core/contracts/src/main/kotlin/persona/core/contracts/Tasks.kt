@@ -463,6 +463,47 @@ data class DecisionReview(
     @SerialName("dismissal_id") val dismissalId: String? = null,
 )
 
+/**
+ * One screenshot attached to a decision card's visual evidence (`ask.visual_evidence.screenshots`, #38512).
+ * All fields default safely for forward/backward compatibility with older hubs.
+ */
+@Serializable
+data class DecisionVisualScreenshot(
+    val label: String? = null,
+    val caption: String? = null,
+    @SerialName("img_key") val imgKey: String? = null,
+    @SerialName("preview_url") val previewUrl: String? = null,
+    @SerialName("image_url") val imageUrl: String? = null,
+    val unavailable: Boolean = false,
+    @SerialName("rejected_reason") val rejectedReason: String? = null,
+)
+
+/**
+ * One metric comparison row attached to a decision card's visual evidence (`ask.visual_evidence.metrics`, #38512).
+ */
+@Serializable
+data class DecisionVisualMetric(
+    val metric: String = "",
+    val before: String = "",
+    val after: String = "",
+    val delta: String? = null,
+    val status: String? = null,
+)
+
+/**
+ * Structured visual evidence folded into a pending decision card (`ask.visual_evidence`, #38512).
+ * Older hubs omit this field entirely.
+ */
+@Serializable
+data class DecisionVisualEvidence(
+    val screenshots: List<DecisionVisualScreenshot> = emptyList(),
+    val metrics: List<DecisionVisualMetric> = emptyList(),
+    val links: List<TodoCardLink> = emptyList(),
+) {
+    val hasAny: Boolean
+        get() = screenshots.isNotEmpty() || metrics.isNotEmpty() || links.isNotEmpty()
+}
+
 @Serializable
 data class TodoAsk(
     val outcome: String? = null,
@@ -496,6 +537,8 @@ data class TodoAsk(
     @SerialName("terminal_option") val terminalOption: String? = null,
     /** The hub-declared secondary actions (#24104, schema/wire/card-actions); the menu reads ask_in_direction's target. */
     val card: PendingCard? = null,
+    /** Optional visual evidence (screenshots, metrics, links) shown on decision cards (#38512). */
+    @SerialName("visual_evidence") val visualEvidence: DecisionVisualEvidence? = null,
 ) {
     /** True when any decision option grants or switches execution permissions and requires full confirmation. */
     val hasExecutionOffer: Boolean

@@ -415,4 +415,27 @@ import PersonaWire
             waiting = nil
         }
     }
+
+    /// Ordinary decision cards project `ask.visualEvidence` through the shared `ToVerifyPresentation` pipeline
+    /// and omit the section when visual evidence is absent or empty (#38512).
+    @Test func ordinaryDecisionRowProjectsVisualEvidenceWhenPresentAndOmitsWhenAbsent() throws {
+        let askWithVisualJSON = #"""
+        {"outcome":"decide","verdict":"Approve updated screen?","recommend":"Approve","asked_at":"\#(asked)",
+         "question":"Approve updated screen?","why_owner":"priority",
+         "options":[{"label":"Approve"},{"label":"Revise"}],
+         "visual_evidence":{"screenshots":[{"label":"Updated screen","image_url":"/api/v1/todos/todo_release/images/decision-2026-11-10T09:00:00Z-0"}],
+         "metrics":[{"metric":"Latency","before":"300ms","after":"180ms","delta":"-40%","status":"improved"}]}}
+        """#
+        let withEvidence = try todo(askWithVisualJSON)
+        let askWithEvidence = try #require(withEvidence.openAsk)
+        #expect(askWithEvidence.visualEvidence?.hasAny == true)
+        let summary = try #require(ToVerifyPresentation.visualEvidence(todo: withEvidence, ask: askWithEvidence))
+        #expect(summary.readyImages.count == 1)
+        #expect(summary.metrics.count == 1)
+
+        let withoutEvidence = try todo(decision())
+        let askWithoutEvidence = try #require(withoutEvidence.openAsk)
+        #expect(askWithoutEvidence.visualEvidence == nil)
+        #expect(ToVerifyPresentation.visualEvidence(todo: withoutEvidence, ask: askWithoutEvidence) == nil)
+    }
 }

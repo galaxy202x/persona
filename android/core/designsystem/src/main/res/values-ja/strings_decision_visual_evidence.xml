@@ -1,0 +1,9 @@
+<resources>
+    <string name="designsystem_decision_visual_screenshots">スクリーンショット</string>
+    <string name="designsystem_decision_visual_screenshot_label">スクリーンショット %1$d</string>
+    <string name="designsystem_decision_visual_image_unavailable">画像を表示できません</string>
+    <string name="designsystem_decision_visual_image_rejected">表示できません（%1$s）</string>
+    <string name="designsystem_decision_visual_image_open">スクリーンショットを表示</string>
+    <string name="designsystem_decision_visual_preview_open">プレビューを開く</string>
+    <string name="designsystem_decision_visual_metrics">指標の比較</string>
+</resources>
