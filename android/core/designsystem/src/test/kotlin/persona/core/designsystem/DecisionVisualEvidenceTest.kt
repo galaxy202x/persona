@@ -36,7 +36,7 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.CopyOnWriteArrayList
 
 @RunWith(AndroidJUnit4::class)
-@Config(sdk = [35])
+@Config(sdk = [35], qualifiers = "en-w400dp-h900dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class DecisionVisualEvidenceTest {
     @get:Rule val rule = createComposeRule()
@@ -202,18 +202,16 @@ class DecisionVisualEvidenceTest {
             }
         }
 
-        rule.waitUntil(timeoutMillis = 5_000) {
+        waitForAsync({ "initial loaderA screenshot load (callsA=${callsA.size})" }) {
             callsA.size == 1 && rule.onAllNodesWithTag("decision-visual-evidence-thumb-0").fetchSemanticsNodes().isNotEmpty()
         }
         assertEquals(listOf("hub-a:decision-2026-12-22T08:15:30Z-0"), callsA)
         assertTrue(callsB.isEmpty())
 
         // Switch ONLY the loader while keeping manager and path identical.
-        rule.runOnIdle {
-            activeLoader = loaderB
-        }
+        activeLoader = loaderB
 
-        rule.waitUntil(timeoutMillis = 5_000) {
+        waitForAsync({ "loaderB screenshot load (callsB=${callsB.size})" }) {
             callsB.size == 1 && rule.onAllNodesWithTag("decision-visual-evidence-thumb-0").fetchSemanticsNodes().isNotEmpty()
         }
         assertEquals(listOf("hub-a:decision-2026-12-22T08:15:30Z-0"), callsB)
@@ -250,17 +248,15 @@ class DecisionVisualEvidenceTest {
             }
         }
 
-        rule.waitUntil(timeoutMillis = 5_000) {
+        waitForAsync({ "initial hub-a screenshot load (calls=${calls.size})" }) {
             calls.size == 1 && rule.onAllNodesWithTag("decision-visual-evidence-thumb-0").fetchSemanticsNodes().isNotEmpty()
         }
         assertEquals(listOf("hub-a:decision-2026-12-22T08:15:30Z-0"), calls)
 
         // Switch ONLY the manager while keeping loader and path identical.
-        rule.runOnIdle {
-            activeManager = "hub-b"
-        }
+        activeManager = "hub-b"
 
-        rule.waitUntil(timeoutMillis = 5_000) {
+        waitForAsync({ "hub-b screenshot load (calls=${calls.size})" }) {
             calls.size == 2 && rule.onAllNodesWithTag("decision-visual-evidence-thumb-0").fetchSemanticsNodes().isNotEmpty()
         }
         assertEquals(
@@ -372,6 +368,19 @@ class DecisionVisualEvidenceTest {
         rule.onNodeWithTag("decision-visual-evidence").assertDoesNotExist()
         assertFalse(DecisionVisualEvidence().hasAny)
         assertNull(projectDecisionVisualEvidence("t1", null).screenshots.firstOrNull())
+    }
+
+    // Off-main-thread image loading (Dispatchers.IO/Default) needs idle + real-time sleeps in Robolectric;
+    // waitUntil alone can spin without letting background dispatchers finish (see FileThumbnailIconTest).
+    private fun waitForAsync(label: () -> String, timeoutMs: Long = 5_000L, condition: () -> Boolean) {
+        val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+        while (System.nanoTime() < deadline) {
+            rule.waitForIdle()
+            if (condition()) return
+            Thread.sleep(50)
+        }
+        rule.waitForIdle()
+        assertTrue("Timed out waiting for ${label()}", condition())
     }
 
     private fun tinyPngBytes(): ByteArray {
