@@ -378,18 +378,56 @@ class AssistantLinesTest {
         )
         assertEquals(TaskState.NeedsYou, TaskState.of(parentStepInterrupted, listOf(AgentState.Working)))
 
-        // 6) Expired todo.view next_change_at is evaluated via effectiveTodoView: once FailedStart expires, the row
-        //    leaves NeedsYou without waiting for a hub refresh; when a sibling step still has an unanswered ask, that
-        //    sibling ask is preserved in NeedsYou.
+        // 6) Expired todo.view next_change_at is evaluated via effectiveTodoView: a standalone FailedStart leaves
+        //    NeedsYou without waiting for a hub refresh, whereas step-rolled-up FailedStart boundaries fall back to
+        //    null for authoritative refresh so an earlier-expiring step never drops a still-valid parent retry or
+        //    flips a still-active parent row to Rest.
         val expiry = "2026-12-22T09:00:00Z"
-        val expiringFailedStart = parentWithBlockedStep.copy(
-            view = parentWithBlockedStep.view!!.copy(nextChangeAt = expiry),
+        val expiringStandaloneFailedStart = base.copy(
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.FailedStart,
+                nextChangeAt = expiry,
+                asks = listOf(OwnerAsk(id = "todo:retry@2026-12-20T09:00:00Z", kind = "retry", home = "todo")),
+            ),
         )
         val beforeExpiry = Instant.parse("2026-12-22T08:59:59Z").toEpochMilli()
         val atExpiry = Instant.parse(expiry).toEpochMilli()
-        assertEquals(TaskState.NeedsYou, TaskState.of(expiringFailedStart, listOf(AgentState.Unread), nowMs = beforeExpiry))
-        assertEquals(TaskState.Unread, TaskState.of(expiringFailedStart, listOf(AgentState.Unread), nowMs = atExpiry))
+        assertEquals(TaskState.NeedsYou, TaskState.of(expiringStandaloneFailedStart, listOf(AgentState.Unread), nowMs = beforeExpiry))
+        assertEquals(TaskState.Unread, TaskState.of(expiringStandaloneFailedStart, listOf(AgentState.Unread), nowMs = atExpiry))
 
+        // Parent with its own valid retry (expires later) plus an earlier-expiring step retry: must fall back to null.
+        val parentAndStepRetries = base.copy(
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.FailedStart,
+                nextChangeAt = expiry,
+                asks = listOf(
+                    OwnerAsk(id = "todo:retry@2026-12-21T09:00:00Z", kind = "retry", home = "todo"),
+                    OwnerAsk(id = "step:a/todo:retry@2026-12-20T09:00:00Z", kind = "retry", home = "todo"),
+                ),
+            ),
+        )
+        assertNull(effectiveTodoView(parentAndStepRetries, parentAndStepRetries.view!!, atExpiry))
+
+        // Parent without its own retry ask whose step retry expires at next_change_at: must fall back to null rather
+        // than locally demoting the parent row to Todo/Rest.
+        val parentWithoutOwnRetryStepExpiring = base.copy(
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.FailedStart,
+                nextChangeAt = expiry,
+                asks = listOf(
+                    OwnerAsk(id = "step:a/todo:retry@2026-12-20T09:00:00Z", kind = "retry", home = "todo"),
+                ),
+            ),
+        )
+        assertNull(effectiveTodoView(parentWithoutOwnRetryStepExpiring, parentWithoutOwnRetryStepExpiring.view!!, atExpiry))
+
+        // Step-rolled-up row with both a step retry and a sibling step decision: also defers to hub refresh.
         val siblingDecisionAsk = OwnerAsk(id = "step:b/todo:decision@$round", kind = "decision", home = "todo", round = round)
         val expiringStepAWithPendingStepB = base.copy(
             view = TodoSummary(
@@ -403,11 +441,7 @@ class AssistantLinesTest {
                 ),
             ),
         )
-        assertEquals(TaskState.NeedsYou, TaskState.of(expiringStepAWithPendingStepB, listOf(AgentState.Unread), nowMs = atExpiry))
-        assertEquals(
-            listOf(siblingDecisionAsk),
-            effectiveTodoView(expiringStepAWithPendingStepB, expiringStepAWithPendingStepB.view!!, atExpiry)?.asks,
-        )
+        assertNull(effectiveTodoView(expiringStepAWithPendingStepB, expiringStepAWithPendingStepB.view!!, atExpiry))
 
         // An open parked task with an owner ask still needs the owner.
         val parkedWithAsk = base.copy(ask = decideAsk, supervision = Supervision(supervisor = "main", state = "parked"))
