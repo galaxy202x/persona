@@ -1,6 +1,7 @@
 package fleetinventory
 
 import (
+	"encoding/json"
 	"slices"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -109,4 +110,102 @@ func WithProvisional(seeded, cached map[string]assistantwire.SessionView) map[st
 		}
 	}
 	return seeded
+}
+
+// DiffFleetSnapshotMaps appends machines whose work, links, completion, quiet, or channel marks changed
+// between the old and new snapshot maps, and returns sessions that left an open task link.
+func DiffFleetSnapshotMaps(
+	changed []string,
+	oldWork, newWork map[[2]string]proto.WorkState,
+	oldLinks, newLinks map[[2]string]assistantwire.TodoLink,
+	oldCompleted, newCompleted map[[2]string]assistantwire.TodoLink,
+	oldQuiet, newQuiet map[[2]string]bool,
+	oldMarks, newMarks map[[2]string][]string,
+) ([]string, []assistantwire.SessionRef) {
+	add := func(mid string) {
+		if !slices.Contains(changed, mid) {
+			changed = append(changed, mid)
+		}
+	}
+	for k, w := range newWork {
+		if o, ok := oldWork[k]; !ok || !sameJSON(o, w) {
+			add(k[0])
+		}
+	}
+	for k := range oldWork {
+		if _, ok := newWork[k]; !ok {
+			add(k[0])
+		}
+	}
+	for k, l := range newLinks {
+		if o, ok := oldLinks[k]; !ok || o != l {
+			add(k[0])
+		}
+	}
+	var left []assistantwire.SessionRef
+	for k, o := range oldLinks {
+		if l, ok := newLinks[k]; !ok || l.TodoID != o.TodoID {
+			add(k[0])
+			left = append(left, assistantwire.SessionRef{MachineID: k[0], SessionID: k[1]})
+		}
+	}
+	for k, l := range newCompleted {
+		if o, ok := oldCompleted[k]; !ok || o != l {
+			add(k[0])
+		}
+	}
+	for k := range oldCompleted {
+		if _, ok := newCompleted[k]; !ok {
+			add(k[0])
+		}
+	}
+	for k := range newQuiet {
+		if !oldQuiet[k] {
+			add(k[0])
+		}
+	}
+	for k := range oldQuiet {
+		if !newQuiet[k] {
+			add(k[0])
+		}
+	}
+	for k, v := range newMarks {
+		if !slices.Equal(oldMarks[k], v) {
+			add(k[0])
+		}
+	}
+	for k := range oldMarks {
+		if _, ok := newMarks[k]; !ok {
+			add(k[0])
+		}
+	}
+	return changed, left
+}
+
+func sameJSON(a, b any) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return string(x) == string(y)
+}
+
+// IndexTodoSnapshot indexes a TodoReport's links, completed links, quiet set, and origin counts.
+func IndexTodoSnapshot(t *assistantwire.TodoReport) (
+	links map[[2]string]assistantwire.TodoLink,
+	completed map[[2]string]assistantwire.TodoLink,
+	quiet map[[2]string]bool,
+	origins map[string]proto.WorkState,
+) {
+	links = make(map[[2]string]assistantwire.TodoLink, len(t.Links))
+	for _, l := range t.Links {
+		links[[2]string{l.MachineID, l.SessionID}] = l
+	}
+	completed = make(map[[2]string]assistantwire.TodoLink, len(t.Completed))
+	for _, l := range t.Completed {
+		completed[[2]string{l.MachineID, l.SessionID}] = l
+	}
+	quiet = make(map[[2]string]bool, len(t.Quiet))
+	for _, q := range t.Quiet {
+		quiet[[2]string{q.MachineID, q.SessionID}] = true
+	}
+	return links, completed, quiet, t.Origins
 }

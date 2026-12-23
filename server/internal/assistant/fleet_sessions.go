@@ -12,7 +12,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/convattention"
-	"github.com/nwverse/persona/server/internal/assistant/convtags"
 	"github.com/nwverse/persona/server/internal/assistant/convwork/convworkapply"
 	"github.com/nwverse/persona/server/internal/assistant/donealert"
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
@@ -456,6 +455,14 @@ func (s *Service) publishList(machine string) []proto.Session {
 
 // publishListAtArchiveMark publishes with a fixed archive read marker when an operation supplies one. Otherwise it takes the current marker under sentMu, as publishList always has. A fixed marker keeps a close completion's publish from treating a newer archive write as activity visible to that close.
 func (s *Service) publishListAtArchiveMark(machine string, fixed ...uint64) ([]proto.Session, bool) {
+	list, ok, needRefresh := s.publishListAtArchiveMarkLocked(machine, fixed...)
+	if ok && needRefresh {
+		s.refreshUnknownTagMachines()
+	}
+	return list, ok
+}
+
+func (s *Service) publishListAtArchiveMarkLocked(machine string, fixed ...uint64) ([]proto.Session, bool, bool) {
 	f := &s.fleet
 	f.sentMu.Lock()
 	defer f.sentMu.Unlock()
@@ -470,12 +477,13 @@ func (s *Service) publishListAtArchiveMark(machine string, fixed ...uint64) ([]p
 	segments := make(logicalhistory.SegmentGenerations)
 	list, known, complete, sourceComplete := logicalhistory.ReadSnapshot(s.devs, machine, nil, true, segments)
 	if !known || logicalhistory.PublicationGeneration(s.devs, machine) != generation {
-		return nil, false
+		return nil, false, false
 	}
 	delivery, ready := f.sent.Delivery(machine, generation, sourceComplete, segments)
 	if !ready {
-		return nil, false
+		return nil, false, false
 	}
+	tagsKnownBefore := f.rep.tagsKnown()
 	list = s.decorateSessionSnapshot(machine, list, complete, markPublishedStates)
 	var archived archiveread.Part
 	if apart {
@@ -508,7 +516,7 @@ func (s *Service) publishListAtArchiveMark(machine string, fixed ...uint64) ([]p
 	list = fleetinventory.FilterVisibleSessions(machine, list, hide, reviewWorktrees)
 	// Decoration can overlap a replacement of the device connection.
 	if !segments.Current(s.devs) || !delivery.Begin(logicalhistory.PublicationGeneration(s.devs, machine)) {
-		return nil, false
+		return nil, false, false
 	}
 	archivedOK := !apart || f.sent.TellArchived(machine, archived, hide, s.attachArchivedViews, s.hub.Tell)
 	settleDue := s.attachViews(machine, list) // Session.view (fleet_views.go)
@@ -521,16 +529,23 @@ func (s *Service) publishListAtArchiveMark(machine string, fixed ...uint64) ([]p
 	f.shownMu.Unlock()
 	event, payload := f.sent.Prepare(s.toldList(machine, list, &f.spaces), hello.SessionsPatch)
 	if event == "" {
-		return list, true
+		if tagsKnownBefore {
+			f.rep.clearUnknownTag(machine)
+		}
+		return list, true, !tagsKnownBefore && f.rep.tagsKnown()
 	}
 	if s.directionTreeMachine(machine) && !s.todoRunsOn(machine) {
 		s.directionTreeSoon()
 	}
 	s.todoRunsChanged(machine, true) // a card, a seen turn: a to-do's view may file it elsewhere (todo_view_push.go)
-	delivery.Finish(s.hub.Tell(event, payload) == nil && archivedOK)
+	delivered := s.hub.Tell(event, payload) == nil && archivedOK
+	delivery.Finish(delivered)
+	if delivered && tagsKnownBefore {
+		f.rep.clearUnknownTag(machine)
+	}
 	s.fleetLive().LiveChanged(false)
-	s.publishSidebar(context.Background())
-	return list, true
+	s.publishSidebar(fleetinventory.WithDeferredSeedTagRefresh(context.Background()))
+	return list, true, !tagsKnownBefore && f.rep.tagsKnown()
 }
 
 // toldList is machine's list as fleet.sessions tells it the hub: its rows, those whose pushes are off, and the order of the Agents list's spaces there, read off the rows' views with the hub's pins left out (spaceorder, docs/protocol/agent-states.md "Space order"), which the hub merges with every other computer's by their keys. The rows' views are attached; orders are the arrays the order is worked out in (the fleet's, under sentMu, or new ones).
@@ -615,6 +630,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 	r := &s.fleet.rep
 	r.mu.RLock()
 	profile, shown, via := r.profile, r.sessions, r.marks
+	tagsKnown := r.got || r.seedComplete
 	r.mu.RUnlock()
 	var mainSession, mainMachine string
 	if profile != nil {
@@ -680,6 +696,8 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 	if !slices.Contains(opts, resolvedAssistantSpaces) {
 		s.logicalHistory().FillPlaceholderSpaces(machine, list, nil)
 	}
+	publish := slices.Contains(opts, markPublishedStates)
+	publishedUnknownTags := false
 	for i := range list {
 		list[i].MachineID = machine
 		list[i].PendingInteractions = counts[list[i].SessionID]
@@ -713,7 +731,10 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		list[i].Origin, list[i].OriginRef, list[i].OpenedBy = v.Origin, v.OriginRef, v.OpenedBy // origins.go
 		fleetinventory.NormalizeAssistantSubagent(&list[i], dir, m.manager, v.Origin == OriginSubagent)
 		if list[i].Assistant {
-			list[i].Archived, list[i].Tags = v.Archived, convtags.RowTags(v.Tags)
+			list[i].Archived = v.Archived
+			if fleetinventory.ApplyPublishedAssistantTags(&list[i], v.Tags, publish, tagsKnown) {
+				publishedUnknownTags = true
+			}
 			list[i].SetListedInAgents(v.ListedInAgents && list[i].Space == "" && list[i].Origin != OriginAside)
 			fleetinventory.RestoreAsideParent(&list[i])
 			list[i].ModelPick = v.ModelPick // what its next messages run on (model_pick.go)
@@ -820,7 +841,12 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		// The todos' alone, stripped before push to client (#762).
 		list[i].SpawnFrom, list[i].Chat, list[i].Topic, list[i].Dispatched = "", "", "", nil
 	}
-	s.fillStateMarks(machine, list, time.Now(), fleetstate.PublishMode(complete && slices.Contains(opts, markPublishedStates), slices.Contains(opts, completeSessionSnapshot)))
+	if publish && publishedUnknownTags {
+		r.mu.Lock()
+		r.unknownTags.Mark(machine)
+		r.mu.Unlock()
+	}
+	s.fillStateMarks(machine, list, time.Now(), fleetstate.PublishMode(complete && publish, slices.Contains(opts, completeSessionSnapshot)))
 	if !complete {
 		s.foldSubset(machine, list) // a complete list is folded once its archive is applied (archivedInventory)
 		s.decorateConversationWork(machine, list)

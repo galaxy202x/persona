@@ -40,6 +40,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/devicelist"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchguard"
 	"github.com/nwverse/persona/server/internal/assistant/exttools"
+	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/handoffstats"
 	"github.com/nwverse/persona/server/internal/assistant/healthtell"
 	"github.com/nwverse/persona/server/internal/assistant/hometerm"
@@ -1582,7 +1583,7 @@ func (s *Service) broadcastEvent(ctx context.Context, ev any) {
 func (s *Service) publish(ctx context.Context) { s.publishSnapshot(ctx, true) }
 
 func (s *Service) publishSnapshot(ctx context.Context, directions bool) {
-	s.seedFleetSessionViews(ctx)
+	s.seedFleetSessionViews(fleetinventory.WithDeferredSeedTagRefresh(ctx))
 	// A first load of the to-dos or the work writes, and a write publishes: it runs here, never under pubMu.build.
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		s.logf("assistant: snapshot: to-dos: %v", err)
@@ -1597,6 +1598,9 @@ func (s *Service) publishSnapshot(ctx context.Context, directions bool) {
 	finishFleet := s.fleetKeepSnapshot(snap)
 	if finishFleet != nil {
 		snap.Interactions = nil
+	} else if s.fleetOn() {
+		// A stale sequence skips the fleet update, but the seed may still have marked machines for refresh.
+		finishFleet = s.refreshUnknownTagMachines
 	}
 	if directions {
 		s.directionTreeSoon()

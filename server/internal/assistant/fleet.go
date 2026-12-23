@@ -207,11 +207,12 @@ type fleetReport struct {
 	completed    map[[2]string]TodoLink
 	originWork   map[string]proto.WorkState // origin conversation -> its todo-only work counts
 	quiet        map[[2]string]bool
-	marks        map[[2]string][]string  // conversation → the channels its messages came from, newest first
-	turns        map[[2]string]time.Time // conversation → when a channel's turn in it was answered (zero: followed now)
-	inbox        map[string]bool         // the inbox agents' conversations
-	tasks        []TaskView              // the scheduled tasks (nil: not read yet)
-	profile      *Profile                // its settings as the hub's features need them (nil: not read yet)
+	marks        map[[2]string][]string            // conversation → the channels its messages came from, newest first
+	turns        map[[2]string]time.Time           // conversation → when a channel's turn in it was answered (zero: followed now)
+	inbox        map[string]bool                   // the inbox agents' conversations
+	tasks        []TaskView                        // the scheduled tasks (nil: not read yet)
+	profile      *Profile                          // its settings as the hub's features need them (nil: not read yet)
+	unknownTags  fleetinventory.UnknownTagMachines // machines needing authoritative tag republish (#38511)
 }
 
 // fleetStore is what of the store the fleet keeps (db.DB); a store without it keeps nothing.

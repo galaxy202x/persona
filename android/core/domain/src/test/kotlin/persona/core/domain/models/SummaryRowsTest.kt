@@ -1,15 +1,26 @@
 package persona.core.domain.models
 
+import java.lang.reflect.Modifier
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import persona.core.contracts.BackgroundTask
+import persona.core.contracts.JsonCodec
+import persona.core.contracts.ListeningPort
 import persona.core.contracts.ModelPick
+import persona.core.contracts.ModelRefusal
+import persona.core.contracts.ModelRestore
 import persona.core.contracts.PendingSwitch
+import persona.core.contracts.ServiceTier
 import persona.core.contracts.Session
 import persona.core.contracts.SessionCompaction
+import persona.core.contracts.Subagent
 import persona.core.contracts.UndeliveredMessage
+import persona.core.contracts.Workflow
 import persona.core.domain.sort.ownQueued
 
 /**
@@ -181,5 +192,214 @@ class SummaryRowsTest {
         assertNull(completeCleared.queued)
         assertNull(completeCleared.queuedRelayed)
         assertEquals(0, completeCleared.ownQueued)
+    }
+
+    @Test fun summaryRowPreservesTagsWhenOmittedAndUpdatesWhenCarried() {
+        val old = full.copy(tags = listOf("work", "urgent"))
+
+        // Older hubs omit tags on summary rows; keep the conversation's existing tags so sidebar groups never flicker (#38511).
+        val omitted = Session(machineId = "mac", sessionId = "c1", assistant = true, waiting = false)
+            .keepingDetails(old)
+        assertEquals(listOf("work", "urgent"), omitted.tags)
+
+        // Newer hubs carry tags on summary rows; the summary's own tags win.
+        val updated = Session(machineId = "mac", sessionId = "c1", assistant = true, waiting = false, tags = listOf("release"))
+            .keepingDetails(old)
+        assertEquals(listOf("release"), updated.tags)
+
+        // An explicit empty tag list on a summary row clears the prior tags.
+        val clearedInSummary = Session(machineId = "mac", sessionId = "c1", assistant = true, waiting = false, tags = emptyList())
+            .keepingDetails(old)
+        assertEquals(emptyList<String>(), clearedInSummary.tags)
+
+        // A complete row clears tags when omitted.
+        val clearedComplete = Session(machineId = "mac", sessionId = "c1", assistant = true)
+            .keepingDetails(old)
+        assertNull(clearedComplete.tags)
+
+        // Wire-decoded summary rows: clearing the last tag on another client arrives as "tags":[] and clears cached
+        // tags without resurrection; a legacy hub omitting "tags" decodes null and preserves cached tags (#38511).
+        val decodedCleared = JsonCodec.decodeFromString(
+            Session.serializer(),
+            """{"machine_id":"mac","session_id":"c1","assistant":true,"waiting":false,"tags":[]}""",
+        ).keepingDetails(old)
+        assertEquals(emptyList<String>(), decodedCleared.tags)
+
+        val decodedLegacyOmitted = JsonCodec.decodeFromString(
+            Session.serializer(),
+            """{"machine_id":"mac","session_id":"c1","assistant":true,"waiting":false}""",
+        ).keepingDetails(old)
+        assertEquals(listOf("work", "urgent"), decodedLegacyOmitted.tags)
+
+        val decodedUpdated = JsonCodec.decodeFromString(
+            Session.serializer(),
+            """{"machine_id":"mac","session_id":"c1","assistant":true,"waiting":false,"tags":["release"]}""",
+        ).keepingDetails(old)
+        assertEquals(listOf("release"), decodedUpdated.tags)
+    }
+
+    @Test fun summaryRowPreservesChannelsAndGuestWithoutRevivingClearedCompleteRow() {
+        val old = full.copy(channels = listOf("feishu", "wechat"), guest = true)
+
+        val omitted = Session(machineId = "mac", sessionId = "c1", assistant = true, waiting = false)
+            .keepingDetails(old)
+        assertEquals(listOf("feishu", "wechat"), omitted.channels)
+        assertTrue(omitted.guest)
+
+        val updatedChannels = Session(machineId = "mac", sessionId = "c1", assistant = true, waiting = false,
+            channels = listOf("wechat")).keepingDetails(old)
+        assertEquals(listOf("wechat"), updatedChannels.channels)
+
+        val completeCleared = Session(machineId = "mac", sessionId = "c1", assistant = true)
+            .keepingDetails(old)
+        assertEquals(emptyList<String>(), completeCleared.channels)
+        assertFalse(completeCleared.guest)
+    }
+
+    @Test fun everySessionFieldIsExplicitlyClassifiedForKeepingDetails() {
+        // Every instance field on Session must be explicitly classified as either preserved from the held row when
+        // omitted on a summary row, or taken directly from the summary row (preventing silent field drops, #38511).
+        val preservedFromOld = setOf(
+            "launcher",
+            "requestedModel",
+            "permissionMode",
+            "bypassAvailable",
+            "effort",
+            "efforts",
+            "serviceTier",
+            "serviceTiers",
+            "ultracode",
+            "background",
+            "subagents",
+            "workflows",
+            "queued",
+            "queuedRelayed",
+            "withdrawnQueuedIds",
+            "ports",
+            "suggestion",
+            "suggestionRisky",
+            "codexRoute",
+            "codexRouteNote",
+            "runtime",
+            "runtimeFallback",
+            "modelFallback",
+            "modelRestore",
+            "compaction",
+            "asks",
+            "pendingSwitch",
+            "startErrorCode",
+            "startErrorArgs",
+            "undelivered",
+            "tags",
+            "channels",
+            "guest",
+        )
+        val takenFromSummary = setOf(
+            // Identity, ownership, host, and capabilities
+            "machineId", "sessionId", "manager", "executionMachineId", "host", "driver",
+            "capabilities", "attached", "canFork", "startedByPersona", "assistant",
+            "hiddenByDirectory", "archived", "archiveChangedAt", "archiveSource", "deleted",
+            "space", "origin", "originRef", "openedBy", "readOnlyReason",
+            // Display, workspace, and grouping
+            "title", "cwd", "workspaceCwd", "repoRoot", "worktree", "branch",
+            "agent", "agentLabelHint", "agentSurface", "agentName",
+            "spaceKind", "spaceId", "spaceName", "spaceIndex", "spaceRole",
+            "slotId", "slotName", "slotIndex", "paneId", "paneIndex", "tabId", "workspaceId",
+            // Source and session hierarchy
+            "sourceKind", "sourceThreadId", "sourceInstanceId",
+            "parentThreadId", "parentSessionId", "parentMachineId", "rootSessionId",
+            "isSubagent", "agentIntroduced", "askingParentSessionId",
+            "foldedUnder", "foldedUnderMachineId", "a2aTaskId", "subagentOrigin",
+            "foldedAs", "foldedSide", "children", "parentAgentId", "startedAt", "engineHistory",
+            // State, freshness, errors, and progress
+            "status", "state", "view", "updatedAt", "stateSince", "seenAt",
+            "lastText", "activity", "activityAt", "rev", "pendingInteractions",
+            "awaitsReply", "backgroundWorking", "backgroundWaiting",
+            "starting", "awaitingFirstMessage", "quiet", "bypassPending", "autoDegraded",
+            "startError",
+            "turnError", "turnErrorKind", "turnErrorCode", "turnErrorResetsAt", "turnErrorResumes",
+            // Model, context, and bounded task summaries
+            "model", "modelPick", "contextTokens", "contextWindow",
+            "work", "todo", "plan", "goal", "loop",
+            // Summary-only scalar fields
+            "waiting", "backgroundCountHint", "runningSubagents", "runningWorkflowsCount",
+            "backgroundTasksCount", "workflowProgress",
+            // Deliberately not inherited from old on summary rows to avoid stale/ghost transient state
+            "backgroundEnded", "ultracodeNote", "ultracodePending", "ultracodeLostAt",
+            "attentionReason", "failureReason", "externalUrl",
+            "switching", "pendingInput",
+        )
+
+        val instanceFields = Session::class.java.declaredFields
+            .filterNot { Modifier.isStatic(it.modifiers) || it.isSynthetic }
+        val fieldByName = instanceFields.associateBy { it.name }
+        val actualFields = fieldByName.keys
+
+        val overlap = preservedFromOld intersect takenFromSummary
+        assertTrue("Session fields classified in both sets: $overlap", overlap.isEmpty())
+        val unclassified = actualFields - (preservedFromOld + takenFromSummary)
+        assertTrue(
+            "Unclassified Session fields (decide whether keepingDetails preserves them): $unclassified",
+            unclassified.isEmpty(),
+        )
+        val stale = (preservedFromOld + takenFromSummary) - actualFields
+        assertTrue("Stale Session fields in classification: $stale", stale.isEmpty())
+
+        // Behavioral verification: every field in preservedFromOld is actually retained when a summary row omits it.
+        val oldWithAllPreserved = Session(
+            machineId = "mac",
+            sessionId = "c1",
+            assistant = true,
+            launcher = "team",
+            requestedModel = "sonnet",
+            permissionMode = "plan",
+            bypassAvailable = true,
+            effort = "high",
+            efforts = listOf("low", "high"),
+            serviceTier = "priority",
+            serviceTiers = listOf(ServiceTier("priority", "Fast")),
+            ultracode = true,
+            background = listOf(BackgroundTask(id = "bg1", kind = "shell")),
+            subagents = listOf(Subagent(id = "sub1", running = true)),
+            workflows = listOf(Workflow(taskId = "wf1", running = true)),
+            queued = listOf("queued-1"),
+            queuedRelayed = 1,
+            withdrawnQueuedIds = listOf("msg-1"),
+            ports = listOf(ListeningPort(port = 3000)),
+            suggestion = "Next step",
+            suggestionRisky = true,
+            codexRoute = "terminal",
+            codexRouteNote = "attached",
+            runtime = "agentsdk",
+            runtimeFallback = "cli",
+            modelFallback = ModelRefusal(subtype = "model_refusal_fallback"),
+            modelRestore = ModelRestore(state = "next_start"),
+            compaction = SessionCompaction(state = "done"),
+            asks = "Proceed?",
+            pendingSwitch = PendingSwitch(launcher = "work"),
+            startError = "Launcher missing",
+            startErrorCode = "launcher_missing",
+            startErrorArgs = mapOf("launcher" to "team"),
+            undelivered = listOf(UndeliveredMessage(id = "u1", text = "hi", at = "2026-12-22T10:00:00Z", state = "waiting")),
+            tags = listOf("work"),
+            channels = listOf("feishu"),
+            guest = true,
+        )
+        val summary = Session(
+            machineId = "mac",
+            sessionId = "c1",
+            assistant = true,
+            waiting = false,
+            startError = oldWithAllPreserved.startError,
+        )
+        val merged = summary.keepingDetails(oldWithAllPreserved)
+        for (name in preservedFromOld) {
+            val field = fieldByName.getValue(name).apply { isAccessible = true }
+            val oldValue = field.get(oldWithAllPreserved)
+            val summaryValue = field.get(summary)
+            val mergedValue = field.get(merged)
+            assertNotEquals("Fixture must set a non-default value for Session.$name", summaryValue, oldValue)
+            assertEquals("keepingDetails must preserve Session.$name from old when omitted on summary", oldValue, mergedValue)
+        }
     }
 }

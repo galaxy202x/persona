@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -286,7 +287,7 @@ func newIntegrationServiceWith(t *testing.T, opts integrationOptions) (*assistan
 	if opts.beforeStart != nil {
 		opts.beforeStart(store)
 	}
-	devs := &integrationDevices{sessions: opts.sessions}
+	devs := &integrationDevices{sessions: slices.Clone(opts.sessions)}
 	assistantCwd := identity.StateDirOn("/home/example", "", identity.AssistantDirName(assistantwire.AssistantID))
 	for i := range devs.sessions {
 		devs.sessions[i].MachineID = "server"

@@ -3,6 +3,7 @@ package sessionlist
 import (
 	"encoding/json"
 	"encoding/json/jsontext"
+	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -115,7 +116,7 @@ func RuntimeSummary(s proto.Session) runtimeRowSummary {
 		ParentSpaceID: s.ParentSpaceID, SlotID: s.SlotID, SlotName: s.SlotName, SlotIndex: s.SlotIndex, PaneIndex: s.PaneIndex,
 		WorkspaceID: s.WorkspaceID, TabID: s.TabID, PaneID: s.PaneID,
 		Assistant: s.Assistant, Archived: s.Archived, ArchiveChangedAt: s.ArchiveChangedAt, Space: s.Space, ModelPick: s.ModelPick,
-		Starting: s.Starting, StartError: proto.BoundedListText(s.StartError, proto.ListStartErrorLimit(s)), StartedByPersona: s.StartedByPersona,
+		Starting: s.Starting, AwaitingFirstMessage: s.AwaitingFirstMessage, StartError: proto.BoundedListText(s.StartError, proto.ListStartErrorLimit(s)), StartedByPersona: s.StartedByPersona,
 		StartErrorCode: s.StartErrorCode, StartErrorArgs: s.StartErrorArgs,
 		ReadOnlyReason: proto.BoundedListText(s.ReadOnlyReason, 180), Origin: s.Origin, OriginRef: s.OriginRef, OpenedBy: s.OpenedBy,
 		TurnError: proto.BoundedListText(s.TurnError, 180), TurnErrorKind: s.TurnErrorKind, TurnErrorCode: s.TurnErrorCode,
@@ -135,6 +136,15 @@ func RuntimeSummary(s proto.Session) runtimeRowSummary {
 		hierarchy.ContextSampleAt = time.Time{}
 		hierarchy.OutputTokens = 0
 		out.Hierarchy = &hierarchy
+	}
+	if s.Tags != nil {
+		// Preserve non-nil empty slices as "tags":[] so clients merging summary rows clear removed tags instead of
+		// retaining cached ones, while nil stays omitted for legacy or unknown rows (#38511).
+		tags := []string{}
+		if len(*s.Tags) > 0 {
+			tags = slices.Clone(*s.Tags)
+		}
+		out.Tags = &tags
 	}
 	out.SetPendingChanges(nil, s.PendingModelValue())
 	if mode, failed := s.PendingPermission(); mode != "" {

@@ -3,6 +3,8 @@ package sessionlist
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -364,6 +366,272 @@ func TestRuntimeSummaryKeepsPermissionTargetSeparate(t *testing.T) {
 	for _, fragment := range []string{`"permission_mode":"bypassPermissions"`, `"pending_permission_mode":"default"`, `"permission_change_failed":true`, `"pending_model":`, `"pending_interactions":1`} {
 		if err != nil || !strings.Contains(string(b), fragment) {
 			t.Fatalf("missing %s: %s %v", fragment, b, err)
+		}
+	}
+}
+
+// Summary rows carry assistant conversation tags cloned away from the source row so sidebar refreshes never drop
+// tags or alias the underlying slice (#38511). Non-nil empty slices stay explicit ("tags":[]) so clients clear
+// removed tags instead of resurrecting cached ones, while nil stays omitted for legacy/unknown rows.
+func TestRuntimeSummaryKeepsAndClonesTags(t *testing.T) {
+	orig := []string{"work", "urgent"}
+	src := proto.Session{SessionID: "chat", Assistant: true, Tags: &orig}
+	got := RuntimeSummary(src)
+	if got.Tags == nil || !slices.Equal(*got.Tags, []string{"work", "urgent"}) {
+		t.Fatalf("summary tags = %v, want [work urgent]", got.Tags)
+	}
+	if got.Tags == src.Tags {
+		t.Fatal("summary aliased source Tags pointer")
+	}
+	orig[0] = "mutated-source"
+	if (*got.Tags)[0] != "work" {
+		t.Fatalf("mutating source slice leaked into summary: %v", *got.Tags)
+	}
+	(*got.Tags)[1] = "mutated-summary"
+	if orig[1] != "urgent" {
+		t.Fatalf("mutating summary slice leaked into source: %v", orig)
+	}
+
+	wireTags := []string{"work", "urgent"}
+	raw, err := json.Marshal(RuntimeSummary(proto.Session{SessionID: "chat", Assistant: true, Tags: &wireTags}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"tags":["work","urgent"]`) {
+		t.Fatalf("summary wire missing tags: %s", raw)
+	}
+
+	// Nil Tags (unknown / legacy manager) stays omitted so clients preserve cached tags.
+	omitted := RuntimeSummary(proto.Session{SessionID: "chat", Assistant: true, Tags: nil})
+	if omitted.Tags != nil {
+		t.Fatalf("nil pointer: summary Tags = %v, want nil", omitted.Tags)
+	}
+	omittedWire, err := json.Marshal(omitted)
+	if err != nil {
+		t.Fatalf("nil pointer: marshal: %v", err)
+	}
+	if strings.Contains(string(omittedWire), `"tags"`) {
+		t.Fatalf("nil pointer: summary should omit tags: %s", omittedWire)
+	}
+
+	// Non-nil empty slices (known cleared tags) stay non-nil and encode as "tags":[] so clients clear cached tags.
+	var nilSlice []string
+	emptySlice := []string{}
+	for _, tc := range []struct {
+		name string
+		tags *[]string
+	}{
+		{"pointer to empty slice", &emptySlice},
+		{"pointer to nil slice", &nilSlice},
+	} {
+		row := RuntimeSummary(proto.Session{SessionID: "chat", Assistant: true, Tags: tc.tags})
+		if row.Tags == nil || *row.Tags == nil || len(*row.Tags) != 0 {
+			t.Fatalf("%s: summary Tags = %#v, want pointer to non-nil empty slice", tc.name, row.Tags)
+		}
+		if row.Tags == tc.tags {
+			t.Fatalf("%s: summary aliased source Tags pointer", tc.name)
+		}
+		b, err := json.Marshal(row)
+		if err != nil {
+			t.Fatalf("%s: marshal: %v", tc.name, err)
+		}
+		if !strings.Contains(string(b), `"tags":[]`) {
+			t.Fatalf("%s: summary should encode explicit empty tags: %s", tc.name, b)
+		}
+	}
+}
+
+func TestRuntimeSummaryKeepsAwaitingFirstMessage(t *testing.T) {
+	raw, err := json.Marshal(RuntimeSummary(proto.Session{AwaitingFirstMessage: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := fields["awaiting_first_message"]; !ok || got != true {
+		t.Fatalf("summary lost awaiting_first_message: %s", raw)
+	}
+	cleanRaw, err := json.Marshal(RuntimeSummary(proto.Session{AwaitingFirstMessage: false}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cleanFields map[string]any
+	if err := json.Unmarshal(cleanRaw, &cleanFields); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cleanFields["awaiting_first_message"]; ok {
+		t.Fatalf("summary should omit awaiting_first_message when false: %s", cleanRaw)
+	}
+}
+
+// Every field of proto.Session must be explicitly classified as either kept or intentionally omitted by
+// RuntimeSummary so newly added Session fields cannot be silently dropped on summary rows (#38511).
+func TestRuntimeSummaryClassifiesEverySessionField(t *testing.T) {
+	kept := map[string]bool{
+		// Identity, ownership, source, and ancestry
+		"Manager": true, "MachineID": true, "SessionID": true,
+		"SourceKind": true, "SourceThreadID": true, "SourceInstanceID": true,
+		"ParentThreadID": true, "ParentSessionID": true, "RootSessionID": true, "IsSubagent": true,
+		"Host": true, "Hierarchy": true,
+		// Display, workspace, and grouping
+		"Title": true, "Tags": true, "Cwd": true, "WorkspaceCwd": true, "RepoRoot": true, "Worktree": true, "Branch": true,
+		"Agent": true, "AgentLabel": true, "AgentName": true, "AgentSurface": true,
+		"SpaceKind": true, "SpaceID": true, "SpaceName": true, "SpaceIndex": true, "SpaceRole": true,
+		"ParentSpaceID": true, "SlotID": true, "SlotName": true, "SlotIndex": true, "PaneIndex": true,
+		"WorkspaceID": true, "TabID": true, "PaneID": true,
+		// Assistant, lifecycle, and capabilities
+		"Capabilities": true, "Attached": true, "CanFork": true, "StartedByPersona": true,
+		"Assistant": true, "Archived": true, "ArchiveChangedAt": true, "Space": true, "ModelPick": true,
+		"Origin": true, "OriginRef": true, "OpenedBy": true, "ReadOnlyReason": true,
+		// State, freshness, stalls, errors, and progress
+		"Status": true, "State": true, "UpdatedAt": true, "StateSince": true, "SeenAt": true,
+		"LastText": true, "Activity": true, "ActivityAt": true,
+		"AwaitsReply": true, "BackgroundWorking": true, "BackgroundWaiting": true,
+		"BackgroundStalledSince": true, "ForegroundStalledSince": true,
+		"Starting": true, "AwaitingFirstMessage": true,
+		"StartError": true, "StartErrorCode": true, "StartErrorArgs": true,
+		"TurnError": true, "TurnErrorKind": true, "TurnErrorCode": true,
+		"TurnErrorResetsAt": true, "TurnErrorResumes": true,
+		"PendingInteractions": true, "UnseenResult": true, "Rev": true, "Quiet": true,
+		"BypassPending": true, "AutoDegraded": true,
+		// Model, permission, effort, context, and bounded task summaries
+		"PermissionMode": true, "BypassAvailable": true,
+		"Model": true, "RequestedModel": true, "Effort": true, "Efforts": true, "PendingEffort": true, "EffortChangeFailed": true,
+		"SessionPending": true, // keeps PendingModel and PendingPermission; PendingSwitch is intentionally stripped
+		"ContextTokens":  true, "ContextWindow": true, "ContextRestartRecommended": true,
+		"Work": true, "Todo": true, "Plan": true, "Goal": true, "Loop": true,
+	}
+	omitted := map[string]bool{
+		// Task and runtime detail arrays (projected into scalar counts / WorkflowProgress / Waiting)
+		"Background": true, "Subagents": true, "Workflows": true,
+		// Chat-only configuration, modes, and composer details
+		"Launcher": true, "OffLauncher": true,
+		"ServiceTier": true, "ServiceTiers": true,
+		"Ultracode": true, "UltracodeNote": true, "UltracodePending": true, "UltracodeLostAt": true,
+		"CodexRoute": true, "CodexRouteNote": true, "Compaction": true,
+		"Queued": true, "QueuedRelayed": true, "Undelivered": true, "Ports": true,
+		"Suggestion": true, "SuggestionRisky": true, "Asks": true,
+		"ModelFallback": true, "ModelRestore": true, "AlsoOpenIn": true,
+		"Channels": true, "ToolLoop": true, "NativeArchive": true,
+		// Host-specific / uncontracted detail strings omitted from summary rows
+		"AttentionReason": true, "FailureReason": true, "ExternalURL": true,
+		// Hub/node provenance and internal flags
+		"TitleManual": true, "TitleSource": true, "NativeTurnVerified": true, "LogicalPlaceholder": true,
+		"WokeByTask": true, "AsksRead": true, "TurnErrorAfterWork": true,
+		"SpawnFrom": true, "Chat": true, "Topic": true, "Dispatched": true,
+	}
+
+	sessionType := reflect.TypeFor[proto.Session]()
+	actual := make(map[string]bool, sessionType.NumField())
+	for i := range sessionType.NumField() {
+		name := sessionType.Field(i).Name
+		actual[name] = true
+		inKept, inOmitted := kept[name], omitted[name]
+		switch {
+		case inKept && inOmitted:
+			t.Errorf("proto.Session.%s is classified in both kept and omitted", name)
+		case !inKept && !inOmitted:
+			t.Errorf("proto.Session.%s is unclassified; decide whether RuntimeSummary keeps or intentionally omits it", name)
+		}
+	}
+	for name := range kept {
+		if !actual[name] {
+			t.Errorf("kept list contains stale proto.Session field %q", name)
+		}
+	}
+	for name := range omitted {
+		if !actual[name] {
+			t.Errorf("omitted list contains stale proto.Session field %q", name)
+		}
+	}
+
+	var full proto.Session
+	populateNonZeroValue(reflect.ValueOf(&full).Elem(), map[reflect.Type]bool{})
+	got := RuntimeSummary(full)
+	inVal := reflect.ValueOf(full)
+	outVal := reflect.ValueOf(got.Session)
+
+	for i := range sessionType.NumField() {
+		name := sessionType.Field(i).Name
+		if inVal.Field(i).IsZero() {
+			t.Fatalf("test fixture left proto.Session.%s zero", name)
+		}
+		// SetPendingPermission clears legacy BypassPending when PendingPermissionMode is set; verified separately below.
+		if name == "BypassPending" {
+			continue
+		}
+		if kept[name] && outVal.Field(i).IsZero() {
+			t.Errorf("proto.Session.%s is classified as kept, but RuntimeSummary left it zero", name)
+		}
+		if omitted[name] && !outVal.Field(i).IsZero() {
+			t.Errorf("proto.Session.%s is classified as omitted, but RuntimeSummary copied it", name)
+		}
+	}
+	if mode, failed := got.PendingPermission(); got.PendingModelValue() == nil || got.PendingSwitchValue() != nil || mode != "x" || !failed {
+		t.Errorf("SessionPending projection = (model=%v, switch=%v, perm=%q/%v), want (non-nil, nil, \"x\"/true)",
+			got.PendingModelValue(), got.PendingSwitchValue(), mode, failed)
+	}
+	if !RuntimeSummary(proto.Session{BypassPending: true}).BypassPending {
+		t.Error("proto.Session.BypassPending is classified as kept, but RuntimeSummary left it false when PendingPermission is unset")
+	}
+}
+
+func populateNonZeroValue(v reflect.Value, active map[reflect.Type]bool) {
+	if !v.CanSet() {
+		return
+	}
+	t := v.Type()
+	if t == reflect.TypeFor[time.Time]() {
+		v.Set(reflect.ValueOf(time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)))
+		return
+	}
+	switch v.Kind() {
+	case reflect.Bool:
+		v.SetBool(true)
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		v.SetInt(1)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		v.SetUint(1)
+	case reflect.Float32, reflect.Float64:
+		v.SetFloat(1)
+	case reflect.String:
+		v.SetString("x")
+	case reflect.Pointer:
+		if active[t.Elem()] {
+			return
+		}
+		elem := reflect.New(t.Elem())
+		populateNonZeroValue(elem.Elem(), active)
+		v.Set(elem)
+	case reflect.Slice:
+		if active[t.Elem()] {
+			return
+		}
+		s := reflect.MakeSlice(t, 1, 1)
+		populateNonZeroValue(s.Index(0), active)
+		v.Set(s)
+	case reflect.Array:
+		for i := range v.Len() {
+			populateNonZeroValue(v.Index(i), active)
+		}
+	case reflect.Map:
+		m := reflect.MakeMap(t)
+		k := reflect.New(t.Key()).Elem()
+		val := reflect.New(t.Elem()).Elem()
+		populateNonZeroValue(k, active)
+		populateNonZeroValue(val, active)
+		m.SetMapIndex(k, val)
+		v.Set(m)
+	case reflect.Struct:
+		if active[t] {
+			return
+		}
+		active[t] = true
+		defer delete(active, t)
+		for i := range v.NumField() {
+			populateNonZeroValue(v.Field(i), active)
 		}
 	}
 }

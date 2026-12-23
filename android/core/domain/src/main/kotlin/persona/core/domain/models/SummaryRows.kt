@@ -45,5 +45,8 @@ fun Session.keepingDetails(old: Session?): Session {
         startErrorCode = startErrorCode ?: old.startErrorCode.takeIf { startError == old.startError },
         startErrorArgs = if (startErrorCode != null) startErrorArgs else old.startErrorArgs.takeIf { startError == old.startError },
         undelivered = undelivered ?: old.undelivered,
+        tags = tags ?: old.tags,
+        channels = channels.ifEmpty { old.channels },
+        guest = guest || old.guest,
     )
 }
