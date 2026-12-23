@@ -104,7 +104,9 @@ fun effectiveTodoView(todo: Todo, view: TodoSummary, nowMs: Long): TodoSummary? 
                 (view.steps?.total ?: 0) > 0 ||
                 asks.any { it.id.startsWith("step:") }
             if (isStepRollup || asks.count { it.kind == "retry" } > 1) {
-                null
+                // Retain the raw NeedsYou projection until the authoritative hub refresh arrives: returning null
+                // would drop to legacy fallback and lose rolled-up child-step asks in NeedsYou.
+                view
             } else {
                 val remainingAsks = asks.filterNot { it.kind == "retry" }
                 if (remainingAsks.isNotEmpty()) {

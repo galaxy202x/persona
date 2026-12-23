@@ -397,7 +397,8 @@ class AssistantLinesTest {
         assertEquals(TaskState.NeedsYou, TaskState.of(expiringStandaloneFailedStart, listOf(AgentState.Unread), nowMs = beforeExpiry))
         assertEquals(TaskState.Unread, TaskState.of(expiringStandaloneFailedStart, listOf(AgentState.Unread), nowMs = atExpiry))
 
-        // Parent with its own valid retry (expires later) plus an earlier-expiring step retry: must fall back to null.
+        // Parent with its own valid retry (expires later) plus an earlier-expiring step retry: retain raw NeedsYou
+        // projection until the authoritative hub refresh arrives (while hasExpiredTodoView still triggers refresh).
         val parentAndStepRetries = base.copy(
             view = TodoSummary(
                 phase = TodoPhase.NeedsYou,
@@ -410,10 +411,12 @@ class AssistantLinesTest {
                 ),
             ),
         )
-        assertNull(effectiveTodoView(parentAndStepRetries, parentAndStepRetries.view!!, atExpiry))
+        assertEquals(parentAndStepRetries.view, effectiveTodoView(parentAndStepRetries, parentAndStepRetries.view!!, atExpiry))
+        assertTrue(hasExpiredTodoView(listOf(parentAndStepRetries), atExpiry))
+        assertEquals(TaskState.NeedsYou, TaskState.of(parentAndStepRetries, emptyList(), nowMs = atExpiry))
 
-        // Parent without its own retry ask whose step retry expires at next_change_at: must fall back to null rather
-        // than locally demoting the parent row to Todo/Rest.
+        // Parent without its own retry ask whose step retry expires at next_change_at: retain NeedsYou rather than
+        // dropping to legacy fallback (which would lose rolled-up asks and fall back to Working/NotStarted).
         val parentWithoutOwnRetryStepExpiring = base.copy(
             view = TodoSummary(
                 phase = TodoPhase.NeedsYou,
@@ -425,9 +428,15 @@ class AssistantLinesTest {
                 ),
             ),
         )
-        assertNull(effectiveTodoView(parentWithoutOwnRetryStepExpiring, parentWithoutOwnRetryStepExpiring.view!!, atExpiry))
+        assertEquals(
+            parentWithoutOwnRetryStepExpiring.view,
+            effectiveTodoView(parentWithoutOwnRetryStepExpiring, parentWithoutOwnRetryStepExpiring.view!!, atExpiry),
+        )
+        assertTrue(hasExpiredTodoView(listOf(parentWithoutOwnRetryStepExpiring), atExpiry))
+        assertEquals(TaskState.NeedsYou, TaskState.of(parentWithoutOwnRetryStepExpiring, listOf(AgentState.Working), nowMs = atExpiry))
+        assertEquals(TaskState.NeedsYou, TaskState.of(parentWithoutOwnRetryStepExpiring, emptyList(), nowMs = atExpiry))
 
-        // Step-rolled-up row with both a step retry and a sibling step decision: also defers to hub refresh.
+        // Step-rolled-up row with both a step retry and a sibling step decision: also retains NeedsYou until refresh.
         val siblingDecisionAsk = OwnerAsk(id = "step:b/todo:decision@$round", kind = "decision", home = "todo", round = round)
         val expiringStepAWithPendingStepB = base.copy(
             view = TodoSummary(
@@ -441,7 +450,11 @@ class AssistantLinesTest {
                 ),
             ),
         )
-        assertNull(effectiveTodoView(expiringStepAWithPendingStepB, expiringStepAWithPendingStepB.view!!, atExpiry))
+        assertEquals(
+            expiringStepAWithPendingStepB.view,
+            effectiveTodoView(expiringStepAWithPendingStepB, expiringStepAWithPendingStepB.view!!, atExpiry),
+        )
+        assertEquals(TaskState.NeedsYou, TaskState.of(expiringStepAWithPendingStepB, listOf(AgentState.Working), nowMs = atExpiry))
 
         // An open parked task with an owner ask still needs the owner.
         val parkedWithAsk = base.copy(ask = decideAsk, supervision = Supervision(supervisor = "main", state = "parked"))

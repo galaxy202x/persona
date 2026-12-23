@@ -911,23 +911,24 @@ private fun InterruptedReceipt(item: FeedItem, host: AssistantTaskHost, todos: L
     val pendingCards = remember(host.pending) { indexPendingCards(host.pending) }
     val loadedByKey = host.tasks.loadedSessionsByKey(host.sessions)
     val agents = todo?.let { host.tasks.agentsOf(it, loadedByKey) }.orEmpty()
-    val state = todo?.let { host.tasks.stateOfAgents(it, agents, host.pending) }
+    val todoState = todo?.let { host.tasks.stateOfAgents(it, agents, host.pending) }
     val stillInterrupted = todo != null && host.tasks.isInterruptedAgents(todo, agents, host.pending)
-    when (val mode = interruptedReceiptMode(item, todo, state, stillInterrupted, agents, loadedByKey, pendingCards)) {
-        InterruptedReceiptMode.Finished, InterruptedReceiptMode.Resumed -> {
-            if (todo != null) {
-                val finished = mode == InterruptedReceiptMode.Finished
-                Row(Modifier.clip(PersonaTheme.shapes.controlShape).clickable { openTask(host, todo) }.padding(vertical = Tokens.Space.xs),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
-                    JIcon(if (finished) PhIcons.Check else PhIcons.ArrowClockwise, decorative = true, size = Tokens.Space.m,
-                        tint = PersonaTheme.palette.ink2)
-                    Text(stringResource(if (finished) R.string.chat_tasks_finished_line else R.string.chat_tasks_resumed_line, title), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis)
-                }
-                return
-            }
+    val mode = interruptedReceiptMode(item, todo, todoState, stillInterrupted, agents, loadedByKey, pendingCards)
+    val state = when (mode) {
+        InterruptedReceiptMode.Finished -> TaskState.Done
+        InterruptedReceiptMode.Resumed -> TaskState.Working
+        InterruptedReceiptMode.Open -> TaskState.Interrupted
+    }
+    val pendingSilent = mode == InterruptedReceiptMode.Open && item.field("cause") in silentCauses
+    if (todo != null && state != TaskState.Interrupted && !pendingSilent) {
+        Row(Modifier.clip(PersonaTheme.shapes.controlShape).clickable { openTask(host, todo) }.padding(vertical = Tokens.Space.xs),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+            JIcon(if (state == TaskState.Done) PhIcons.Check else PhIcons.ArrowClockwise, decorative = true, size = Tokens.Space.m,
+                tint = PersonaTheme.palette.ink2)
+            Text(stringResource(if (state == TaskState.Done) R.string.chat_tasks_finished_line else R.string.chat_tasks_resumed_line, title), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
         }
-        InterruptedReceiptMode.Open -> Unit
+        return
     }
     val busy by host.tasks.busy.collectAsStateWithLifecycle()
     val lead = todo?.let { host.tasks.leadOfAgents(agents, host.pending) }
