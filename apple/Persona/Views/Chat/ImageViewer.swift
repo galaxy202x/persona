@@ -42,8 +42,11 @@ struct ViewerImage: Identifiable, Hashable {
     var title: String?
     var detail: String?
     var id: String {
-        if let download { return "download:" + download.machineRef.path + ":" + (download.cwd ?? "") + ":" + download.path }
-        return payload?.identity ?? file.map { "file:" + $0.id } ?? url.map { group.isEmpty ? "url:" + $0 : "url:" + group + ":" + $0 } ?? ""
+        if let download { return "download:\(download.machineRef.path):\(download.cwd ?? ""):\(download.path)" }
+        if let identity = payload?.identity { return identity }
+        if let file { return "file:\(file.id)" }
+        if let url { return group.isEmpty ? "url:\(url)" : "url:\(group):\(url)" }
+        return ""
     }
 
     /// Width × height in pixels when known before decoding.
