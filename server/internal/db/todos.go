@@ -1322,8 +1322,8 @@ func (d *DB) CancelTodo(ctx context.Context, id, reason string, expectedVersion 
 }
 
 // CancelTodoGuarded cancels id inside a transaction and runs guard after locking the todo row and checking
-// expectedVersion and concern state, passing the locked row and its live in-transaction decisions.
-func (d *DB) CancelTodoGuarded(ctx context.Context, id, reason string, expectedVersion *int64, updatedAt time.Time, guard func(ctx context.Context, cur TodoRow, decisions []TodoDecisionRow) error) (*TodoRow, error) {
+// expectedVersion and concern state, passing the locked row, its live supervision row, and its live decisions.
+func (d *DB) CancelTodoGuarded(ctx context.Context, id, reason string, expectedVersion *int64, updatedAt time.Time, guard func(ctx context.Context, cur TodoRow, sup *TodoSupervisionRow, decisions []TodoDecisionRow) error) (*TodoRow, error) {
 	var row *TodoRow
 	err := d.Transaction(ctx, func(tx pgx.Tx) error {
 		var err error
@@ -1342,7 +1342,7 @@ func CancelTodoTx(ctx context.Context, tx pgx.Tx, id, reason string, expectedVer
 }
 
 // CancelTodoTxGuarded performs a guarded FSM cancellation inside tx, invoking guard after the row lock and CAS check.
-func CancelTodoTxGuarded(ctx context.Context, tx pgx.Tx, id, reason string, expectedVersion *int64, updatedAt time.Time, machine TodoStateMachine, guard func(ctx context.Context, cur TodoRow, decisions []TodoDecisionRow) error) (*TodoRow, error) {
+func CancelTodoTxGuarded(ctx context.Context, tx pgx.Tx, id, reason string, expectedVersion *int64, updatedAt time.Time, machine TodoStateMachine, guard func(ctx context.Context, cur TodoRow, sup *TodoSupervisionRow, decisions []TodoDecisionRow) error) (*TodoRow, error) {
 	reason = strings.TrimSpace(reason)
 	if utf8.RuneCountInString(reason) > MaxTodoWaitingOnLen {
 		return nil, assistantwire.ErrTodoCancelReasonTooLong
@@ -1369,7 +1369,15 @@ func CancelTodoTxGuarded(ctx context.Context, tx pgx.Tx, id, reason string, expe
 		if err != nil {
 			return nil, err
 		}
-		if err := guard(ctx, *cur, decisions); err != nil {
+		supRow, hasSup, err := GetTodoSupervisionTx(ctx, tx, id)
+		if err != nil {
+			return nil, err
+		}
+		var sup *TodoSupervisionRow
+		if hasSup {
+			sup = &supRow
+		}
+		if err := guard(ctx, *cur, sup, decisions); err != nil {
 			return nil, err
 		}
 	}

@@ -298,4 +298,9 @@ func TestCheckCancelCASChecksPersistedVersionForSmallerAndLargerMismatch(t *test
 	if err := lifecycleapi.CheckCancelCAS(context.Background(), st, "t1", &okVer, 2); err != nil {
 		t.Fatalf("matching version rejected: %v", err)
 	}
+	// Memory lags DB (memory=2, persisted=3): expected=2 must still hit persisted version_conflict.
+	st.row.StateRevision = 3
+	if err := lifecycleapi.CheckCancelCAS(context.Background(), st, "t1", &okVer, 2); err == nil || !strings.Contains(err.Error(), "version") {
+		t.Fatalf("expected persisted version conflict when memory lags DB, got %v", err)
+	}
 }

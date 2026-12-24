@@ -319,6 +319,8 @@ export interface Todo {
   view?: TodoSummary;
   /** Server close blocker carried on Core Task summaries and details (schema/wire/task-core.schema.json). */
   close_guard?: TodoCloseGuard;
+  /** Whether this list row came from a server/hub that authoritatively projects `close_guard`. Never on the wire. */
+  close_guard_known?: boolean;
   /** Server-computed weakest-link Target Repo delivery gate summary, populated only when todos_v2 === true (#15699). */
   repo_gate?: TodoRepoGate;
   /** Active persistent blocker edges blocking this to-do, populated only when todos_v2 === true (#16135, #16138). */

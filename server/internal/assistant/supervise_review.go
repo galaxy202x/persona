@@ -1059,6 +1059,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 					closing.expected.CheckTx = taskapp.AutoReviewAcceptTxCheck(ownerDecisionID, t.ID, t.CreatedAt, t.ReopenedAt, autoTargetReviewStartedAt, string(autoTargetReviewID), autoTargetReviewRound, autoTargetTaskRound)
 				}
 			}
+			if verdict == reviewCancelled && closing != nil {
+				closing.expected.CheckTx = s.chainCancelHandoffTxCheck(closing.expected.CheckTx, t)
+			}
 			if verdict == reviewAccepted && v.ResumedAt != nil && (stillStopped == nil || !stillStopped()) {
 				// Re-read under the write boundary's completionMu so a turn start
 				// that landed after the pre-check is observed before committing (#33827 P1).

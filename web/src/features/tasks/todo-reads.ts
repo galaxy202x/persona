@@ -282,7 +282,9 @@ export function todoWithDetail(row: Todo | undefined, detail: Snapshot<Todo | nu
   // a card whose version moved is about to be read again: until then the list's row is the newer one
   const reread = !!row.card_version && row.card_version !== full.card_version;
   if (!detail.loading && !detail.error && !rowIsNewer && !reread) return full;
-  if (row.notes !== undefined) return rowIsNewer ? row : { ...row, supervision: full.supervision };
+  const listCloseGuardAuthoritative = row.close_guard !== undefined || row.close_guard_known === true || row.view !== undefined;
+  const preservedCloseGuard = listCloseGuardAuthoritative ? {} : { close_guard: full.close_guard };
+  if (row.notes !== undefined) return rowIsNewer ? row : { ...row, ...preservedCloseGuard, supervision: full.supervision };
   return {
     ...row,
     manager: row.manager ?? full.manager,
@@ -290,6 +292,7 @@ export function todoWithDetail(row: Todo | undefined, detail: Snapshot<Todo | nu
     brief: full.brief ?? row.brief,
     lineage: full.lineage ?? row.lineage,
     planned_run: full.planned_run,
+    ...preservedCloseGuard,
     supervision: rowIsNewer ? mergeProjectedSupervision(row.supervision, full.supervision) : full.supervision,
   };
 }

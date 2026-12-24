@@ -45,6 +45,7 @@ func List(w http.ResponseWriter, request *http.Request, page assistantwire.TaskP
 	// ignores the parameter returns the default-pure set without the marker, in
 	// which case the merged answer stays unmarked so the reader falls back.
 	ownerRowsHonored := page.OwnerRows()
+	closeGuardHonored := len(answers) > 0
 	for _, reply := range answers {
 		if reply.Status >= http.StatusMultipleChoices && reply.Status != http.StatusNotModified {
 			maps.Copy(w.Header(), reply.Header)
@@ -54,6 +55,9 @@ func List(w http.ResponseWriter, request *http.Request, page assistantwire.TaskP
 		}
 		if page.OwnerRows() && http.Header(reply.Header).Get(assistantwire.TaskOwnerRowsHeader) != "1" {
 			ownerRowsHonored = false
+		}
+		if http.Header(reply.Header).Get(assistantwire.TaskCloseGuardHeader) != "1" {
+			closeGuardHonored = false
 		}
 		var list assistantwire.WaitingCardList
 		if reply.Status != http.StatusOK || json.Unmarshal(reply.Body, &list) != nil || list.Tasks == nil {
@@ -74,6 +78,9 @@ func List(w http.ResponseWriter, request *http.Request, page assistantwire.TaskP
 	result.Cards = assistantwire.CardsOf(result.Tasks, result.Cards)
 	if ownerRowsHonored {
 		w.Header().Set(assistantwire.TaskOwnerRowsHeader, "1")
+	}
+	if closeGuardHonored {
+		w.Header().Set(assistantwire.TaskCloseGuardHeader, "1")
 	}
 	raw, err := json.Marshal(result)
 	if err != nil {

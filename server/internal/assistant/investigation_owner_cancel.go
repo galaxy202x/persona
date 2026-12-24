@@ -12,9 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 )
 
-func ownerCancellationCard(d db.TodoDecisionRow) bool {
-	return lifecycleapi.OwnerCancellationCard(d, timeKeyLayout, askDecisionPrefix, decisionReceiptKey)
-}
+func ownerCancellationCard(d db.TodoDecisionRow) bool { return lifecycleapi.OwnerCancellationCard(d, timeKeyLayout, askDecisionPrefix, decisionReceiptKey) }
 
 // ownerCancellationDecision verifies an existing owner answer. The supervisor
 // supplies the exact decision it interprets as cancelling this follow-up; notes

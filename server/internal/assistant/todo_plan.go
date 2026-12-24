@@ -797,13 +797,15 @@ func (s *Service) cancelTodo(ctx context.Context, id, reason string, expectedVer
 		s.todos.writing.Unlock()
 		return Todo{}, db.ErrConcernUnreported
 	}
-	var cancelGuard func(context.Context, db.TodoRow, []db.TodoDecisionRow) error
+	var cancelGuard func(context.Context, db.TodoRow, *db.TodoSupervisionRow, []db.TodoDecisionRow) error
 	if !base.closedForGood() {
 		if err := s.receivedFindingsCancelError(ctx, base); err != nil {
 			s.todos.writing.Unlock()
 			return Todo{}, err
 		}
-		cancelGuard = lifecycleapi.WrapCancelDecisionGuard(id, func(gctx context.Context) error { return s.receivedFindingsCancelError(gctx, base) })
+		cancelGuard = lifecycleapi.WrapCancelDecisionGuard(id, func(gctx context.Context, cur db.TodoRow, sup *db.TodoSupervisionRow) error {
+			return s.receivedFindingsCancelError(gctx, refreshCancelTodo(base, cur, sup))
+		})
 	}
 	if ow != nil && ow.pending {
 		if err := ow.commit(ctx); err != nil {

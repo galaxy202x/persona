@@ -607,26 +607,23 @@ type CancelStore interface {
 	CancelTodo(ctx context.Context, id, reason string, expectedVersion *int64, updatedAt time.Time) (*db.TodoRow, error)
 }
 
-// CancelGuardedStore is the transactional cancel seam that re-runs guard under the DB row lock with live decisions.
+// CancelGuardedStore is the transactional cancel seam that re-runs guard under the DB row lock with live supervision and decisions.
 type CancelGuardedStore interface {
-	CancelTodoGuarded(ctx context.Context, id, reason string, expectedVersion *int64, updatedAt time.Time, guard func(ctx context.Context, cur db.TodoRow, decisions []db.TodoDecisionRow) error) (*db.TodoRow, error)
+	CancelTodoGuarded(ctx context.Context, id, reason string, expectedVersion *int64, updatedAt time.Time, guard func(ctx context.Context, cur db.TodoRow, sup *db.TodoSupervisionRow, decisions []db.TodoDecisionRow) error) (*db.TodoRow, error)
 }
 
 type todoVersionGetter interface {
 	GetTodo(ctx context.Context, id string) (*db.TodoRow, error)
 }
 
-// CheckCancelCAS validates expectedVersion before running cancel close guards or outside-decision withdrawal.
-// When expectedVersion differs from currentRevision (smaller or larger) and store supports GetTodo, it checks
-// the persisted revision so an erroneous expected_version returns version_conflict before close guards run.
+// CheckCancelCAS validates expectedVersion against the persisted revision whenever expectedVersion is supplied,
+// before running cancel close guards or outside-decision withdrawal, so version_conflict is never shadowed
+// even when in-memory state lags the database.
 func CheckCancelCAS(ctx context.Context, store any, id string, expectedVersion *int64, currentRevision int64) error {
 	if expectedVersion == nil {
 		return nil
 	}
 	if getter, ok := store.(todoVersionGetter); ok {
-		if *expectedVersion == currentRevision {
-			return nil
-		}
 		row, err := getter.GetTodo(ctx, id)
 		if err != nil {
 			return err
@@ -637,6 +634,42 @@ func CheckCancelCAS(ctx context.Context, store any, id string, expectedVersion *
 		return db.CheckExpectedVersion(expectedVersion, row.StateRevision)
 	}
 	return db.CheckExpectedVersion(expectedVersion, currentRevision)
+}
+
+// ChainReviewTxCheck composes two optional TodoReviewGuard.CheckTx callbacks in order.
+func ChainReviewTxCheck(prev, next func(context.Context, db.TodoReviewReads) error) func(context.Context, db.TodoReviewReads) error {
+	if prev == nil {
+		return next
+	}
+	if next == nil {
+		return prev
+	}
+	return func(ctx context.Context, reads db.TodoReviewReads) error {
+		if err := prev(ctx, reads); err != nil {
+			return err
+		}
+		return next(ctx, reads)
+	}
+}
+
+// WrapReviewCancelTxCheck reads live decisions and supervision inside a locked ReviewTodo transaction
+// and runs check with the in-transaction decision snapshot and supervision row.
+func WrapReviewCancelTxCheck(id string, check func(context.Context, *db.TodoSupervisionRow) error) func(context.Context, db.TodoReviewReads) error {
+	return func(ctx context.Context, reads db.TodoReviewReads) error {
+		decisions, err := reads.TodoDecisionsForReview(ctx, id)
+		if err != nil {
+			return err
+		}
+		supRow, hasSup, err := reads.TodoSupervisionForReview(ctx, id)
+		if err != nil {
+			return err
+		}
+		var sup *db.TodoSupervisionRow
+		if hasSup {
+			sup = &supRow
+		}
+		return check(WithDecisionSnapshot(ctx, map[string][]db.TodoDecisionRow{id: decisions}, nil), sup)
+	}
 }
 
 // ExecuteCancel runs the guarded DB or store-less cancellation transition and returns the committed row.
@@ -657,18 +690,18 @@ func OwnerCancellationCard(d db.TodoDecisionRow, timeKeyLayout, askPrefix string
 }
 
 // WrapCancelDecisionGuard builds the transactional cancel guard callback that skips already-terminal rows
-// and binds the locked in-transaction decision list to ctx before running check.
-func WrapCancelDecisionGuard(id string, check func(context.Context) error) func(context.Context, db.TodoRow, []db.TodoDecisionRow) error {
-	return func(ctx context.Context, cur db.TodoRow, decisions []db.TodoDecisionRow) error {
+// and binds the locked in-transaction decision list to ctx before running check with the locked row and supervision.
+func WrapCancelDecisionGuard(id string, check func(context.Context, db.TodoRow, *db.TodoSupervisionRow) error) func(context.Context, db.TodoRow, *db.TodoSupervisionRow, []db.TodoDecisionRow) error {
+	return func(ctx context.Context, cur db.TodoRow, sup *db.TodoSupervisionRow, decisions []db.TodoDecisionRow) error {
 		if cur.DoneAt != nil && (cur.StartError == "" || cur.DoneBy == db.DoneByCancelled) {
 			return nil
 		}
-		return check(WithDecisionSnapshot(ctx, map[string][]db.TodoDecisionRow{id: decisions}, nil))
+		return check(WithDecisionSnapshot(ctx, map[string][]db.TodoDecisionRow{id: decisions}, nil), cur, sup)
 	}
 }
 
 // ExecuteCancelGuarded runs the guarded DB or store-less cancellation transition, invoking guard under the DB row lock when supported.
-func ExecuteCancelGuarded(ctx context.Context, store any, id, reason string, expectedVersion *int64, now time.Time, readBase func() (db.TodoRow, bool, bool), guard func(ctx context.Context, cur db.TodoRow, decisions []db.TodoDecisionRow) error) (*db.TodoRow, error) {
+func ExecuteCancelGuarded(ctx context.Context, store any, id, reason string, expectedVersion *int64, now time.Time, readBase func() (db.TodoRow, bool, bool), guard func(ctx context.Context, cur db.TodoRow, sup *db.TodoSupervisionRow, decisions []db.TodoDecisionRow) error) (*db.TodoRow, error) {
 	if st, ok := store.(CancelGuardedStore); ok {
 		return st.CancelTodoGuarded(ctx, id, reason, expectedVersion, now, guard)
 	}

@@ -220,3 +220,25 @@ func TestCardsFollowTheirTasks(t *testing.T) {
 		t.Errorf("cards %v, want %v", cards, want)
 	}
 }
+
+func TestCloseGuardHeaderRequiresAllManagers(t *testing.T) {
+	withHeader := func(id assistantwire.TaskManagerID, guardHeader bool) Reader {
+		h := http.Header{}
+		if guardHeader {
+			h.Set(assistantwire.TaskCloseGuardHeader, "1")
+		}
+		return manager(id, assistantwire.HTTPResponse{
+			Status: http.StatusOK,
+			Header: h,
+			Body:   []byte(`{"tasks":[],"counts":{"open":0,"closed":0,"needs_you":0}}`),
+		})
+	}
+	_, allHeaders := readList(t, nil, withHeader("personal", true), withHeader("team", true))
+	if allHeaders.Get(assistantwire.TaskCloseGuardHeader) != "1" {
+		t.Fatalf("expected %s=1 when all managers set it, got %q", assistantwire.TaskCloseGuardHeader, allHeaders.Get(assistantwire.TaskCloseGuardHeader))
+	}
+	_, mixedHeaders := readList(t, nil, withHeader("personal", true), withHeader("team", false))
+	if mixedHeaders.Get(assistantwire.TaskCloseGuardHeader) != "" {
+		t.Fatalf("expected %s omitted for mixed fleet, got %q", assistantwire.TaskCloseGuardHeader, mixedHeaders.Get(assistantwire.TaskCloseGuardHeader))
+	}
+}

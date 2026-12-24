@@ -90,6 +90,7 @@ func ServeListPage(w http.ResponseWriter, r *http.Request, page assistantwire.Ta
 		// Prove the opt-in was honored even for a peer that ignores unknown query parameters.
 		w.Header().Set(assistantwire.TaskOwnerRowsHeader, "1")
 	}
+	w.Header().Set(assistantwire.TaskCloseGuardHeader, "1")
 	tasks := make([]assistantwire.TaskSummary, 0, len(snapshot.rows))
 	var cards []assistantwire.WaitingCard
 	for _, row := range snapshot.rows {

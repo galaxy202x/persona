@@ -869,6 +869,11 @@ describe("close guard in task panel details footer", () => {
       created_at: at,
       close_guard: { code: "investigation_handoff_open" as const },
     };
+    const coreListHeaders = {
+      "Content-Type": "application/json",
+      "X-Persona-Tasks-Owner-Rows": "1",
+      "X-Persona-Tasks-Close-Guard": "1",
+    };
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
       const target = String(url);
       if (target.endsWith(`/tasks/${id}/repositories`)) {
@@ -877,8 +882,11 @@ describe("close guard in task panel details footer", () => {
       if (target.endsWith(`/tasks/${id}`)) {
         return new Response(JSON.stringify({ task: coreTask, criteria: [], rounds: [], decisions: [], ask: null }), { headers: { "Content-Type": "application/json" } });
       }
+      if (target.includes("/tasks?") && target.includes("filter=closed")) {
+        return new Response(JSON.stringify({ tasks: [], counts: { open: 1, closed: 0, needs_you: 0 } }), { headers: coreListHeaders });
+      }
       if (target.includes("/tasks")) {
-        return new Response(JSON.stringify({ tasks: [coreTask], counts: { open: 1, closed: 0, needs_you: 0 } }), { headers: { "Content-Type": "application/json" } });
+        return new Response(JSON.stringify({ tasks: [coreTask], counts: { open: 1, closed: 0, needs_you: 0 } }), { headers: coreListHeaders });
       }
       return new Response(JSON.stringify({}), { headers: { "Content-Type": "application/json" } });
     }));
@@ -887,6 +895,7 @@ describe("close guard in task panel details footer", () => {
       applyCompleteSessions([]);
       await refreshTodos();
     });
+    expect(getState().todos.map((row) => row.id)).toContain(id);
     act(() => {
       openPanel({ kind: "task", todo: id });
       root.render(<StrictMode><SidePanel /><Toasts /></StrictMode>);
@@ -914,6 +923,11 @@ describe("close guard in task panel details footer", () => {
       created_at: at,
       ...(guarded ? { close_guard: { code: "investigation_handoff_open" as const } } : {}),
     });
+    const coreListHeaders = {
+      "Content-Type": "application/json",
+      "X-Persona-Tasks-Owner-Rows": "1",
+      "X-Persona-Tasks-Close-Guard": "1",
+    };
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
       const target = String(url);
       if (target.endsWith(`/tasks/${id}/repositories`)) {
@@ -923,8 +937,11 @@ describe("close guard in task panel details footer", () => {
         if (failDetail) return new Response("unavailable", { status: 503 });
         return new Response(JSON.stringify({ task: makeCoreTask(), criteria: [], rounds: [], decisions: [], ask: null }), { headers: { "Content-Type": "application/json" } });
       }
+      if (target.includes("/tasks?") && target.includes("filter=closed")) {
+        return new Response(JSON.stringify({ tasks: [], counts: { open: 1, closed: 0, needs_you: 0 } }), { headers: coreListHeaders });
+      }
       if (target.includes("/tasks")) {
-        return new Response(JSON.stringify({ tasks: [makeCoreTask()], counts: { open: 1, closed: 0, needs_you: 0 } }), { headers: { "Content-Type": "application/json" } });
+        return new Response(JSON.stringify({ tasks: [makeCoreTask()], counts: { open: 1, closed: 0, needs_you: 0 } }), { headers: coreListHeaders });
       }
       return new Response(JSON.stringify({}), { headers: { "Content-Type": "application/json" } });
     }));
@@ -933,6 +950,8 @@ describe("close guard in task panel details footer", () => {
       applyCompleteSessions([]);
       await refreshTodos();
     });
+    expect(getState().todos.map((row) => row.id)).toContain(id);
+    expect(getState().todos.find((row) => row.id === id)?.close_guard_known).toBe(true);
     act(() => {
       openPanel({ kind: "task", todo: id });
       root.render(<StrictMode><SidePanel /><Toasts /></StrictMode>);
@@ -941,14 +960,74 @@ describe("close guard in task panel details footer", () => {
     await expect.poll(() => details()?.querySelector('[data-testid="task-panel-close-guard"]')?.getAttribute("data-close-guard-code"), { timeout: 5_000 })
       .toBe("investigation_handoff_open");
 
-    // Parent reassigns the handoff: receiver updated_at is unchanged, list omits close_guard, detail refresh fails.
+    // Parent reassigns the handoff: receiver updated_at is unchanged, authoritative list omits close_guard, detail refresh fails.
     guarded = false;
     failDetail = true;
     await act(async () => { await refreshTodos(); });
     for (let i = 0; i < 4; i++) await settle();
 
+    expect(getState().todos.find((row) => row.id === id)?.close_guard).toBeUndefined();
     await expect.poll(() => details()?.querySelector('[data-testid="task-panel-close-guard"]'), { timeout: 5_000 }).toBeNull();
     const done = [...details()!.querySelectorAll("button")].find((button) => button.textContent?.trim() === t("todos.complete"));
     expect(done).toBeDefined();
+  });
+
+  it("keeps cached close_guard on detail 503 when an older hub omits X-Persona-Tasks-Close-Guard from /tasks", async () => {
+    Object.assign(getState(), { assistant: { manager: "assistant", tasks_kernel: true, conversations: [] } });
+    await act(async () => { patchAssistant({ tasks_kernel: true }); });
+    const id = "old-hub-guarded-task";
+    let failDetail = false;
+    const oldHubSummary = {
+      id,
+      manager: "assistant",
+      title: "Fix handoff gap",
+      phase: "todo",
+      updated_at: at,
+      created_at: at,
+    };
+    const detailTask = { ...oldHubSummary, close_guard: { code: "investigation_handoff_open" as const } };
+    const oldHubHeaders = {
+      "Content-Type": "application/json",
+      "X-Persona-Tasks-Owner-Rows": "1",
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const target = String(url);
+      if (target.endsWith(`/tasks/${id}/repositories`)) {
+        return new Response(JSON.stringify({ schema_version: 1, manager: defaultManager(), todo_id: id, revision: 0, repositories: [] }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (target.endsWith(`/tasks/${id}`)) {
+        if (failDetail) return new Response("unavailable", { status: 503 });
+        return new Response(JSON.stringify({ task: detailTask, criteria: [], rounds: [], decisions: [], ask: null }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (target.includes("/tasks?") && target.includes("filter=closed")) {
+        return new Response(JSON.stringify({ tasks: [], counts: { open: 1, closed: 0, needs_you: 0 } }), { headers: oldHubHeaders });
+      }
+      if (target.includes("/tasks")) {
+        return new Response(JSON.stringify({ tasks: [oldHubSummary], counts: { open: 1, closed: 0, needs_you: 0 } }), { headers: oldHubHeaders });
+      }
+      return new Response(JSON.stringify({}), { headers: { "Content-Type": "application/json" } });
+    }));
+
+    await act(async () => {
+      applyCompleteSessions([]);
+      await refreshTodos();
+    });
+    expect(getState().todos.map((row) => row.id)).toContain(id);
+    expect(getState().todos.find((row) => row.id === id)?.close_guard_known).toBeUndefined();
+    act(() => {
+      openPanel({ kind: "task", todo: id });
+      root.render(<StrictMode><SidePanel /><Toasts /></StrictMode>);
+    });
+    const details = () => host.querySelector('[data-testid="task-panel-details"]');
+    await expect.poll(() => details()?.querySelector('[data-testid="task-panel-close-guard"]')?.getAttribute("data-close-guard-code"), { timeout: 5_000 })
+      .toBe("investigation_handoff_open");
+
+    failDetail = true;
+    await act(async () => { await refreshTodos(); });
+    for (let i = 0; i < 4; i++) await settle();
+
+    expect(details()?.querySelector('[data-testid="task-panel-close-guard"]')?.getAttribute("data-close-guard-code")).toBe("investigation_handoff_open");
+    const buttons = [...details()!.querySelectorAll("button")].map((button) => button.textContent?.trim());
+    expect(buttons).not.toContain(t("todos.complete"));
   });
 });

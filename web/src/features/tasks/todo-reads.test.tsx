@@ -225,7 +225,7 @@ it.each([
   expect(todoWithDetail(olderRow, { ...snapshot, data: full }).supervision).toBe(full.supervision);
 });
 
-it("does not resurrect a cleared close_guard from a stale detail when refresh fails with unchanged updated_at", () => {
+it("distinguishes authoritative cleared list from older hub list lacking close_guard on detail refresh failure", () => {
   const staleDetail: Todo = {
     ...full,
     updated_at: at,
@@ -237,6 +237,15 @@ it("does not resurrect a cleared close_guard from a stale detail when refresh fa
     notes: undefined,
     updated_at: at,
     close_guard: undefined,
+    close_guard_known: true,
+    view: undefined,
+  };
+  const oldHubCoreRow: Todo = {
+    ...row,
+    notes: undefined,
+    updated_at: at,
+    close_guard: undefined,
+    close_guard_known: undefined,
     view: undefined,
   };
   const clearedLegacyRow: Todo = {
@@ -247,6 +256,7 @@ it("does not resurrect a cleared close_guard from a stale detail when refresh fa
   };
   const failed = { data: staleDetail, loading: false, error: new Error("Detail unavailable") };
   expect(todoWithDetail(clearedCoreRow, failed).close_guard).toBeUndefined();
+  expect(todoWithDetail(oldHubCoreRow, failed).close_guard).toEqual({ code: "investigation_handoff_open" });
   expect(todoWithDetail(clearedLegacyRow, failed).close_guard).toBeUndefined();
   expect(todoWithDetail(clearedLegacyRow, failed).view?.close_guard).toBeUndefined();
 });

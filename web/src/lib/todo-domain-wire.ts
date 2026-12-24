@@ -32,6 +32,11 @@ export const TASK_INCLUDE_OWNER_ROWS = "owner_rows";
  * to the full legacy `/todos` ledger. Matches `assistantwire.TaskOwnerRowsHeader`.
  */
 export const TASK_OWNER_ROWS_HEADER = "X-Persona-Tasks-Owner-Rows";
+/**
+ * Response header set to `1` when a `/tasks` answer authoritatively carries `close_guard` on every summary
+ * (omitting `close_guard` means no server close blocker). Older hubs aggregating `/tasks` omit this header.
+ */
+export const TASK_CLOSE_GUARD_HEADER = "X-Persona-Tasks-Close-Guard";
 
 /** The one value of `/tasks`'s `cards` parameter: the cards of the page's tasks that wait on the owner come with the
  *  list (#39368). Matches `assistantwire.TaskCardsWaiting`; an older hub ignores it and sends none. */

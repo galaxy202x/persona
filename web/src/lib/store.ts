@@ -61,6 +61,7 @@ import {
   type WaitingCard,
   TASK_INCLUDE_OWNER_ROWS,
   TASK_OWNER_ROWS_HEADER,
+  TASK_CLOSE_GUARD_HEADER,
   PERSONAL_TODOS_MODULE_FEATURE,
   TASK_WORKSPACE_MODULE_FEATURE,
 } from "./todo-domain-wire";
@@ -2514,6 +2515,7 @@ async function readTodosByDomains(dedupe: boolean, _kept: { etag: string } | nul
   // Page the active domain to the whole open list the legacy `/todos` backbone carried (the Core route caps one
   // page at 200). A safety bound keeps a pathological cursor from looping; the closed window stays bounded below.
   // The include opt-in repeats on every cursor page: the cursor binds to the owner_rows projection.
+  let activeCloseGuardHonored = true;
   for (let page = 0; page < 10; page += 1) {
     let pageBody: DomainTasksPage;
     let pageHonored = false;
@@ -2524,6 +2526,7 @@ async function readTodosByDomains(dedupe: boolean, _kept: { etag: string } | nul
         headers: tasksHeaders,
         onResponse: (headers) => {
           pageHonored = headers?.get(TASK_OWNER_ROWS_HEADER) === "1";
+          if (headers?.get(TASK_CLOSE_GUARD_HEADER) !== "1") activeCloseGuardHonored = false;
           if (page === 0) {
             tasksEtag = headers?.get("ETag") ?? "";
             tasksRevision = headers?.get("X-Persona-Tasks-Revision") ?? "";
@@ -2568,15 +2571,20 @@ async function readTodosByDomains(dedupe: boolean, _kept: { etag: string } | nul
     );
     await Promise.all(managerIds.map(async (manager) => {
       try {
+        let closedCloseGuard = false;
         const closedPage = await api<DomainTasksPage>("/tasks", {
           // include=owner_rows keeps the closed owner-only rows and mints a cursor bound to that projection; the
           // matching loadOlderClosed replay sends the same include (the server rejects a cursor across projections).
           query: { filter: "closed", limit: TODO_LIST_CLOSED_LIMIT, include: TASK_INCLUDE_OWNER_ROWS },
           dedupe,
           headers: stampedHeaders(manager),
+          onResponse: (headers) => {
+            closedCloseGuard = headers?.get(TASK_CLOSE_GUARD_HEADER) === "1";
+          },
         });
         for (const summary of Array.isArray(closedPage.tasks) ? closedPage.tasks : []) {
-          closedTasks.push(taskSummaryToTodo(summary));
+          const row = taskSummaryToTodo(summary);
+          closedTasks.push(closedCloseGuard ? { ...row, close_guard_known: true } : row);
         }
         closedCursors[manager] = closedPage.next_cursor
           ? { next_cursor: closedPage.next_cursor, has_more: true }
@@ -2613,8 +2621,9 @@ async function readTodosByDomains(dedupe: boolean, _kept: { etag: string } | nul
 
   const [details, closedWindow, personalRows, board] = await Promise.all([detailsPromise, closedWindowPromise, personalPromise, boardPromise]);
   const { closedTasks, closedCursors } = closedWindow;
+  const activeRows = enrichDomainTaskRows(activeTasks, details);
   const coreRows = [
-    ...enrichDomainTaskRows(activeTasks, details),
+    ...(activeCloseGuardHonored ? activeRows.map((row) => ({ ...row, close_guard_known: true })) : activeRows),
     ...closedTasks,
   ];
 

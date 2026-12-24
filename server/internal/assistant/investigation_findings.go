@@ -116,8 +116,7 @@ func findingDropCard(question string, options []DecisionOption) bool {
 	return hasFindingDropOption(options) || legacy
 }
 
-func findingDropScope(options []DecisionOption) []string {
-	var scope []string
+func findingDropScope(options []DecisionOption) (scope []string) {
 	for _, o := range options {
 		scope = append(scope, o.DropsFindings...)
 	}
@@ -496,9 +495,7 @@ func (s *Service) investigationDecisionMatches(ctx context.Context, parent Todo,
 	return err == nil && lifecycleapi.DecisionMatchesFinding(decisions, f.Next, ask.Headline, ask.Reason, ask.AskedAt, ask.ByDefault)
 }
 func findingActionMet(v *Supervision, next string) bool { return v != nil && taskapp.FindingActionMet(v.Criteria, next) }
-func findingActionMetCurrent(t Todo, next string) bool {
-	return t.Supervision != nil && taskapp.FindingActionMetSince(t.Supervision.Criteria, next, t.ReopenedAt, t.Supervision.ResumedAt)
-}
+func findingActionMetCurrent(t Todo, next string) bool { return t.Supervision != nil && taskapp.FindingActionMetSince(t.Supervision.Criteria, next, t.ReopenedAt, t.Supervision.ResumedAt) }
 func (s *Service) findingDoneCovered(parent Todo, v *Supervision, next string) bool {
 	if findingActionMet(v, next) {
 		return true
@@ -952,12 +949,7 @@ func (v *Supervision) handoffOnly() *Supervision {
 	if v == nil || v.Investigation == nil {
 		return nil
 	}
-	var items []recordedFinding
-	for _, f := range v.Investigation.Items {
-		if len(f.Disposition.followUpIDs()) > 0 {
-			items = append(items, f)
-		}
-	}
+	items := slices.DeleteFunc(slices.Clone(v.Investigation.Items), func(f recordedFinding) bool { return len(f.Disposition.followUpIDs()) == 0 })
 	if len(items) == 0 {
 		return nil
 	}
@@ -991,11 +983,17 @@ func (s *Service) investigationReceivedFindings(id string) []receivedFinding {
 	})
 	return found
 }
-func (s *Service) receivedFindingsCloseError(t Todo, checks []ReviewCheck) error {
-	return s.receivedFindingsTransitionError(context.Background(), t, checks, false)
+func (s *Service) receivedFindingsCloseError(t Todo, checks []ReviewCheck) error { return s.receivedFindingsTransitionError(context.Background(), t, checks, false) }
+func (s *Service) receivedFindingsCancelError(ctx context.Context, t Todo) error { return s.receivedFindingsTransitionError(ctx, t, nil, true) }
+func refreshCancelTodo(base Todo, cur db.TodoRow, sup *db.TodoSupervisionRow) Todo {
+	base.Title, base.Notes, base.DoneAt, base.DoneBy, base.StartError, base.ReopenedAt = cur.Title, cur.Notes, cur.DoneAt, cur.DoneBy, cur.StartError, cur.ReopenedAt
+	if sup != nil {
+		base.Supervision = decodeSupervision(*sup)
+	}
+	return base
 }
-func (s *Service) receivedFindingsCancelError(ctx context.Context, t Todo) error {
-	return s.receivedFindingsTransitionError(ctx, t, nil, true)
+func (s *Service) chainCancelHandoffTxCheck(prev func(context.Context, db.TodoReviewReads) error, base Todo) func(context.Context, db.TodoReviewReads) error {
+	return lifecycleapi.ChainReviewTxCheck(prev, lifecycleapi.WrapReviewCancelTxCheck(base.ID, func(ctx context.Context, sup *db.TodoSupervisionRow) error { return s.receivedFindingsCancelError(ctx, refreshCancelTodo(base, todoRowOf(base), sup)) }))
 }
 func (s *Service) receivedFindingsTransitionError(ctx context.Context, t Todo, checks []ReviewCheck, ownerCancel bool) error {
 	for _, received := range s.investigationReceivedFindings(t.ID) {
@@ -1065,9 +1063,7 @@ func (s *Service) investigationCloseErrorWithProbe(ctx context.Context, t Todo, 
 	}
 	return s.receivedFindingsCloseError(t, currentAcceptedReviewChecks(t))
 }
-func (s *Service) liveTodoDecisions(ctx context.Context, todoID string) ([]db.TodoDecisionRow, error) {
-	return lifecycleapi.LiveDecisions(ctx, s.todoDB(), todoID, errNoDecisionStore)
-}
+func (s *Service) liveTodoDecisions(ctx context.Context, todoID string) ([]db.TodoDecisionRow, error) { return lifecycleapi.LiveDecisions(ctx, s.todoDB(), todoID, errNoDecisionStore) }
 func (s *Service) closeGuardContext(ctx context.Context, list []listedTodo) context.Context {
 	seen, ids := map[string]bool{}, []string(nil)
 	for i := range list {
