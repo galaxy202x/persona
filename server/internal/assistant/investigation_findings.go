@@ -993,11 +993,12 @@ func (s *Service) receivedFindingsCancelError(ctx context.Context, t Todo) error
 }
 
 func refreshCancelTodo(base Todo, cur db.TodoRow, sup *db.TodoSupervisionRow) Todo {
-	base.Title, base.Notes, base.DoneAt, base.DoneBy, base.StartError, base.ReopenedAt = cur.Title, cur.Notes, cur.DoneAt, cur.DoneBy, cur.StartError, cur.ReopenedAt
+	fresh := *todoFromRow(cur)
+	fresh.Agents, fresh.After, fresh.Supervision = base.Agents, base.After, base.Supervision
 	if sup != nil {
-		base.Supervision = decodeSupervision(*sup)
+		fresh.Supervision = decodeSupervision(*sup)
 	}
-	return base
+	return fresh
 }
 
 func (s *Service) chainCancelHandoffTxCheck(prev func(context.Context, db.TodoReviewReads) error, base Todo) func(context.Context, db.TodoReviewReads) error {
