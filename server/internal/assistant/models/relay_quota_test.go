@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -114,5 +115,41 @@ func TestSupervisionQuotaMatchesManagedModelAliases(t *testing.T) {
 				t.Errorf("Opus limit blocked Sonnet: %v", err)
 			}
 		})
+	}
+}
+
+func TestSupervisionRuntimeMismatchIsCodedBeforeSend(t *testing.T) {
+	s, f := profileFixture(t)
+	withRootHostM8(f)
+	f.setSessions("server", proto.Session{SessionID: "chat", Assistant: true, SourceKind: proto.SourceRuntime, Launcher: "agy"})
+	setModel(t, s, PurposeSupervise, assistantwire.ModelBinding{Provider: "launcher.claude", Model: "opus"})
+	params := map[string]any{"session_id": "chat"}
+	err := s.ApplyRelay(t.Context(), "server", "chat", PurposeMain, true, params)
+	var refusal *rpc.Error
+	if !errors.Is(err, rpc.ErrNotSent) || !errors.As(err, &refusal) || refusal.Code != "supervision_model_incompatible" || len(params) != 1 {
+		t.Fatalf("want a coded, unsent mismatch with untouched parameters, got %v (%v)", err, params)
+	}
+	if err := s.ApplyRelay(t.Context(), "server", "chat", PurposeMain, false, params); err != nil {
+		t.Fatalf("supervision binding blocked an ordinary relay: %v", err)
+	}
+}
+
+type unavailableAdapterHost struct{ Host }
+
+func (unavailableAdapterHost) LogicalAdapterPick(context.Context, string, proto.Session, string) error {
+	return context.DeadlineExceeded
+}
+
+func TestSupervisionLookupFailureIsNotAModelMismatch(t *testing.T) {
+	s, f := profileFixture(t)
+	withRootHostM8(f)
+	s.host = unavailableAdapterHost{s.host}
+	setModel(t, s, PurposeSupervise, assistantwire.ModelBinding{Provider: "launcher.claude", Model: "opus"})
+	for _, sid := range []string{"native", "unlisted"} {
+		err := s.ApplyRelay(t.Context(), "server", sid, PurposeMain, true, map[string]any{})
+		var refusal *rpc.Error
+		if !errors.Is(err, rpc.ErrNotSent) || errors.As(err, &refusal) && refusal.Code == assistantwire.CodeSupervisionModelIncompatible {
+			t.Fatalf("%s: unavailable session or adapter must wait without blaming the binding: %v", sid, err)
+		}
 	}
 }

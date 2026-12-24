@@ -22,7 +22,7 @@ func (n *Node) externalLauncherList(ctx context.Context, refresh bool) (map[stri
 	r.mu.Lock()
 	list := r.launchersLocked(r.now())
 	r.mu.Unlock()
-	return map[string]any{"source": proto.ExternalLauncherSource, "launchers": typedLaunchers(list)}, nil
+	return map[string]any{"source": proto.ExternalLauncherSource, "launchers": typedLaunchers(list, n.driverRegistry)}, nil
 }
 
 // externalInventoryTarget resolves only a reserved identity through the node's trusted registration. Neither configured

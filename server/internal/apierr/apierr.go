@@ -407,7 +407,7 @@ func NodeSendError(w http.ResponseWriter, err error) (int, map[string]any) {
 	}
 	refreshUserMessage := func(status int, code string, src error, body map[string]any) {
 		delete(body, "user_message")
-		attachCallUserMessage(w, status, code, src, body)
+		attachCallUserMessage(l, machineOfWriter(w), status, code, src, body)
 	}
 	switch {
 	case errors.Is(err, ErrReconnecting), errors.Is(err, rpc.ErrSuspended),
@@ -508,6 +508,17 @@ func CallStatus(w http.ResponseWriter, status int, err error) {
 // CallStatusBody is the body CallStatus writes, for a caller that adds to it (a to-do's answer says delivered on
 // every refusal).
 func CallStatusBody(w http.ResponseWriter, status int, err error) map[string]any {
+	return CallStatusBodyFor(i18n.OfWriter(w), machineOfWriter(w), status, err)
+}
+
+// CallBodyFor builds the body Call would write with an explicit language and computer name.
+func CallBodyFor(lang i18n.Lang, machine string, err error) map[string]any {
+	return CallStatusBodyFor(lang, machine, callStatus(err), err)
+}
+
+// CallStatusBodyFor builds a call error body without an HTTP response writer, for example for a stored receipt.
+func CallStatusBodyFor(lang i18n.Lang, machine string, status int, err error) map[string]any {
+	machine = strings.TrimSpace(machine)
 	code := NodeCode(err)
 	var re *rpc.Error
 	if errors.As(err, &re) && re.Code != "" {
@@ -528,10 +539,10 @@ func CallStatusBody(w http.ResponseWriter, status int, err error) map[string]any
 		if launcher := proto.SignInLauncher(data.Launcher); launcher != "" {
 			body["launcher"] = launcher
 		}
-		if machine := machineOfWriter(w); machine != "" {
+		if machine != "" {
 			body["machine_name"] = machine
 		}
-		body["error"] = Sentence(i18n.OfWriter(w), proto.CodeAgyNotLoggedIn, body)
+		body["error"] = Sentence(lang, proto.CodeAgyNotLoggedIn, body)
 		return body
 	}
 	body := Body(status, code, err)
@@ -558,16 +569,16 @@ func CallStatusBody(w http.ResponseWriter, status int, err error) map[string]any
 		}
 		body["code"] = code
 		if hubWords(code) {
-			explain(body, code, re.Message, i18n.OfWriter(w))
+			explain(body, code, re.Message, lang)
 		}
 	}
 	if re != nil && code == "assistant_control_failed" {
 		// The SDK's reason must stay visible in clients that show only the summary.
-		body["error"] = i18n.T(i18n.OfWriter(w), "apierr-apierr.assistant_control_failed", i18n.Args{"reason": re.Message})
+		body["error"] = i18n.T(lang, "apierr-apierr.assistant_control_failed", i18n.Args{"reason": re.Message})
 		if _, hasDetail := body["detail"]; !hasDetail {
 			body["detail"] = re.Message
 		}
-	} else if l := i18n.OfWriter(w); re != nil && code == proto.CodeNotFound && l != "" {
+	} else if re != nil && code == proto.CodeNotFound && lang != "" {
 		// What the node says is not there (#9551): a summary in the request's language, its words (which session,
 		// which file) the detail. Only here: the hub's own 404s keep the words they wrote.
 		if _, hasDetail := body["detail"]; !hasDetail {
@@ -577,11 +588,11 @@ func CallStatusBody(w http.ResponseWriter, status int, err error) map[string]any
 		if reason, _ := body["reason"].(string); notFoundKeys[reason] != "" {
 			key = notFoundKeys[reason]
 		}
-		body["error"] = i18n.T(l, key)
+		body["error"] = i18n.T(lang, key)
 	} else if !hubWords(code) {
-		localizeFailure(body, status, err, i18n.OfWriter(w))
+		localizeFailure(body, status, err, lang)
 	}
-	attachCallUserMessage(w, status, code, err, body)
+	attachCallUserMessage(lang, machine, status, code, err, body)
 	return body
 }
 
@@ -594,8 +605,7 @@ var modesMachineUserKeys = map[string]string{
 	proto.CodeModesTUIFailed:         "apierr-apierr.modes_tui_failed_machine",
 }
 
-func attachCallUserMessage(w http.ResponseWriter, status int, code string, err error, body map[string]any) {
-	machine := machineOfWriter(w)
+func attachCallUserMessage(lang i18n.Lang, machine string, status int, code string, err error, body map[string]any) {
 	if machine == "" {
 		machine, _ = body["machine_name"].(string)
 	}
@@ -607,7 +617,7 @@ func attachCallUserMessage(w http.ResponseWriter, status int, code string, err e
 		}
 		return
 	}
-	msg := callUserMessage(i18n.OfWriter(w), status, code, err, body, machine)
+	msg := callUserMessage(lang, status, code, err, body, machine)
 	if msg == "" {
 		return
 	}

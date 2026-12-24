@@ -244,6 +244,14 @@ func TestMultiBotLifecycleReceiptsAndSealing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ui render failed: %v", err)
 	}
+	if view.Layout != wire.LayoutSplit {
+		t.Fatalf("expected LayoutSplit, got %q", view.Layout)
+	}
+	for _, sec := range view.Sections {
+		if sec.Collapsible == wire.SectionFoldFlagTrue {
+			t.Fatalf("section %q must not set Collapsible=true on LayoutSplit view", sec.Key)
+		}
+	}
 	viewJSON, _ := json.Marshal(view)
 	if err := exttest.CheckView(viewJSON, false); err != nil {
 		t.Fatalf("CheckView failed: %v", err)

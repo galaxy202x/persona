@@ -251,7 +251,7 @@ class TodoAnswerDeliveryTracker(
                 it.delivery == ASK_DELIVERY_BLOCKED && it.round?.trim() == round
             }
             val isRoundBlocked = todo != null && (blockedTopAsk != null || blockedViewAsk != null)
-            val isClosed = todo != null && (todo.isDone || todo.cancelledAt != null)
+            val isClosed = todo != null && (todo.isClosedForHistory() || todo.isCancelled)
             val hasDifferentRound = todo != null && hasDifferentOwnAskRound(todo, round)
 
             val targetStatus: TodoAnswerDeliveryStatus? = when {

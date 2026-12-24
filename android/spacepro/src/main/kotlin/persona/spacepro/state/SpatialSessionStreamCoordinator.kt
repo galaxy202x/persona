@@ -1736,16 +1736,13 @@ internal class SpatialSessionStreamCoordinator(
                         }
                         reconcileEchoedItemsLocked(sessionKey, listOf(resolved))
                     } else {
-                        val unavailableMsg = SpatialTranscriptPagingModel.fullItemUnavailableMessage(
-                            state.value.selectedLanguageTag,
-                        )
                         state.update { current ->
                             val cur = current.itemsLoadBySession[sessionKey] ?: SessionItemsLoadState()
                             current.copy(
                                 itemsLoadBySession = current.itemsLoadBySession + (
                                     sessionKey to cur.copy(
                                         expandingItemIds = cur.expandingItemIds - cleanId,
-                                        itemExpandErrorsById = cur.itemExpandErrorsById + (cleanId to unavailableMsg),
+                                        itemExpandErrorsById = cur.itemExpandErrorsById + (cleanId to SpatialTranscriptPagingModel.FULL_ITEM_UNAVAILABLE),
                                     )
                                 ),
                             )

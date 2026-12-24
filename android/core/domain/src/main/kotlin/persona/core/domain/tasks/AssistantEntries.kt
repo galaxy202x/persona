@@ -103,18 +103,18 @@ const val REVIEW_OVERDUE_MS = 60 * 60 * 1000L
 /** A supervisor-first delivery hold or an open automatic review belongs to the supervisor at any age. */
 @Suppress("UNUSED_PARAMETER")
 fun Todo.supervisorReviewing(now: Long): Boolean =
-    hold?.unblock == HoldUnblock.Supervisor || (!isDone && supervision?.state == "pending_review")
+    hold?.unblock == HoldUnblock.Supervisor || (!isClosedForHistory() && supervision?.state == "pending_review")
 
 /** Whether the open task asks the owner to make a decision or verify the result. */
 @Suppress("UNUSED_PARAMETER")
 fun Todo.awaitsDecision(now: Long): Boolean {
-    if (isDone) return false
+    if (isClosedForHistory() || isCancelled) return false
     return openAsk != null || supervision?.state == "needs_user" || supervision?.state == "user_check"
 }
 
 /** A decision held for the next briefing (`ask.for_briefing`): listed in To-dos and the briefing, never a conversation Needs you row. Once the hub sends a view, `owner_decides` means the hold ended (for example at the Can wait SLA). */
 fun Todo.heldForBriefing(): Boolean {
-    if (isDone || isCancelled) return false
+    if (isClosedForHistory() || isCancelled) return false
     val ask = openAsk ?: return false
     if (ask.outcome != "decide" || !ask.forBriefing) return false
     return view?.reason != TodoReason.OwnerDecides
@@ -187,7 +187,7 @@ private fun isParkedAssistantTodo(
     now: Long,
     pendingCards: Map<SessionKey, List<Interaction>>,
 ): Boolean {
-    if (todo.isDone || todo.isCancelled) return false
+    if (todo.isClosedForHistory(lookup) || todo.isCancelled) return false
     if (todo.reviewState == "pending_review") return false
     val restStatus = todo.restStatus(lookup, now, pendingCards)
     if (isInternalPrerequisiteHold(todo, byId, restStatus)) return false
@@ -210,7 +210,7 @@ internal fun parkedAncestorId(todo: Todo, byId: Map<String, Todo>, parkedIds: Se
     var parentId = todo.partOf?.trim()?.takeIf(String::isNotEmpty)
     while (parentId != null && seen.add(parentId)) {
         val parent = byId[parentId] ?: return null
-        if (parent.isDone || parent.isCancelled) return null
+        if (parent.isClosedForHistory() || parent.isCancelled) return null
         if (parent.id in parkedIds) return parent.id
         parentId = parent.partOf?.trim()?.takeIf(String::isNotEmpty)
     }
@@ -219,13 +219,13 @@ internal fun parkedAncestorId(todo: Todo, byId: Map<String, Todo>, parkedIds: Se
 
 /** Something of the open task runs: its status says so, or a current Agent works, starts or waits on its own work. */
 private fun Todo.runsLive(status: TriageStatus, lookup: (SessionKey) -> Session?): Boolean =
-    !isDone && !isCancelled && (status == TriageStatus.Working || status == TriageStatus.Waiting ||
+    !isClosedForHistory(lookup) && !isCancelled && (status == TriageStatus.Working || status == TriageStatus.Waiting ||
         backgroundWork(lookup) != null || hasLiveAgentWork(lookup))
 
 /** The web's `todoRank` (what the user must act on first), on the triage status and its display state. */
-private fun Todo.entryRank(status: TriageStatus): Int {
-    if (waitsForOwner()) return 0
-    if (kind != "concern" && !isDone && acceptanceStands && (status in RESTING || status == TriageStatus.UsageLimit)) return 80
+private fun Todo.entryRank(status: TriageStatus, sessionLookup: ((SessionKey) -> Session?)? = null): Int {
+    if (waitsForOwner(sessionLookup)) return 0
+    if (kind != "concern" && !isClosedForHistory() && acceptanceStands && (status in RESTING || status == TriageStatus.UsageLimit)) return 80
     val reviewRequired = supervision?.state == "pending_review" || openAsk != null || (kind != "concern" && delivery?.state == "live")
     if (reviewRequired && status in RESTING) return 20
     return when (status) {
@@ -243,7 +243,7 @@ private fun Todo.entryRank(status: TriageStatus): Int {
 }
 
 /** Whether [this] belongs in [conversation]'s tray: its origin, its current supervisor, or its direction. */
-internal fun Todo.belongsToConversation(conversation: String, everyTodo: Boolean = false): Boolean {
+fun Todo.belongsToConversation(conversation: String, everyTodo: Boolean = false): Boolean {
     if (everyTodo) return true
     if (conversation.isEmpty()) return false
     return origin == conversation ||
@@ -277,18 +277,18 @@ fun assistantEntries(
     val folded = mutableSetOf<SessionKey>()
     val byTodo = todos.associateBy { it.id }
     // failed starts whose work finished in a related to-do: closed, as the To-dos page has them (#3713)
-    val superseded = supersededFailedStarts(todos)
+    val superseded = supersededFailedStarts(todos, lookup)
     // the main conversation watches every task (docs/assistant/unified-entry.md); another one the tasks it dispatched, supervises, or owns as a direction
     val listed = todos.filter { it.belongsToConversation(conversation, isMain) }
     // One home per request: prefer the task the hub ties the session to, else the first current task listing it.
     // Other tasks neither repeat its cards nor wait on the user for them (web `assistantEntries`, #7531).
     val listing = mutableMapOf<SessionKey, MutableSet<String>>()
-    for (todo in listed.filter { !it.isDone }) {
+    for (todo in listed.filter { !it.isClosedForHistory(lookup) }) {
         for (agent in todo.activeAgents) listing.getOrPut(agent.key) { linkedSetOf() }.add(todo.id)
     }
     val homes = listing.mapValues { (key, ids) -> lookup(key)?.todo?.id?.takeIf { it in ids } ?: ids.first() }
     for (todo in listed) {
-        val active = if (todo.isDone) emptyList() else todo.activeAgents
+        val active = if (todo.isClosedForHistory(lookup)) emptyList() else todo.activeAgents
         val own = active.filter { homes[it.key] == todo.id }
         val hasAgentsElsewhere = own.size < active.size
         val allStatus = todo.triageStatus(lookup, now, pendingCards)
@@ -299,7 +299,7 @@ fun assistantEntries(
                 else -> ownStatus
             }
         } else allStatus
-        val status = if (rawStatus == TriageStatus.NotStarted && !todo.isDone) {
+        val status = if (rawStatus == TriageStatus.NotStarted && !todo.isClosedForHistory(lookup)) {
             activeSubtaskStatus(todo.id, todos, lookup, now, pendingCards) ?: rawStatus
         } else rawStatus
         val asks = own.flatMap { asksOf[GroupKeys.rawKey(it.key)].orEmpty() }
@@ -313,13 +313,13 @@ fun assistantEntries(
         val placed = todo.triage(lookup, now, restored[todo.id] ?: 0L, superseded = todo.id in superseded, pendingCards = pendingCards)
         val supervisorHandling = ownTodo.isSupervisorHandling(status, pendingCards)
         val bucket = when {
-            todo.countsAsOpen(placed) -> TodoBucket.Open
+            todo.countsAsOpen(placed, lookup) -> TodoBucket.Open
             placed.section == TriageSection.Shelved -> TodoBucket.Shelved
             else -> TodoBucket.Closed
         }
         // a failed start carries done_at (the hub ends it), yet it is the user's to retry while its bucket says open
         val waits = if (briefingHeld) false else if (status == TriageStatus.Failed) bucket == TodoBucket.Open
-            else !todo.isDone && (status == TriageStatus.NeedsYou || status == TriageStatus.Interrupted)
+            else !todo.isClosedForHistory(lookup) && (status == TriageStatus.NeedsYou || status == TriageStatus.Interrupted)
         val decision = todo.awaitsDecision(now) && !briefingHeld
         val deliveryApproval = todo.hold?.unblock == HoldUnblock.User
         when {
@@ -327,14 +327,14 @@ fun assistantEntries(
             waits || decision || deliveryApproval -> {
                 // Only the review decision is hidden once dismissed (web `assistantEntries`, #8262): an Agent that asks still shows.
                 val dismissed = status != TriageStatus.NeedsYou && decision && todo.decisionDismissed()
-                if (deliveryApproval || !dismissed) deciding += NeedsYouEntry.Task(todo, status, asks) to todo.entryRank(status)
+                if (deliveryApproval || !dismissed) deciding += NeedsYouEntry.Task(todo, status, asks) to todo.entryRank(status, lookup)
             }
             todo.supervisorReviewing(now) -> {
                 val activity = todo.backgroundWork(lookup)
                 val waiting = activity == null && todo.activeAgents.mapNotNull { lookup(it.key) }.any { it.waitsWithoutBackground() || it.waitsInBackground }
                 open += RunningEntry.Task(todo, status, activity, waiting, hasAgentsElsewhere,
                     supervisorReview = status in RESTING,
-                    supervisorHandling = supervisorHandling) to todo.entryRank(status)
+                    supervisorHandling = supervisorHandling) to todo.entryRank(status, lookup)
             }
             isParkedAssistantTodo(todo, rawStatus, placed, byTodo, lookup, now, pendingCards) -> {
                 parked += RunningEntry.Task(todo, status, hasAgentsElsewhere = hasAgentsElsewhere)
@@ -345,7 +345,7 @@ fun assistantEntries(
                 if (activity == null && !waiting && !supervisorHandling && !todo.runsLive(status, lookup)) idle += todo.id
                 open += RunningEntry.Task(todo, status, activity, waiting, hasAgentsElsewhere,
                     supervisorReview = false,
-                    supervisorHandling = supervisorHandling) to todo.entryRank(status)
+                    supervisorHandling = supervisorHandling) to todo.entryRank(status, lookup)
             }
             bucket == TodoBucket.Shelved -> shelved += RunningEntry.Task(todo, status, hasAgentsElsewhere = hasAgentsElsewhere)
             else -> {
@@ -368,7 +368,7 @@ fun assistantEntries(
     // as anything in its subtree works it is In progress again.
     if (parked.isNotEmpty() && idle.isNotEmpty()) {
         val parkedIds = parked.mapTo(HashSet()) { it.todo.id }
-        val childrenOf = todos.filter { !it.isDone && !it.isCancelled }
+        val childrenOf = todos.filter { !it.isClosedForHistory(lookup) && !it.isCancelled }
             .groupBy { it.partOf?.trim().orEmpty() }
         val liveCache = HashMap<String, Boolean>()
         fun live(td: Todo): Boolean = liveCache.getOrPut(td.id) {

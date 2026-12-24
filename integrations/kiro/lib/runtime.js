@@ -8,7 +8,7 @@ import { extractShellGates, matchShellGate } from '../../runtime-sdk/lib/shell-g
 import { acpArgs, KiroAcp } from './acp.js'
 import { assistantMcpServers, hasCommandField, isAssistantCwd, isMemoryWrite, isReadOnlyKind, isShellKind, isWriteKind, personadBinary, shellCommand } from './assistant.js'
 import { effortsFor, listModels, listNativeSessions } from './catalog.js'
-import { identities, nativeID, personaID, stateHome } from './identity.js'
+import { identities, modeStore, nativeID, personaID, stateHome } from './identity.js'
 import { addItem, applyUpdate, creditNotice, flush, insertCreditNotices, isUserText, reconcileReplay, restoreFailures, toolInput, toolName, transcript, withFilePath } from './items.js'
 import { ASSISTANT_AGENT, failClosed, POLICY_AGENT_PREFIX, policyAgentCurrent, policyAgentExists, policyDigest, readDefaultAgent, removePolicyAgent, sweepPolicyAgents, touchPolicyAgent, writeAssistantAgent, writePolicyAgent } from './policy.js'
 import { ensureReadonlyAgent, READONLY_AGENT_PREFIX, readonlyAgentName, readonlyUnsupported, removeReadonlyAgent, sweepReadonlyAgents } from './readonly.js'
@@ -22,6 +22,7 @@ const USAGE_COMMAND = '_kiro.dev/commands/execute'
 const USAGE_INTERVAL = 60_000
 const USAGE_FRESH = 5 * 60_000
 const ASSISTANT_IDLE_MS = 5 * 60_000
+const READ_WORKERS = 3
 const POLICY_SWEEP_MS = 60 * 60_000
 const now = () => new Date().toISOString()
 const cancelled = { outcome: 'cancelled' }
@@ -97,6 +98,7 @@ export function createKiroRuntime({
   const nativeSessionsDir = sessionsDir ??
     join(env.USERPROFILE || env.HOME || homedir(), '.kiro', 'sessions', 'cli')
   const saved = identities(home, log)
+  const savedModes = modeStore(home, log)
   const sessions = new Map()
   const nativeSessions = new Map()
   const starts = new Map()
@@ -376,6 +378,7 @@ export function createKiroRuntime({
           }
         }
         workers.delete(acp)
+        promote(acp)
         // A process that held the session wrote its own title back; a rename goes in after it.
         if (s.titleUnsaved && !s.acp && !s.loading) saveTitle(s).catch(() => {})
       },
@@ -397,6 +400,12 @@ export function createKiroRuntime({
   // worker starts, so an unusable one fails that start rather than running the session writable.
   function readonlyNameOf(id) {
     return READONLY_AGENT_PREFIX + String(id ?? '')
+  }
+
+  // The mode is saved per native session, so a companion restart keeps it (modes.json).
+  function setMode(s, mode) {
+    s.mode = mode
+    if (s.raw) void savedModes.set(s.raw, mode)
   }
 
   function markReadonly(s, name) {
@@ -487,6 +496,9 @@ export function createKiroRuntime({
           }
           s.id = s.startedHere ? savedRecord.id : `${RUNTIME}-${s.raw}`
           if (sessions.has(s.id)) continue
+          // The mode set before a companion restart; a read-only session stays on plan.
+          const kept = savedModes.get(s.raw)
+          if ((s.assistant ? ASSISTANT_MODES : PERMISSION_MODES).includes(kept)) s.mode = kept
           if (savedRecord?.readonly && s.startedHere) markReadonly(s, readonlyNameOf(s.id))
           nativeSessions.set(s.raw, s)
           sessions.set(s.id, s)
@@ -521,11 +533,14 @@ export function createKiroRuntime({
   }
 
   function scheduleIdle(s) {
+    // A worker that just settled may be the reading worker a waiting read can retire.
+    if (readQueue.length) pumpReads()
     if (!s.acp || !s.persisted || s.turn || s.pendingPermissions || s.loading || s.starting || s.modeChange || s.idleTimer || stopped) return
     const target = s.acp
-    // An assistant conversation keeps its dedicated worker warm for five minutes; an
-    // active turn or an unanswered permission keeps it alive regardless.
-    const wait = s.assistant ? assistantIdleMs : idleMs
+    // An assistant conversation keeps its dedicated worker warm for five minutes once it ran a turn; a
+    // worker started only to read the history retires like an ordinary Agent's. An active turn or an
+    // unanswered permission keeps it alive regardless.
+    const wait = s.assistant && !target.readToken ? assistantIdleMs : idleMs
     s.idleTimer = setTimeout(() => {
       s.idleTimer = undefined
       if (s.acp === target && !s.turn && !s.pendingPermissions && !s.loading && !s.starting && !s.modeChange && !stopped) discardWorker(s, target)
@@ -539,6 +554,7 @@ export function createKiroRuntime({
   }
 
   function discardWorker(s, acp) {
+    promote(acp)
     if (s.acp === acp) {
       keepWorker(s)
       s.acp = undefined
@@ -549,6 +565,7 @@ export function createKiroRuntime({
 
   // Like discardWorker, but waits: Kiro refuses to load a session another process still holds.
   async function retireWorker(s, acp) {
+    promote(acp)
     if (s.acp === acp) {
       keepWorker(s)
       s.acp = undefined
@@ -644,7 +661,11 @@ export function createKiroRuntime({
         s.policyKnown = true
         return
       }
-      while (s.loading || s.modeChange) await (s.loading || s.modeChange).catch(() => {})
+      // A policy change goes ahead of the read cap like any other non-read (loaded).
+      while (s.loading || s.modeChange) {
+        jumpRead(s)
+        await (s.loading || s.modeChange).catch(() => {})
+      }
       if (stopped) throw new Error('Kiro runtime has stopped')
       if (s.turn || s.pendingPermissions) {
         throw new RpcError('Kiro is processing a message; the supervision policy can change once it ends', 'busy', { delivered: 'none' })
@@ -730,15 +751,30 @@ export function createKiroRuntime({
     }
   }
 
-  function loaded(s) {
-    if (s.loading) return s.loading
-    if (s.acp?.writable && !s.stale) return Promise.resolve(s.acp)
+  function loaded(s, read = false) {
+    if (s.loading) {
+      // Anything but a read (a send, a start, a policy or model change) goes ahead of the read cap, and the worker
+      // that load starts is kept for it rather than counted as a reading worker another read may retire.
+      if (!read) {
+        jumpRead(s)
+        s.claimed = true
+      }
+      return s.loading
+    }
+    if (s.acp?.writable && !s.stale) {
+      if (!read) promote(s.acp)
+      return Promise.resolve(s.acp)
+    }
     keepWorker(s)
     if (s.acp) discardWorker(s, s.acp)
     const wasStale = s.stale
     const loadUpdated = s.updated
     s.stale = false
+    let token
     s.loading = (async () => {
+      if (read) token = await readSlot(s)
+      // A reading worker retired to make room may still hold the session; Kiro refuses a second process.
+      if (s.evicting) await s.evicting
       if (stopped) throw new Error('Kiro runtime has stopped')
       // A supervised conversation started here moves to its policy agent before its first
       // prompt, when Kiro has its session but may not list it yet.
@@ -757,6 +793,11 @@ export function createKiroRuntime({
         if (stopped) throw new Error('Kiro runtime has stopped')
       }
       const acp = worker(s.cwd, s)
+      // A worker started for a read holds one of the read slots until it runs a turn or exits.
+      if (token) {
+        acp.readToken = token
+        acp.readAt = Date.now()
+      }
       s.acp = acp
       s.replay = transcript()
       // An assistant prompt carries the node's private context block; replay must hide it.
@@ -815,15 +856,102 @@ export function createKiroRuntime({
       }
     })().finally(() => {
       s.loading = undefined
+      // A send, start or model change waited on this load: the worker is theirs before a queued read can take it.
+      if (s.claimed) {
+        s.claimed = false
+        if (s.acp) promote(s.acp)
+      }
+      if (token && s.acp?.readToken !== token) releaseRead(token)
       scheduleIdle(s)
     })
     return s.loading
   }
 
+  // Reading a conversation's history starts a worker just to replay it (session/load). After a companion restart
+  // the hub reads every conversation again, so at most READ_WORKERS such workers run at once: a read beyond that
+  // retires the longest-idle reading worker (its content is already kept) or waits for one to finish loading.
+  // A non-read on a session whose read waits jumps the queue (jumpRead) and keeps the worker its load starts.
+  const readTokens = new Set()
+  const readQueue = []
+  // Reading workers being stopped to make room; each keeps its slot until its process is gone.
+  let evicting = 0
+
+  function evictRead() {
+    let oldest
+    for (const s of sessions.values()) {
+      const acp = s.acp
+      if (acp?.readToken && !s.turn && !s.loading && !s.pendingPermissions && !s.modeChange && !s.policyChange &&
+          (!oldest || acp.readAt < oldest.acp.readAt)) oldest = { s, acp }
+    }
+    if (!oldest) return false
+    const { s, acp } = oldest
+    const token = acp.readToken
+    acp.readToken = undefined
+    keepWorker(s)
+    s.acp = undefined
+    if (s.assistant && s.id) rt.assistantPid(s.id, 0)
+    evicting++
+    // The session waits for this process before another one loads it or its title is written (loaded, rename).
+    const stopping = acp.stop().catch(() => log('Could not stop a retired Kiro worker')).finally(() => {
+      evicting--
+      if (s.evicting === stopping) s.evicting = undefined
+      releaseRead(token)
+    })
+    s.evicting = stopping
+    return true
+  }
+
+  function grantRead(entry) {
+    const token = {}
+    readTokens.add(token)
+    entry.resolve(token)
+  }
+
+  function readSlot(s) {
+    return new Promise((resolve) => {
+      const entry = { s, resolve }
+      if (stopped || readTokens.size < READ_WORKERS) return grantRead(entry)
+      s.readWaiter = entry
+      readQueue.push(entry)
+      pumpReads()
+    })
+  }
+
+  function pumpReads() {
+    while (readQueue.length) {
+      if (stopped || readTokens.size < READ_WORKERS) {
+        const entry = readQueue.shift()
+        entry.s.readWaiter = undefined
+        grantRead(entry)
+      } else if (readQueue.length <= evicting || !evictRead()) {
+        return
+      }
+    }
+  }
+
+  function releaseRead(token) {
+    if (token && readTokens.delete(token)) pumpReads()
+  }
+
+  // The worker is kept for a turn: it no longer counts as a reading worker.
+  function promote(acp) {
+    const token = acp.readToken
+    acp.readToken = undefined
+    releaseRead(token)
+  }
+
+  function jumpRead(s) {
+    const entry = s.readWaiter
+    if (!entry) return
+    s.readWaiter = undefined
+    readQueue.splice(readQueue.indexOf(entry), 1)
+    entry.resolve(undefined)
+  }
+
   async function content(s) {
     while (s.loading || !s.content || (s.stale && !s.turn && !s.modeChange)) {
       if (s.loading) await s.loading
-      else await loaded(s)
+      else await loaded(s, true)
     }
     return s.content.items
   }
@@ -1107,6 +1235,7 @@ export function createKiroRuntime({
       nativeSessions.set(s.raw, s)
       sessions.set(s.id, s)
       await saved.save(s.raw, s.id, { assistant: s.assistant, readonly: Boolean(s.readonlyAgent) })
+      void savedModes.set(s.raw, s.mode)
       if (stopped || acp.closed) throw new Error('Kiro ACP disconnected during startup')
       s.content = transcript()
       adoptModels(s, result.models)
@@ -1235,7 +1364,7 @@ export function createKiroRuntime({
         if (stopped) throw new Error('Kiro runtime has stopped')
         s.wantedModel = model
         s.effort = effectiveEffort(s.model, s.effort)
-        if (permission_mode) s.mode = permission_mode
+        if (permission_mode) setMode(s, permission_mode)
       } finally {
         if (s.modeChange === switching) s.modeChange = undefined
         finishMode()
@@ -1245,7 +1374,7 @@ export function createKiroRuntime({
       while (s.modeChange) await s.modeChange
       if (stopped) throw new Error('Kiro runtime has stopped')
       if (s.turn) throw new RpcError('Kiro is processing a message', 'turn_running')
-      s.mode = permission_mode
+      setMode(s, permission_mode)
     }
     rt.sessionsChanged()
     scheduleIdle(s)
@@ -1351,7 +1480,7 @@ export function createKiroRuntime({
       // notice can show the session total without double counting the current turn.
       turn.creditBefore = await previousCredits(s.raw)
       if (signal.aborted || !turn.acp.writable || stopped) throw notDelivered()
-      if (options.mode) s.mode = options.mode
+      if (options.mode) setMode(s, options.mode)
       if (options.memoryDir) s.memoryDir = options.memoryDir
       if (key) s.seen.add(key)
       if (s.seen.size > 500) s.seen.delete(s.seen.values().next().value)
@@ -1368,6 +1497,7 @@ export function createKiroRuntime({
       })
       s.updated = now()
       publish(s, from)
+      promote(turn.acp)
       const answer = turn.acp.call('session/prompt', { sessionId: s.raw, prompt }, 0)
       turn.dispatched = true
       void finish(s, turn, answer).then(settle, () => {
@@ -1495,6 +1625,7 @@ export function createKiroRuntime({
     s.titleUnsaved = true
     rt.sessionsChanged()
     if (s.acp && !s.turn && !s.loading && !s.pendingPermissions && !s.modeChange && !s.policyChange) await retireWorker(s, s.acp)
+    if (s.evicting) await s.evicting
     await saveTitle(s)
   }
 
@@ -1521,7 +1652,7 @@ export function createKiroRuntime({
 
   return {
     async start() {
-      await saved.load()
+      await Promise.all([saved.load(), savedModes.load()])
       await scan()
       if (stopped) return
       try {
@@ -1547,12 +1678,15 @@ export function createKiroRuntime({
         stopped = true
         clearInterval(scanTimer)
         clearInterval(policyTimer)
+        // Waiting reads go on and fail on the stopped runtime rather than hang.
+        pumpReads()
         rt.stop()
         for (const s of sessions.values()) {
           keepWorker(s)
           s.turn?.abort.abort()
         }
         await Promise.all([...workers].map((acp) => acp.stop()))
+        await savedModes.saved()
       })()
     },
   }

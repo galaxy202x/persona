@@ -46,7 +46,9 @@ export function localRestores(): ReadonlyMap<string, number> {
   return out;
 }
 
-type ShadowState = Pick<ReturnType<typeof getState>, "todos" | "features" | "sessions" | "sessionSummaries" | "taskRows">;
+type ShadowState = Pick<ReturnType<typeof getState>, "todos" | "features" | "sessions" | "sessionSummaries" | "taskRows"> & {
+  agentSummaries?: ReturnType<typeof getState>["agentSummaries"];
+};
 
 export interface ShadowDeps {
   /** Writes one recorder line (lib/dev-mode.ts DevRecorder.note). */
@@ -218,7 +220,7 @@ export function startViewShadow(deps: ShadowDeps): () => void {
   }
 
   // what a run reads: a new one of these is a change to compare
-  const inputs = (s: ShadowState) => [s.todos, s.features, s.sessions, s.sessionSummaries, s.taskRows];
+  const inputs = (s: ShadowState) => [s.todos, s.features, s.sessions, s.sessionSummaries, s.agentSummaries, s.taskRows];
   const unsubscribe = (deps.subscribe ?? subscribe)(() => {
     const s = state();
     const next = inputs(s);

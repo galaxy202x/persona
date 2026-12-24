@@ -54,9 +54,12 @@ func nonNilSlice[T any](s []T) []T {
 	return s
 }
 
-// writeErr/writeJSON are the thin apierr wrappers the root uses.
+// writeErr/writeErrCode/writeJSON are the thin apierr wrappers the root uses.
 func writeErr(w http.ResponseWriter, status int, err error) { apierr.Write(w, status, err) }
-func writeJSON(w http.ResponseWriter, v any)                { apierr.WriteJSON(w, v) }
+func writeErrCode(w http.ResponseWriter, status int, code string, err error) {
+	apierr.WriteCode(w, status, code, err)
+}
+func writeJSON(w http.ResponseWriter, v any) { apierr.WriteJSON(w, v) }
 
 func clip(s string, n int) string { return textfmt.Clip(s, n) }
 func oneLine(s string) string     { return textfmt.OneLine(s) }

@@ -33,6 +33,8 @@
   "relay_setup_held_title": "消息已暂停：启动器不可用",
   "relay_setup_held_launcher": "发往「{conversation}」的消息已暂停，因为启动器「{launcher}」缺失或不可用。请修复该启动器或为这段对话更换其他启动器以恢复投递。",
   "relay_setup_held_generic": "发往「{conversation}」的消息已暂停，修复对应电脑或启动器设置后会自动恢复投递。",
+  "relay_supervision_model_held_title": "督办消息已暂停",
+  "relay_supervision_model_held": "督办专用模型（assistant.supervise）与「{conversation}」的对话引擎不兼容。请在设置中更换或清空「后台督办」的模型绑定。排队中的督办消息会自动恢复投递。",
   "relay_tools_held_title": "消息已暂停：工具没能加载",
   "relay_tools_held": "发往「{conversation}」的消息已暂停，因为它没能加载 Persona 的工具。Persona 会继续重试，工具加载后自动送达。",
   "relay_auth_held_title": "消息已暂停：需要重新登录",

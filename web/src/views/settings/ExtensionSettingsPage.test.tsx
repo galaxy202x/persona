@@ -59,20 +59,20 @@ function render(next: HubExtensionDetail = BASE, { manager = "assistant", offlin
 
 describe("host-owned extension settings", () => {
   it.each([
-    { name: "built-in", fields: { source: "builtin", origin: undefined, auto_upgrade: undefined }, supported: false },
-    { name: "market", fields: {}, supported: true },
-    { name: "local installation", fields: { origin: "file:/example/package", auto_upgrade: undefined }, supported: false },
-    { name: "attached", fields: { attached: { online: true }, auto_upgrade: undefined }, supported: false },
-    { name: "configured", fields: { source: "hub.json", read_only: true, auto_upgrade: undefined }, supported: false },
-    { name: "development", fields: { source: "dev", auto_upgrade: undefined }, supported: false },
-    { name: "unknown old manager", fields: { source: undefined, origin: undefined, auto_upgrade: undefined }, supported: false },
-  ])("limits lifecycle actions for $name", async ({ fields, supported }) => {
+    { name: "built-in", fields: { source: "builtin", origin: undefined, auto_upgrade: undefined }, canUninstall: false, canUpdate: false },
+    { name: "market", fields: {}, canUninstall: true, canUpdate: true },
+    { name: "local installation", fields: { origin: "file:/example/package", auto_upgrade: undefined }, canUninstall: true, canUpdate: false },
+    { name: "attached", fields: { attached: { online: true }, auto_upgrade: undefined }, canUninstall: false, canUpdate: false },
+    { name: "configured", fields: { source: "hub.json", read_only: true, auto_upgrade: undefined }, canUninstall: false, canUpdate: false },
+    { name: "development", fields: { source: "dev", auto_upgrade: undefined }, canUninstall: false, canUpdate: false },
+    { name: "unknown old manager", fields: { source: undefined, origin: undefined, auto_upgrade: undefined }, canUninstall: false, canUpdate: false },
+  ])("limits lifecycle actions for $name", async ({ fields, canUninstall, canUpdate }) => {
     render({ ...BASE, ...fields }); await flush();
     expect(about()).not.toBeNull();
     expect(button("启用")).toBeDefined();
-    expect(button("卸载")?.disabled ?? true).toBe(!supported);
-    expect(button("检查更新")?.disabled ?? true).toBe(!supported);
-    expect(button("自动升级")?.disabled ?? true).toBe(!supported);
+    expect(button("卸载")?.disabled ?? true).toBe(!canUninstall);
+    expect(button("检查更新")?.disabled ?? true).toBe(!canUpdate);
+    expect(button("自动升级")?.disabled ?? true).toBe(!canUpdate);
   });
 
   it("does not call a market installation externally managed when an older manager omits auto-upgrade", async () => {
@@ -257,15 +257,31 @@ describe("host-owned extension settings", () => {
     expect(html).not.toContain("runtime.sock");
   });
 
-  it("states an outside-market source once and keeps the lifecycle reasons short", async () => {
-    render({ ...BASE, source: "installed", origin: "file:/example/package", auto_upgrade: undefined }); await flush();
+  it("states an outside-market source once, shows local uninstall copy, and lets locally installed extensions uninstall", async () => {
+    const onBack = vi.fn();
+    detail = { ...BASE, source: "installed", origin: "file:/example/package.tar.gz", auto_upgrade: undefined };
+    act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: BASE.id, manager: "assistant" }} onUninstalled={onBack} />)); await flush();
     const info = about();
     expect(info.querySelectorAll("[data-extension-source-notice]")).toHaveLength(1);
     expect(info.textContent).toContain("此扩展并非通过扩展市场安装");
     const updates = updatesPanel()!;
     expect(updates.textContent?.match(/请前往来源端查看新版本/g)).toHaveLength(1);
-    expect(button("卸载")).toBeUndefined();
+    const uninstallBtn = button("卸载");
+    expect(uninstallBtn).toBeDefined();
+    expect(uninstallBtn.disabled).toBe(false);
+    const danger = host.querySelector("[data-integration-danger]")!;
+    expect(danger.textContent).toContain("卸载将停止并移除该本地安装的扩展");
+    expect(danger.textContent).not.toContain("安装自扩展市场");
     expect(host.textContent?.match(/此扩展并非通过扩展市场安装/g)).toHaveLength(1);
+
+    act(() => uninstallBtn.click()); await flush();
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog).not.toBeNull();
+    expect(dialog.textContent).toContain(BASE.name);
+    expect(dialog.textContent).toContain("1.0.0");
+    await act(async () => [...dialog.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "卸载")!.click()); await flush();
+    expect(requests.find((r) => r.method === "DELETE")?.url).toContain(`/${BASE.id}/-/`);
+    expect(onBack).toHaveBeenCalledOnce();
   });
 
   it("opens the common uninstall confirmation with version and keeps data unless explicitly changed", async () => {

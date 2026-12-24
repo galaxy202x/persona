@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -113,6 +114,27 @@ func Digest(payload any) (string, error) {
 	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// NewTurn encodes the queued input and digests the request before admission metadata is added.
+func NewTurn(id string, input, digestInput any, handoff *assistantwire.QueuedHandoff, startMain bool) (db.AssistantTurn, error) {
+	digest, err := Digest(digestInput)
+	if err != nil {
+		return db.AssistantTurn{}, err
+	}
+	raw, err := json.Marshal(input)
+	if err != nil {
+		return db.AssistantTurn{}, err
+	}
+	// Keep durable turn admission ordered by destination and replayable.
+	var targetKey string
+	switch {
+	case handoff != nil && handoff.Session != nil:
+		targetKey = handoff.Session.MachineID + "/" + handoff.Session.SessionID
+	case startMain || handoff != nil && handoff.Main:
+		targetKey = "main"
+	}
+	return db.AssistantTurn{ID: id, Digest: digest, Input: raw, TargetKey: targetKey}, nil
 }
 
 // ValidateStart checks the request validation rules on POST /api/v1/assistant/conversations.

@@ -1875,10 +1875,15 @@ func (c *Component) PurposeHealthRoutes() {
 				fallbacks[k] = list
 			}
 		}
+		cooldowns := c.ActiveModelCapacityCooldowns(r.Context(), "", "", c.purposeHealth.clock())
+		if purposeFilter != "" && len(cooldowns) > 0 {
+			cooldowns = c.filterCooldownsForPurpose(r.Context(), purposeFilter, cooldowns)
+		}
 		apierr.WriteJSON(w, assistantwire.PurposeHealthResponse{
-			Records:   c.purposeHealth.Snapshots(purposeFilter),
-			Alerts:    c.purposeHealth.RecentAlerts(purposeFilter),
-			Fallbacks: fallbacks,
+			Records:           c.purposeHealth.Snapshots(purposeFilter),
+			Alerts:            c.purposeHealth.RecentAlerts(purposeFilter),
+			Fallbacks:         fallbacks,
+			CapacityCooldowns: cooldowns,
 		})
 	})
 

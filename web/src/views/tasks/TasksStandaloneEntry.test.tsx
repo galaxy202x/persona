@@ -60,7 +60,7 @@ import type { Session } from "../../lib/types";
 import { Sidebar } from "../shell/navigation/Sidebar";
 import { TodosSplitGate } from "../TodosSplitGate";
 import { TasksBasicPage } from "./TasksBasicPage";
-import { resetTaskPanesForTest } from "./tasks-session-layout";
+import { resetTaskPanesForTest, TASKS_SESSION_FOLDED_KEY } from "./tasks-session-layout";
 import { readTasksRailCollapsed, resetTasksRailCollapsedForTest } from "./tasks-split-layout";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -263,6 +263,9 @@ function registerWorkspaceModule() {
 
 beforeEach(() => {
   localStorage.clear();
+  // These layout/navigation cases assert the detail and Agent session both open, so model an owner who explicitly
+  // opened the session ("0"); the fresh-browser collapsed default is covered in tasks-session-layout tests (#40321).
+  localStorage.setItem(TASKS_SESSION_FOLDED_KEY, "0");
   writeSidebarDerivedNav(false);
   screen.onePane = false;
   screen.narrow = false;

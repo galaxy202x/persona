@@ -17,7 +17,7 @@ func TestTranscriptSessionNavigationRPC(t *testing.T) {
 	n, _ := testNode(t)
 	const sid = "11111111-2222-3333-4444-555555555555"
 	path := filepath.Join(t.TempDir(), sid+".jsonl")
-	content := `{"type":"user","uuid":"question","message":{"role":"user","content":"Earlier question"}}
+	content := `{"type":"user","uuid":"question","timestamp":"2026-03-03T14:02:00Z","message":{"role":"user","content":"Earlier question"}}
 {"type":"assistant","uuid":"reply","message":{"role":"assistant","content":[{"type":"text","text":"Visible answer"}]}}
 {"type":"user","uuid":"another","message":{"role":"user","content":"Another question"}}
 `
@@ -35,7 +35,7 @@ func TestTranscriptSessionNavigationRPC(t *testing.T) {
 	p := proto.InputPreviewRequest{SessionID: sid, History: index.History, BeforeSeq: 2,
 		Positions: []proto.UserInputRef{index.Inputs[0].Ref()}}
 	raw, err = nodeCall(t, n, proto.MethodSessionInputPreviews, p)
-	if err != nil || !strings.Contains(string(raw), "Earlier question") || strings.Contains(string(raw), "Visible answer") {
+	if err != nil || !strings.Contains(string(raw), `"ts":"2026-03-03T14:02:00Z"`) || !strings.Contains(string(raw), "Earlier question") || strings.Contains(string(raw), "Visible answer") {
 		t.Fatalf("exclusive bound on transcript preview %s, %v", raw, err)
 	}
 	p.History = "older-generation"

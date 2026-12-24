@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
@@ -25,6 +26,7 @@ type navigationBlockPayload struct {
 }
 
 type navigationMetaPayload struct {
+	TS              time.Time              `json:"ts,omitzero"`
 	ToolUseID       string                 `json:"t,omitempty"`
 	Wake            bool                   `json:"w,omitempty"`
 	Full            navigationBlockPayload `json:"f"`
@@ -104,6 +106,7 @@ func NavigationRow(row logwire.Item, position int) logwire.NavigationRow {
 	userBlock := it.Role == "user" && (it.Kind == proto.KindText || it.Kind == proto.KindImage) && it.ToolUseID == ""
 	nav.UserInput = userBlock
 	if userBlock {
+		meta.TS = it.TS
 		ignore, otherExchange := inputIndexOrigin(it)
 		switch {
 		case it.Kind == proto.KindImage:
@@ -253,6 +256,9 @@ func inputGroupsFromNavigation(rows []logwire.NavigationRow, extract func(proto.
 		extracting := extract != nil && extract(g.position.Ref())
 		if extracting {
 			block = meta.Full
+			if g.position.TS.IsZero() {
+				g.position.TS = meta.TS
+			}
 		}
 		g.excluded = g.excluded || block.Excluded
 		g.otherExchange = g.otherExchange || block.Other
@@ -389,6 +395,7 @@ func NavigationUserInputs(rows []logwire.NavigationRow, history string, metaOnly
 			}
 			for i := range positions {
 				if p, ok := byRef[positions[i].Ref()]; ok {
+					positions[i].TS = p.TS
 					positions[i].Preview = p.Preview
 					positions[i].Answer = p.Answer
 					positions[i].Attachments = p.Attachments

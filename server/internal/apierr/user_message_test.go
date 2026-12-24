@@ -31,6 +31,48 @@ func (n *machineNotingWriter) NoteError(status int, body map[string]any) {
 
 func (n *machineNotingWriter) Unwrap() http.ResponseWriter { return n.ResponseWriter }
 
+func TestCallBodiesWithoutWriter(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+		code   string
+		key    string
+	}{
+		{"runtime", errors.New("unexpected crash"), http.StatusBadGateway, "internal", "apierr-apierr.computer_failed"},
+		{"offline", ErrOffline, http.StatusServiceUnavailable, "node_unreachable", "apierr-apierr.computer_offline"},
+		{"timeout", context.DeadlineExceeded, http.StatusGatewayTimeout, "timeout", "apierr-apierr.computer_timeout"},
+		{"deadline refusal", &rpc.Error{Code: "deadline", Message: "deadline exceeded"}, http.StatusGatewayTimeout, "deadline", "apierr-apierr.computer_timeout"},
+		{"refusal", &rpc.Error{Code: "rewind_busy", Message: "busy"}, http.StatusConflict, "rewind_busy", ""},
+	} {
+		for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans} {
+			t.Run(tc.name+"/"+string(lang), func(t *testing.T) {
+				for _, got := range []struct {
+					name string
+					body map[string]any
+				}{
+					{"CallBodyFor", CallBodyFor(lang, " Studio ", tc.err)},
+					{"CallStatusBodyFor", CallStatusBodyFor(lang, " Studio ", tc.status, tc.err)},
+				} {
+					if got.body["code"] != tc.code {
+						t.Errorf("%s: code = %v, want %q", got.name, got.body["code"], tc.code)
+					}
+					if tc.key == "" {
+						if got.body["machine_name"] != nil || got.body["user_message"] != nil {
+							t.Errorf("%s: unexpected computer failure copy for a refusal: %v", got.name, got.body)
+						}
+						continue
+					}
+					want := i18n.T(lang, tc.key, i18n.Args{"machine": "Studio"})
+					if got.body["machine_name"] != "Studio" || got.body["user_message"] != want {
+						t.Errorf("%s: body = %v, want machine_name Studio and user_message %q", got.name, got.body, want)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestCallUserMessageCovers5xxAndModeRefusals(t *testing.T) {
 	cases := []struct {
 		name       string

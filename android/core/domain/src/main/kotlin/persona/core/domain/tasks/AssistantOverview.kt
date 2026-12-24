@@ -141,7 +141,7 @@ internal fun resolveTopLevelOpenRoot(todo: Todo, byId: Map<String, Todo>): Todo 
         val parentId = current.partOf?.trim()?.takeIf(String::isNotEmpty) ?: return current
         if (parentId in visited) return current
         val parent = byId[parentId] ?: return current
-        if (parent.isDone || parent.isCancelled) return current
+        if (parent.isClosedForHistory() || parent.isCancelled) return current
         visited += parent.id
         current = parent
         if (parent.kind == "concern") return parent
@@ -157,7 +157,7 @@ internal fun unmetPrerequisiteTitles(
     byId: Map<String, Todo>,
     excludeIds: Set<String>,
 ): List<String> {
-    if (todo.isDone || todo.isCancelled) return emptyList()
+    if (todo.isClosedForHistory() || todo.isCancelled) return emptyList()
     val titles = LinkedHashSet<String>()
     val ids = LinkedHashSet<String>()
     for (depId in todo.after) depId.trim().takeIf(String::isNotEmpty)?.let { ids += it }
@@ -165,7 +165,7 @@ internal fun unmetPrerequisiteTitles(
     for (depId in ids) {
         if (depId in excludeIds) continue
         val dep = byId[depId] ?: continue
-        if (!dep.isDone && !dep.isCancelled) {
+        if (!dep.isClosedForHistory() && !dep.isCancelled) {
             dep.title.trim().takeIf(String::isNotEmpty)?.let { titles += it }
         }
     }
@@ -173,17 +173,17 @@ internal fun unmetPrerequisiteTitles(
 }
 
 private fun hasUnmetPrerequisites(todo: Todo, byId: Map<String, Todo>): Boolean {
-    if (todo.isDone || todo.isCancelled) return false
+    if (todo.isClosedForHistory() || todo.isCancelled) return false
     return todo.after.any { raw ->
         val id = raw.trim()
         if (id.isEmpty()) return@any false
         val dep = byId[id] ?: return@any false
-        !dep.isDone && !dep.isCancelled
+        !dep.isClosedForHistory() && !dep.isCancelled
     } || todo.prerequisiteBlockers.orEmpty().any { raw ->
         val id = raw.trim()
         if (id.isEmpty()) return@any false
         val dep = byId[id]
-        dep == null || (!dep.isDone && !dep.isCancelled)
+        dep == null || (!dep.isClosedForHistory() && !dep.isCancelled)
     }
 }
 
@@ -209,19 +209,19 @@ internal fun planStartQueueFor(todo: Todo, plans: Collection<TaskPlan>): TaskSta
 }
 
 internal fun unmetPrerequisiteIds(todo: Todo, byId: Map<String, Todo>): Set<String> {
-    if (todo.isDone || todo.isCancelled) return emptySet()
+    if (todo.isClosedForHistory() || todo.isCancelled) return emptySet()
     val ids = LinkedHashSet<String>()
     for (raw in todo.after) {
         val id = raw.trim()
         if (id.isEmpty()) continue
         val dep = byId[id] ?: continue
-        if (!dep.isDone && !dep.isCancelled) ids += id
+        if (!dep.isClosedForHistory() && !dep.isCancelled) ids += id
     }
     for (raw in todo.prerequisiteBlockers.orEmpty()) {
         val id = raw.trim()
         if (id.isEmpty()) continue
         val dep = byId[id]
-        if (dep == null || (!dep.isDone && !dep.isCancelled)) ids += id
+        if (dep == null || (!dep.isClosedForHistory() && !dep.isCancelled)) ids += id
     }
     return ids
 }
@@ -253,7 +253,7 @@ private fun isTodoPassiveExternal(
     byId: Map<String, Todo> = emptyMap(),
     lookup: (SessionKey) -> Session? = { null },
 ): Boolean {
-    if (todo.isDone || todo.isCancelled) return false
+    if (todo.isClosedForHistory(lookup) || todo.isCancelled) return false
     if (hasLegacyExternalAgentBlock(todo, lookup)) return true
     if (isInternalPrerequisiteHold(todo, byId, restStatus)) return false
     if (todo.supervision?.state == "parked") return true
@@ -276,7 +276,7 @@ private fun hasActiveDescendant(
 ): Boolean {
     if (!visited.add(parentId)) return false
     for (td in byId.values) {
-        if (td.id == parentId || td.isDone || td.isCancelled) continue
+        if (td.id == parentId || td.isClosedForHistory(lookup) || td.isCancelled) continue
         if (td.partOf?.trim() != parentId) continue
         val hasWorking = td.currentAgents.any { agent ->
             val s = lookup(agent.key) ?: return@any false
@@ -318,7 +318,7 @@ fun isQueuedTodo(
     pendingCards: Map<SessionKey, List<Interaction>> = emptyMap(),
     plans: Collection<TaskPlan> = emptyList(),
 ): Boolean {
-    if (todo.isDone || todo.isCancelled) return false
+    if (todo.isClosedForHistory(lookup) || todo.isCancelled) return false
     val status = runningEntry?.status ?: todo.triageStatus(lookup, now, pendingCards)
     if (status in NON_QUEUED_STATUSES) return false
 
@@ -439,7 +439,7 @@ fun buildRunningOverview(
     for (td in byId.values) {
         if (td.id in rootOrder) continue
         if (td.partOf.isNullOrBlank()) continue
-        if (!td.isDone && !td.isCancelled && td.id !in runningById && td.id !in parkedIds &&
+        if (!td.isClosedForHistory(lookup) && !td.isCancelled && td.id !in runningById && td.id !in parkedIds &&
             td.wait == null && td.supervision?.state != "parked" &&
             td.triage(lookup, now, pendingCards = pendingCards).section == TriageSection.Shelved) {
             continue
@@ -553,7 +553,7 @@ private fun toOverviewStep(
     val (agentKey, agentTitle) = resolvePrimaryAgent(todo, lookup)
     return OverviewStep(
         todo = todo,
-        done = todo.isDone && !todo.isCancelled,
+        done = todo.isClosedForHistory(lookup) && !todo.isCancelled,
         cancelled = todo.isCancelled,
         status = status,
         restStatus = restStatus,
@@ -614,7 +614,7 @@ private fun computeProgress(
     lookup: (SessionKey) -> Session?,
 ): Pair<Int, Int> {
     if (nonCancelledChildren.isNotEmpty()) {
-        val done = nonCancelledChildren.count { it.isDone }
+        val done = nonCancelledChildren.count { it.isClosedForHistory(lookup) }
         return done to nonCancelledChildren.size
     }
     val progress = root.supervision?.progress
@@ -625,7 +625,7 @@ private fun computeProgress(
     if (plan != null && plan.total > 0) {
         return plan.done.coerceIn(0, plan.total) to plan.total
     }
-    return (if (root.isDone) 1 else 0) to 1
+    return (if (root.isClosedForHistory(lookup)) 1 else 0) to 1
 }
 
 private fun buildTreeNodeIds(root: Todo, steps: List<OverviewStep>): Set<String> =

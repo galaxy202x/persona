@@ -158,12 +158,6 @@ var (
 	explicitCorrectionRe = regexp.MustCompile(`(?i)` +
 		`\b(?:never|always|don't|do\s+not|must|should\s+not|shouldn't|stop\s+\w+ing)\b|` +
 		`不要|禁止|不得|严禁|切勿|别再|以后.{0,6}(?:必须|一定|不要|别)|说过.{0,6}次|应该|必须|务必`)
-
-	// Sequential procedural checklist detector (ordered multi-step phrasing).
-	stepChecklistRe = regexp.MustCompile(`(?i)` +
-		`(?:step\s*1\b.*step\s*2\b.*step\s*3\b)|` +
-		`(?:第\s*[一1]\s*步.*第\s*[二2]\s*步.*第\s*[三3]\s*步)|` +
-		`(?:先做.{1,16}再做.{1,16}再做.{1,16})`)
 )
 
 // ParseMemoryClassV06 parses a v0.6 MemoryClass string (mapping legacy ops_runbook to env_procedure).
@@ -379,6 +373,7 @@ func ClassifyMemoryClassV06(e *Entry) MemoryClass {
 	hasGlobal := false
 	hasNarrowScope := false
 	hasConcreteInfraScope := false
+	hasRuntimeScope := false
 	for _, sc := range e.Scopes {
 		switch sc.Kind {
 		case ScopeGlobal:
@@ -388,7 +383,10 @@ func ClassifyMemoryClassV06(e *Entry) MemoryClass {
 			if isConcreteInfraScopeName(sc.Name) {
 				hasConcreteInfraScope = true
 			}
-		case ScopeRuntime, ScopeProject:
+		case ScopeRuntime:
+			hasNarrowScope = true
+			hasRuntimeScope = true
+		case ScopeProject:
 			hasNarrowScope = true
 		}
 	}
@@ -397,7 +395,7 @@ func ClassifyMemoryClassV06(e *Entry) MemoryClass {
 	if hasConcreteInfraScope && !hasGlobal {
 		return ClassEnvProcedure
 	}
-	for _, txt := range e.PayloadTexts() {
+	for _, txt := range e.classificationTexts() {
 		if strings.TrimSpace(txt) == "" {
 			continue
 		}
@@ -410,9 +408,14 @@ func ClassifyMemoryClassV06(e *Entry) MemoryClass {
 		}
 	}
 
-	// Project/runtime/object-only scoped behavioral items are environment/project procedures, not global standing.
+	// Project-only scope does not turn a reusable workflow into an environment
+	// procedure: the same ordered process may apply to the next project. Tools
+	// and other work-method entries keep the conservative narrow-scope default;
+	// a concrete runtime binding remains an environment procedure for workflows.
 	if hasNarrowScope && !hasGlobal {
-		return ClassEnvProcedure
+		if e.Facet != Workflow || hasRuntimeScope {
+			return ClassEnvProcedure
+		}
 	}
 
 	// Explicit legacy classes (non-ops) preserved cleanly; legacy ops_runbook on Tools/Workflow
@@ -432,13 +435,6 @@ func ClassifyMemoryClassV06(e *Entry) MemoryClass {
 		}
 	}
 
-	// Sequential "step 1 -> step 2 -> step 3" procedural checklists stay recall-only env_procedure (BRIEF.md:11).
-	for _, txt := range e.PayloadTexts() {
-		if scanV06AdhocPrefilter(txt)&v06BitStepChecklist != 0 && stepChecklistRe.MatchString(txt) {
-			return ClassEnvProcedure
-		}
-	}
-
 	crossProjectReach := e.Leverage != nil &&
 		(e.Leverage.Reach == ReachCrossProject || e.Leverage.Reach == ReachEveryTurn)
 
@@ -451,12 +447,11 @@ func ClassifyMemoryClassV06(e *Entry) MemoryClass {
 		}
 		return ClassUniversalContract
 	case Workflow:
-		// Cross-project workflow policies require explicit global scope or cross-project reach;
-		// otherwise default safely to env_procedure.
-		if hasGlobal || crossProjectReach {
-			return ClassWorkflowPolicy
-		}
-		return ClassEnvProcedure
+		// Ordered work processes are persistent methodology unless the concrete
+		// environment checks above bound them to one host, path, command, port,
+		// runtime or configured operations term. Explicit global scope or
+		// cross-project reach is no longer required.
+		return ClassWorkflowPolicy
 	case Tools:
 		// Blanket Tools ban is lifted: only Tools entries with explicit cross-project/global reach
 		// and zero concrete host/CLI/path/opsterms bindings qualify as workflow_policy;
@@ -470,10 +465,12 @@ func ClassifyMemoryClassV06(e *Entry) MemoryClass {
 	}
 }
 
-// ApplyMemoryClassV06 writes the v0.6 classification to e.MemoryClassV06 while strictly upholding N-1
-// forward compatibility with 0.5.4 readers:
-//   - ClassWorkflowPolicy and ClassEnvProcedure ALWAYS write to MemoryClassV06 and keep legacy
-//     e.MemoryClass = ClassOpsRunbook so a 0.5.4 rollback never lets env_procedure leak into standing.
+// ApplyMemoryClassV06 writes the v0.6 classification to e.MemoryClassV06.
+//   - ClassEnvProcedure keeps writing legacy e.MemoryClass = ClassOpsRunbook so
+//     a 0.5.4 rollback never lets environment procedures into standing.
+//   - ClassWorkflowPolicy does not add the legacy ops_runbook label; its clock is
+//     resolved from MemoryClassV06. An already present legacy value is left
+//     untouched for rollback and is ignored by v0.6 class/clock resolution.
 //   - Existing 0.5.4 classes never overwrite an existing ClassOpsRunbook on legacy e.MemoryClass.
 func ApplyMemoryClassV06(e *Entry, class MemoryClass) {
 	if e == nil || class == "" {
@@ -484,8 +481,10 @@ func ApplyMemoryClassV06(e *Entry, class MemoryClass) {
 	}
 	e.MemoryClassV06 = class
 	switch class {
-	case ClassWorkflowPolicy, ClassEnvProcedure:
+	case ClassEnvProcedure:
 		e.MemoryClass = ClassOpsRunbook
+	case ClassWorkflowPolicy:
+		// Deliberately no legacy ops_runbook write.
 	case ClassEphemeral:
 		if e.MemoryClass == "" {
 			e.MemoryClass = ClassEphemeral

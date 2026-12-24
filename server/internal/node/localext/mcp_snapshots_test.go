@@ -1,10 +1,12 @@
 package localext
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func TestSnapshotRetention(t *testing.T) {
@@ -123,5 +125,71 @@ func TestClaudePrewarmQueryJoinsTheRealToolsListDiscovery(t *testing.T) {
 	otherSet.ToolSet = ""
 	if otherKey, _ := CacheKey(otherSet); otherKey == actualKey {
 		t.Fatal("tool set must remain part of the snapshot key")
+	}
+}
+
+func TestAgyAssistantPrewarmQueryJoinsTheRealToolsListDiscovery(t *testing.T) {
+	warm := PrewarmQuery("chat", true, AgyAssistantPrewarmQuery("raw-session"))
+	actual := assistantwire.MCPToolsQuery{
+		SessionID:            "chat",
+		Assistant:            true,
+		WithVisibility:       true,
+		WithSOTASurface:      true,
+		WithSOTASurfaceScene: true,
+		SOTAClient: &assistantwire.SOTAClientBudget{
+			Client:      assistantwire.CapabilityBudgetAntigravity,
+			BudgetBytes: 26_000,
+		},
+	}
+	warmKey, warmOK := CacheKey(warm)
+	actualKey, actualOK := CacheKey(actual)
+	if !warmOK || !actualOK || warmKey != actualKey {
+		t.Fatalf("agy assistant prewarm key %+v (%v) does not match real list key %+v (%v)", warmKey, warmOK, actualKey, actualOK)
+	}
+	bareKey, _ := CacheKey(PrewarmQuery("chat", true))
+	if bareKey == actualKey {
+		t.Fatal("bare PrewarmQuery unexpectedly matched the compact Antigravity assistant key")
+	}
+}
+
+func TestSnapshotsEvictsOldestAtMaxEntries(t *testing.T) {
+	var cache Snapshots
+	now := time.Unix(100, 0)
+	for i := range MaxEntries + 5 {
+		now = now.Add(time.Millisecond)
+		key, _ := CacheKey(assistantwire.MCPToolsQuery{SessionID: wireids.SessionID(fmt.Sprintf("cap-%d", i)), Assistant: true})
+		cache.Put(key, 1, 1, assistantwire.MCPToolsReply{Revision: "r3"}, now)
+	}
+	if cache.Len() != MaxEntries {
+		t.Fatalf("cache size = %d, want %d", cache.Len(), MaxEntries)
+	}
+	oldest, _ := CacheKey(assistantwire.MCPToolsQuery{SessionID: "cap-0", Assistant: true})
+	if _, hit := cache.Get(oldest, 1, 1, now); hit {
+		t.Fatal("oldest snapshot was not evicted at MaxEntries")
+	}
+	newest, _ := CacheKey(assistantwire.MCPToolsQuery{SessionID: wireids.SessionID(fmt.Sprintf("cap-%d", MaxEntries+4)), Assistant: true})
+	if _, hit := cache.Get(newest, 1, 1, now); !hit {
+		t.Fatal("newest snapshot missing after eviction")
+	}
+}
+
+func TestCompactSceneNegotiationUsesSeparateCacheKeys(t *testing.T) {
+	var cache Snapshots
+	now := time.Unix(100, 0)
+	legacyQ := assistantwire.MCPToolsQuery{SessionID: "s1", Assistant: true, WithSOTASurface: true}
+	sceneQ := legacyQ
+	sceneQ.WithSOTASurfaceScene = true
+	legacyKey, _ := CacheKey(legacyQ)
+	sceneKey, _ := CacheKey(sceneQ)
+	if legacyKey == sceneKey {
+		t.Fatal("scene-aware and legacy compact queries collided in snapshot cache key")
+	}
+	cache.Put(legacyKey, 1, 1, assistantwire.MCPToolsReply{Revision: "ready"}, now)
+	cache.Put(sceneKey, 1, 1, assistantwire.MCPToolsReply{Revision: "ready", SOTASurface: true, SOTAScene: "leader"}, now)
+	if got, ok := cache.Get(legacyKey, 1, 1, now); !ok || got.SOTASurface || got.SOTAScene != "" {
+		t.Fatalf("legacy cache entry = %+v (%v)", got, ok)
+	}
+	if got, ok := cache.Get(sceneKey, 1, 1, now); !ok || !got.SOTASurface || got.SOTAScene != "leader" {
+		t.Fatalf("scene cache entry = %+v (%v)", got, ok)
 	}
 }

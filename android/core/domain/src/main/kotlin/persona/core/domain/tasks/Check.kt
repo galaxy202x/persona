@@ -14,7 +14,7 @@ import persona.core.contracts.parseTime
 val Todo.notDoneReason: String?
     get() {
         val c = check ?: return null
-        if (isDone || c.verdict.isBlank() || c.verdict == "done" || c.verdict == "unsure") return null
+        if (effectiveDoneAt() != null || c.verdict.isBlank() || c.verdict == "done" || c.verdict == "unsure") return null
         val reopened = parseTime(reopenedAt)
         if (reopened != null && parseTime(c.at)?.isBefore(reopened) != false) return null
         return c.reason?.trim().orEmpty()

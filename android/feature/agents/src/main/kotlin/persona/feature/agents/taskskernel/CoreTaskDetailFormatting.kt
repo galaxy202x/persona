@@ -9,6 +9,7 @@ import persona.core.contracts.TodoAsk
 import persona.core.contracts.TodoImage
 import persona.core.contracts.api.CoreTaskContent
 import persona.core.contracts.api.CoreTaskDetail
+import persona.core.contracts.api.CoreTaskDetailRow
 import persona.core.contracts.api.CoreTaskLink
 import persona.core.contracts.api.CoreTaskLinkRole
 import persona.core.contracts.api.CoreTaskStartFailure
@@ -193,8 +194,19 @@ internal object CoreTaskDetailFormat {
     }
 
     /** True when the task has an active start failure to surface in `CoreTaskStartFailureCard`. */
-    fun hasStartFailure(content: CoreTaskContent, terminal: Boolean): Boolean =
-        !terminal && (!content.startError.isNullOrBlank() || content.startFailure != null)
+    fun hasStartFailure(
+        content: CoreTaskContent,
+        terminal: Boolean,
+        failedStartSuperseded: Boolean? = null,
+    ): Boolean =
+        !terminal && failedStartSuperseded != true && (!content.startError.isNullOrBlank() || content.startFailure != null)
+
+    /** FailTodo's cached detail timestamp is not completion for either an initial or follow-up start failure. */
+    fun effectiveDoneAt(task: CoreTaskDetailRow): String? {
+        val stored = task.summary.doneAt ?: task.content.doneAt
+        if (TasksKernelFormat.isTerminal(task.summary)) return stored
+        return if (hasStartFailure(task.content, terminal = false, task.summary.failedStartSuperseded)) null else stored
+    }
 
     /** True when a coded sign-out refusal was resolved and the hub now permits retrying. */
     fun isSignedInAgain(failure: CoreTaskStartFailure?): Boolean =

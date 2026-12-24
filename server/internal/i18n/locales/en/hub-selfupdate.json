@@ -102,6 +102,7 @@
   "err_development_backup": "This program backup is no longer available. Refresh the backup versions.",
   "err_development_backup_path": "That backup folder can't be used: {error}",
   "err_development_backup_retain": "Keep between 1 and {max} snapshots.",
+  "err_check_interval": "Check frequency must be between {min} and {max} minutes.",
   "err_development_backup_recovery": "The current snapshot folder needs recovery before it can be changed: {error}",
   "err_quiesced": "The Persona server is pausing its writers for a backup. Try again in a moment.",
   "err_restarting": "The Persona server is restarting. Try again in a moment.",

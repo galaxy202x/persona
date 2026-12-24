@@ -269,12 +269,23 @@ describe("Staged /agents/new page, quick empty start, and sidebar preset handoff
     expect(q('[data-testid="new-agent-folder-trigger"]')?.textContent).not.toContain("Feature Worktree");
   });
 
-  it("renders recent setups on empty open, fills fields without auto-starting, and opens Options popover", async () => {
+  it("renders recent setups on empty open, fills fields without auto-starting, and opens Options popover when secondary controls are enabled", async () => {
     const recent: RecentSetup = {
       machine: "server", cwd: "/srv/code/app", launcher: "claude",
       model: "", agent_type: "claude", mode: "", effort: "", at: "2026-12-20T00:00:00Z",
     };
     localStorage.setItem(recentSetupsKey(), JSON.stringify([recent]));
+    state.placements = makeSnapshot([
+      makeBucket(AGENTS_LAUNCH_BAR_REGION, [
+        [AGENTS_LAUNCH_MACHINE, "pinned"],
+        [AGENTS_LAUNCH_WORKSPACE, "pinned"],
+        [AGENTS_LAUNCH_EMPTY_START, "pinned"],
+        [AGENTS_LAUNCH_RECENT_SETUPS, "pinned"],
+        [AGENTS_LAUNCH_WORKTREE, "more"],
+        [AGENTS_LAUNCH_COMPARE_RUNS, "more"],
+        [AGENTS_LAUNCH_ENGINE_HOST, "more"],
+      ]),
+    ]);
 
     act(() => root.render(<StagedNewAgentPage open onClose={() => {}} />));
     await flush();
@@ -471,6 +482,17 @@ describe("Staged /agents/new page, quick empty start, and sidebar preset handoff
   });
 
   it("renders frameless ghost config strip triggers and compact frameless MoreOptions rows", async () => {
+    state.placements = makeSnapshot([
+      makeBucket(AGENTS_LAUNCH_BAR_REGION, [
+        [AGENTS_LAUNCH_MACHINE, "pinned"],
+        [AGENTS_LAUNCH_WORKSPACE, "pinned"],
+        [AGENTS_LAUNCH_EMPTY_START, "pinned"],
+        [AGENTS_LAUNCH_RECENT_SETUPS, "pinned"],
+        [AGENTS_LAUNCH_WORKTREE, "more"],
+        [AGENTS_LAUNCH_COMPARE_RUNS, "more"],
+        [AGENTS_LAUNCH_ENGINE_HOST, "more"],
+      ]),
+    ]);
     vi.useFakeTimers();
     try {
       vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

@@ -129,8 +129,9 @@ func e2BaselineRosterState() *store.State {
 			Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting, Principle: "verify builds thoroughly before shipping"},
 			Impact:   entry.Impact{Moment: "task_start", Action: "run full verification suite"},
 		}),
-		// 5. >60-day old legacy nil-scope Workflow without Object (standing:true via Band 3;
-		// pins the nil-scope vs global-scope v0.6 classification boundary).
+		// 5. >60-day old legacy nil-scope Workflow without Object: a reusable workflow
+		// needs no explicit global scope, so it follows the same workflow_policy gate
+		// as the global one below (present, standing:false).
 		"e2b-wf-old-null-scope": mk(&entry.Entry{
 			ID: "e2b-wf-old-null-scope", Facet: entry.Workflow, Grain: entry.Action,
 			Text: "archive quarterly design notes in the shared handbook", Status: entry.Stable, Count: 4,
@@ -225,14 +226,14 @@ func TestRosterBaselineGolden(t *testing.T) {
 		byID[e.ID] = e
 	}
 	// Verify baseline population coverage: active Persona + >=4 curated standing
-	// entries (old explicit global, default-global, Class, >60d old Workflow) + ledger,
-	// while >60d global Workflow decays out of standing and Candidate/Dormant stay filtered.
+	// entries (old explicit global, default-global, Class) + ledger, while >60d
+	// Workflows (global or nil-scope) decay out of standing but stay listed, and
+	// Candidate/Dormant stay filtered.
 	wantStanding := []string{
 		"e2b-ledger-1",
 		"e2b-int-old-global",
 		"e2b-int-default-global",
 		"e2b-wf-global-class",
-		"e2b-wf-old-null-scope",
 		"e2b-judg-active",
 		"e2b-persona-active",
 	}
@@ -245,8 +246,10 @@ func TestRosterBaselineGolden(t *testing.T) {
 	if byID["e2b-persona-active"].Facet != "persona" || byID["e2b-persona-active"].Status != "active" {
 		t.Fatalf("expected active persona entry, got %+v", byID["e2b-persona-active"])
 	}
-	if e, ok := byID["e2b-wf-old"]; !ok || e.Standing {
-		t.Fatalf("expected >60d global workflow e2b-wf-old present with standing=false, got present=%v entry=%+v", ok, e)
+	for _, id := range []string{"e2b-wf-old", "e2b-wf-old-null-scope"} {
+		if e, ok := byID[id]; !ok || e.Standing {
+			t.Fatalf("expected >60d workflow %s present with standing=false, got present=%v entry=%+v", id, ok, e)
+		}
 	}
 	for _, dropped := range []string{"e2b-persona-cand", "e2b-judg-dorm"} {
 		if _, ok := byID[dropped]; ok {

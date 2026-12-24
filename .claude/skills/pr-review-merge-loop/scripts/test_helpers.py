@@ -194,6 +194,209 @@ class HelperTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             module["forwarded_flags"](["--model", "other"], {"--model"})
 
+    def _watcher_flags(self):
+        import pr_watch_review
+        schema = json.dumps(pr_watch_review.SCHEMA, separators=(",", ":"))
+        return schema, [
+            "-p", "--output-format", "json", "--json-schema", schema,
+            "--no-session-persistence", "--tools", "Read,Grep,Glob", "--safe-mode",
+            "--setting-sources", "", "--settings", '{"verbose":false}',
+            "--strict-mcp-config", "--permission-mode", "plan", "--disable-slash-commands",
+        ]
+
+    def test_interactive_reviewer_accepts_current_watcher_argv(self):
+        module = runpy.run_path(str(HERE / "herdr_review.py"))
+        schema, watcher_flags = self._watcher_flags()
+        self.assertGreater(len(schema), 2)
+        forwarded = module["forwarded_flags"](watcher_flags, {"--model"})
+        self.assertEqual(forwarded, watcher_flags)
+        module["validate_reviewer_flags"](forwarded)
+        launch, parsed_schema = module["interactive_command"]("cc_k3", forwarded)
+        self.assertEqual(launch, "cc_k3")
+        self.assertEqual(parsed_schema, schema)
+        with self.assertRaises(RuntimeError):
+            module["validate_reviewer_flags"]([
+                "-p", "--output-format", "json", "--json-schema", schema,
+                "--tools", "Read,Grep,Glob", "--permission-mode", "plan",
+                "--settings", '{"verbose":true}',
+            ])
+        with self.assertRaises(RuntimeError):
+            module["interactive_command"]("cc_k3", ["--unknown-flag"])
+
+    def test_interactive_reviewer_rejects_duplicate_missing_or_wrong_watcher_options(self):
+        module = runpy.run_path(str(HERE / "herdr_review.py"))
+        schema, watcher_flags = self._watcher_flags()
+        module["validate_reviewer_flags"](watcher_flags)
+
+        def replaced(flag, value):
+            flags = list(watcher_flags)
+            flags[flags.index(flag) + 1] = value
+            return flags
+
+        cases = [
+            ("duplicate tools Write", watcher_flags + ["--tools", "Write"],
+             "duplicate reviewer option --tools"),
+            ("duplicate verbose settings", watcher_flags + ["--settings", '{"verbose":true}'],
+             "duplicate reviewer option --settings"),
+            ("duplicate json schema", watcher_flags + ["--json-schema", "{}"],
+             "duplicate reviewer option --json-schema"),
+            ("missing trailing value",
+             ["-p", "--output-format", "json", "--json-schema", schema, "--tools"],
+             "missing reviewer option argument"),
+            ("option-like value", replaced("--tools", "--settings"),
+             "missing its value"),
+            ("wrong tools", replaced("--tools", "Write"), "read-only --tools"),
+            ("wrong settings", replaced("--settings", '{"verbose":true}'),
+             "non-verbose --settings"),
+            ("short schema", replaced("--json-schema", "{}"), "findings array"),
+            ("invalid schema", replaced("--json-schema", "not-json"), "schema is invalid"),
+            ("wrong output", replaced("--output-format", "text"), "output-format json"),
+            ("wrong permission", replaced("--permission-mode", "acceptEdits"),
+             "permission-mode plan"),
+            ("unknown flag", watcher_flags + ["--unknown-flag"],
+             "unsupported interactive reviewer flag"),
+        ]
+        for name, flags, error in cases:
+            with self.subTest(name):
+                with self.assertRaisesRegex(RuntimeError, error):
+                    module["validate_reviewer_flags"](flags)
+                if name.startswith("duplicate"):
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        module["forwarded_flags"](flags, {"--model"})
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        module["interactive_command"]("cc_k3", flags)
+        with self.assertRaisesRegex(RuntimeError, "missing reviewer option argument"):
+            module["validate_reviewer_flags"](
+                ["-p", "--output-format", "json", "--json-schema", schema,
+                 "--permission-mode", "plan", "--tools"])
+
+    def test_interactive_reviewer_rejects_invalid_schema_and_setting_sources_before_slot(self):
+        import socket
+        module = runpy.run_path(str(HERE / "herdr_review.py"))
+        schema, watcher_flags = self._watcher_flags()
+        schema_object = json.loads(schema)
+
+        def with_schema(value):
+            flags = list(watcher_flags)
+            flags[flags.index("--json-schema") + 1] = json.dumps(value, separators=(",", ":"))
+            return flags
+
+        null_findings = dict(schema_object, properties=dict(schema_object["properties"], findings=None))
+        nullable_findings = dict(schema_object, properties=dict(schema_object["properties"],
+                                                                 findings={"type": ["array", "null"]}))
+        string_findings = dict(schema_object, properties=dict(schema_object["properties"],
+                                                                findings={"type": "string"}))
+        items_null = json.loads(schema)
+        items_null["properties"]["findings"]["items"] = None
+        max_items_negative = json.loads(schema)
+        max_items_negative["properties"]["findings"]["maxItems"] = -1
+        nested_min_length_negative = json.loads(schema)
+        nested_min_length_negative["properties"]["findings"]["items"]["properties"]["path"]["minLength"] = -1
+        minimum_string = json.loads(schema)
+        minimum_string["properties"]["findings"]["items"]["properties"]["line"]["minimum"] = "x"
+        enum_bad = json.loads(schema)
+        enum_bad["properties"]["findings"]["items"]["properties"]["severity"]["enum"] = "bad"
+        unknown_keyword = json.loads(schema)
+        unknown_keyword["properties"]["findings"]["items"]["properties"]["path"]["x-unknownConstraint"] = True
+        bool_count = json.loads(schema)
+        bool_count["properties"]["findings"]["maxItems"] = True
+        sources = list(watcher_flags)
+        sources[sources.index("--setting-sources") + 1] = "user,project,local"
+        cases = [
+            ("null findings schema", with_schema(null_findings), "findings array"),
+            ("nullable findings schema", with_schema(nullable_findings), "findings array"),
+            ("string findings schema", with_schema(string_findings), "findings array"),
+            ("null findings items", with_schema(items_null), "schema is invalid"),
+            ("negative maxItems", with_schema(max_items_negative), "non-negative integer"),
+            ("negative nested minLength", with_schema(nested_min_length_negative), "non-negative integer"),
+            ("nested minimum string", with_schema(minimum_string), "must be a number"),
+            ("enum string", with_schema(enum_bad), "enum must be a non-empty array"),
+            ("unknown keyword", with_schema(unknown_keyword), "unsupported keyword"),
+            ("bool count", with_schema(bool_count), "non-negative integer"),
+            ("non-empty setting-sources", sources, "empty --setting-sources"),
+        ]
+        with tempfile.TemporaryDirectory(prefix="hr-") as root:
+            socket_path = Path(root) / "sock"
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.bind(str(socket_path))
+            server.listen(1)
+            self.addCleanup(server.close)
+            config_path = Path(root) / "config.json"
+            config_path.write_text(json.dumps({
+                "herdr_command": "herdr", "session": "test",
+                "runtime_directory": str(Path(root) / "runtime"),
+                "reviewer_launcher": "cc_k3", "socket_path": str(socket_path), "slots": 1,
+            }))
+            for name, flags, error in cases:
+                with self.subTest(name):
+                    acquire = unittest.mock.Mock()
+                    with patch.dict(module["main"].__globals__, {"acquire_slot": acquire}), \
+                            patch.object(sys, "argv", ["herdr_review.py", str(config_path), "--", *flags]):
+                        with self.assertRaisesRegex(RuntimeError, error):
+                            module["main"]()
+                    acquire.assert_not_called()
+            calls = []
+
+            def acquire(root_arg, slots_arg, flags_arg):
+                calls.append((root_arg, slots_arg, flags_arg))
+
+            with patch.dict(module["main"].__globals__, {"acquire_slot": acquire}), \
+                    patch.object(sys, "argv", ["herdr_review.py", str(config_path), "--", *watcher_flags]):
+                module["main"]()
+            self.assertEqual(calls, [(Path(root) / "runtime", 1, watcher_flags)])
+
+    def test_interactive_reviewer_uses_validator_for_without_top_level_check_schema(self):
+        import types
+        module = runpy.run_path(str(HERE / "herdr_review.py"))
+        schema, watcher_flags = self._watcher_flags()
+        fake = types.ModuleType("jsonschema")
+
+        class FakeSchemaError(Exception):
+            pass
+
+        class FakeValidator:
+            @classmethod
+            def check_schema(cls, value):
+                if value.get("$schema") == "unsupported-test-schema":
+                    raise FakeSchemaError("invalid schema")
+
+        fake.SchemaError = FakeSchemaError
+        fake.validators = types.SimpleNamespace(validator_for=lambda value: FakeValidator)
+        self.assertFalse(hasattr(fake, "check_schema"))
+        bad_schema = json.loads(schema)
+        bad_schema["$schema"] = "unsupported-test-schema"
+        bad_flags = list(watcher_flags)
+        bad_flags[bad_flags.index("--json-schema") + 1] = json.dumps(bad_schema, separators=(",", ":"))
+        with tempfile.TemporaryDirectory(prefix="hr-") as root:
+            import socket
+            socket_path = Path(root) / "sock"
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.bind(str(socket_path))
+            server.listen(1)
+            self.addCleanup(server.close)
+            config_path = Path(root) / "config.json"
+            config_path.write_text(json.dumps({
+                "herdr_command": "herdr", "session": "test",
+                "runtime_directory": str(Path(root) / "runtime"),
+                "reviewer_launcher": "cc_k3", "socket_path": str(socket_path), "slots": 1,
+            }))
+            with patch.dict(sys.modules, {"jsonschema": fake}):
+                acquire = unittest.mock.Mock()
+                with patch.dict(module["main"].__globals__, {"acquire_slot": acquire}), \
+                        patch.object(sys, "argv", ["herdr_review.py", str(config_path), "--", *bad_flags]):
+                    with self.assertRaisesRegex(RuntimeError, "schema is invalid"):
+                        module["main"]()
+                acquire.assert_not_called()
+                calls = []
+
+                def acquire_ok(root_arg, slots_arg, flags_arg):
+                    calls.append((root_arg, slots_arg, flags_arg))
+
+                with patch.dict(module["main"].__globals__, {"acquire_slot": acquire_ok}), \
+                        patch.object(sys, "argv", ["herdr_review.py", str(config_path), "--", *watcher_flags]):
+                    module["main"]()
+                self.assertEqual(calls, [(Path(root) / "runtime", 1, watcher_flags)])
+
     def test_interactive_socket_keeps_large_prompt_out_of_argv(self):
         module = runpy.run_path(str(HERE / "herdr_review.py"))
         payload = (("Review exact diff\n" + "+ changed 行\n") * 9000) + "final schema and marker"

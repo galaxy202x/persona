@@ -353,9 +353,5 @@
   "online_meetings_activation": "Applies at once on the Meetings page. The card shows only while your Persona server can join online meetings.",
   "online_meetings_rollback": "Turn this off to hide the card again. Your bookings stay, and the assistant still joins the meetings you booked.",
   "online_meetings_loading": "Waiting for the Persona server layout to load.",
-  "online_meetings_unsupported": "Requires a Persona server that supports the Online meetings card.",
-  "staged_new_agent_title": "Full-page New Agent composer",
-  "staged_new_agent_hint": "The Agents + opens a new conversation directly, without a terminal menu or setup dialog. Choose a computer and folder below the message.",
-  "staged_new_agent_activation": "Applies immediately the next time you click New Agent in this browser.",
-  "staged_new_agent_rollback": "Turn this off anytime to return to the classic New Agent modal dialog. Your draft and recent setups are kept."
+  "online_meetings_unsupported": "Requires a Persona server that supports the Online meetings card."
 }

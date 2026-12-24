@@ -10,6 +10,10 @@ type AssistantExecution struct {
 	HarnessLabel string             `json:"harness_label,omitempty"`
 	Location     *ExecutionLocation `json:"location,omitempty"`
 
+	// RuntimeConnected is evidence from the node that the session's runtime is connected.
+	// Older nodes omit it, so an offline runtime session can still be ambiguous.
+	RuntimeConnected bool `json:"runtime_connected,omitempty"`
+
 	// Mode is how a native Claude process runs when the assistant's claude_interactive setting is on (#10058):
 	// "interactive" (interactive Claude Code) or "print" (claude -p although interactive was asked for, ModeNote
 	// saying why). Empty when the setting is off, and for anything but Claude.

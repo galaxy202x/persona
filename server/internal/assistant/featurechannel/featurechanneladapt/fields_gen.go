@@ -52,7 +52,6 @@ func deviceFeatures() []featurechannel.Feature {
 	return []featurechannel.Feature{
 		featurechannel.FeatureTerminalLocalOutput(),
 		featurechannel.FeatureGraphNarrow(),
-		featurechannel.FeatureStagedNewAgent(),
 		featurechannel.FeatureHealthWorkspace(),
 		featurechannel.FeatureHealthDashboard(),
 		featurechannel.FeatureTerminalNativeVT(),

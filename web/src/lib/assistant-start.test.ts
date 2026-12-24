@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "../i18n";
+import type { StartRetry } from "./assistant-start";
 
 const hub = vi.hoisted(() => ({ features: [] as string[] }));
 vi.mock("./store", () => ({ getState: () => ({ features: hub.features }), isOpen: () => true, onHubEvent: () => () => {} }));
@@ -7,7 +9,9 @@ vi.mock("../ui/atoms", () => ({ toast: (...a: unknown[]) => shown.toasts.push(a)
 vi.mock("./router", () => ({ navigate: (to: string) => shown.navigate.push(to) }));
 
 const { startConversation, START_OPS_FEATURE } = await import("./assistant-start");
+const { errorText } = await import("./api");
 const { OP_HEADER } = await import("./ops");
+const { codedFailure } = await import("./readiness");
 
 const OP = "0b6c1c9e-4f1a-4c3b-9d2e-7a5f8e1d2c3b";
 const SESSION = { machine_id: "m1", session_id: "s1" };
@@ -70,7 +74,7 @@ describe("starting a conversation (#1382)", () => {
     const retry = { current: null };
     const input = { prompt: "Plan a trip" };
     const first = startConversation(input, undefined, OP, retry);
-    const uncertain = expect(first).rejects.toMatchObject({ code: "assistant_in_doubt" });
+    const uncertain = expect(first).rejects.toMatchObject({ code: "assistant_in_doubt", message: t("lib-api.turn_outcome_uncertain") });
     await vi.dynamicImportSettled();
     await vi.advanceTimersByTimeAsync(700);
     await uncertain;
@@ -106,6 +110,119 @@ describe("starting a conversation (#1382)", () => {
     vi.stubGlobal("fetch", fetch);
     await expect(startConversation({ prompt: "x" }, undefined, OP)).rejects.toBeInstanceOf(TypeError);
     expect(opsOf(fetch)).toEqual([""]);
+  });
+});
+
+describe("interactive turn receipt errors", () => {
+  beforeEach(() => { hub.features = [START_OPS_FEATURE]; });
+
+  it("shows the computer's localized explanation and keeps the receipt details when the outcome is unknown", async () => {
+    const receiptError = {
+      code: "node_unreachable", delivered: "none", user_message: ` ${t("lib-api.computer_offline")} `,
+      error: "Computer unavailable", detail: "connection closed", machine_name: "Studio", launcher: "claude", request_id: "r1",
+      action: "confirm_computer",
+    };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ operation_id: OP, state: "unknown", error: receiptError }, 202)));
+
+    const error = await startConversation({ prompt: "hello" }, undefined, OP).catch((e: unknown) => e);
+    const message = receiptError.user_message.trim();
+    expect(error).toMatchObject({
+      code: "assistant_in_doubt", message,
+      body: { ...receiptError, code: "assistant_in_doubt", delivered: "unknown" },
+    });
+    expect(codedFailure(error)).toMatchObject({
+      error: message, detail: receiptError.detail, machine: "Studio", action: "confirm_computer", launcher: "claude", requestId: "r1",
+    });
+  });
+
+  it("still offers to wake the computer when the receipt reports a disconnect", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ operation_id: OP, state: "unknown", error: { code: "node_unreachable" } }, 202)));
+
+    const error = await startConversation({ prompt: "hello" }, undefined, OP).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: "assistant_in_doubt", message: t("lib-api.computer_dropped"), body: { action: "wake_computer" } });
+    expect(codedFailure(error).action).toBe("wake_computer");
+  });
+
+  it.each([404, 403])("shows the unconfirmed outcome when reading a receipt returns %d", async (status) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(response({ operation_id: OP, state: "queued" }, 202))
+      .mockResolvedValueOnce(response({ error: "Read failed" }, status)));
+    const started = startConversation({ prompt: "hello" }, undefined, OP);
+    const rejected = expect(started).rejects.toMatchObject({ code: "assistant_in_doubt", message: t("lib-api.turn_outcome_uncertain") });
+    await vi.dynamicImportSettled();
+    await vi.advanceTimersByTimeAsync(600);
+    await rejected;
+  });
+
+  it("shows the unconfirmed outcome when the four-minute polling deadline passes", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ operation_id: OP, state: "queued" }, 202)));
+    const started = startConversation({ prompt: "hello" }, undefined, OP);
+    const rejected = expect(started).rejects.toMatchObject({ code: "assistant_in_doubt", message: t("lib-api.turn_outcome_uncertain") });
+    await vi.dynamicImportSettled();
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    await rejected;
+  });
+
+  it("propagates AbortError when credentials change during a receipt read", async () => {
+    let token = "tok";
+    vi.stubGlobal("localStorage", { getItem: () => token });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(response({ operation_id: OP, state: "queued" }, 202))
+      .mockImplementationOnce(async () => {
+        token = "next-token";
+        throw new Error("Receipt read interrupted");
+      }));
+    const started = startConversation({ prompt: "hello" }, undefined, OP);
+    const rejected = expect(started).rejects.toMatchObject({ name: "AbortError" });
+    await vi.dynamicImportSettled();
+    await vi.advanceTimersByTimeAsync(600);
+    await rejected;
+  });
+
+  it("keeps the operation id when a receipt read aborts with current credentials", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(response({ operation_id: OP, state: "queued" }, 202))
+      .mockRejectedValueOnce(new DOMException("The fetch was aborted", "AbortError")));
+    const retry: StartRetry = { current: null };
+    const started = startConversation({ prompt: "hello" }, undefined, OP, retry);
+    const rejected = expect(started).rejects.toMatchObject({ code: "assistant_in_doubt" });
+    await vi.dynamicImportSettled();
+    await vi.advanceTimersByTimeAsync(600);
+    await rejected;
+    expect(retry.current?.id).toBe(OP);
+  });
+
+  it.each([
+    { error: { user_message: " Localized explanation ", error: "Summary", detail: "Diagnostic" }, message: "Localized explanation" },
+    { error: { user_message: " ", error: " Summary ", detail: "Diagnostic" }, message: "Summary" },
+    { error: { user_message: false, error: "", detail: " Diagnostic " }, message: "Diagnostic" },
+    { error: { code: "node_unreachable", delivered: "none" }, message: t("lib-api.computer_offline") },
+    { error: {}, message: undefined },
+    { error: undefined, message: undefined },
+  ])("uses the best available message on a failed receipt ($message)", async ({ error, message }) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ operation_id: OP, state: "failed", error }, 202)));
+
+    await expect(startConversation({ prompt: "hello" }, undefined, OP)).rejects.toMatchObject({
+      status: 409, message: message ?? t("lib-api.turn_failed"), body: { ...error, operation_state: "failed" },
+    });
+  });
+
+  it("shows the computer as offline when a failed receipt omits delivery", async () => {
+    const error = { code: "node_unreachable" };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ operation_id: OP, state: "failed", error }, 202)));
+
+    const err = await startConversation({ prompt: "hello" }, undefined, OP).catch((e: unknown) => e);
+    const message = t("lib-api.computer_offline");
+    expect(err).toMatchObject({
+      status: 409, message, body: { ...error, delivered: "none", operation_state: "failed" },
+    });
+    expect(errorText(err)).toBe(message);
+  });
+
+  it.each([undefined, "other"])("shows the unconfirmed outcome for an Inbox receipt with operation_id %s", async (operation_id) => {
+    const { enqueueInboxTurn } = await import("./assistant-turn");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ operation_id, state: "queued" }, 202)));
+
+    await expect(enqueueInboxTurn("/inbox/mail:example/handoff/queue", { client_id: OP }, OP)).rejects.toMatchObject({
+      code: "assistant_in_doubt", message: t("lib-api.turn_outcome_uncertain"),
+    });
   });
 });
 

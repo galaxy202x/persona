@@ -3,6 +3,7 @@ package transcript
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -81,6 +82,60 @@ func isSettledTurnClose(it proto.Item, input *settledInputGroup) bool {
 		return input != nil && input.matches(it.TurnDuration.UserItemID)
 	}
 	return false
+}
+
+// WithoutEarlierTurnEnds is items (one page, in order) without the turn_duration records that close an earlier turn
+// than the one they are written in: the previous prompt's end can arrive after the next prompt, and names its own
+// (isSettledTurnClose). A message taken in mid-turn (Queued) belongs to the turn it came into, so an end may name it.
+// An end that names no input counts where it stands, and so does one on a page that shows no turn input: a turn longer
+// than a page (File.PageTurns' maxItems) comes without the prompt that opened it.
+func WithoutEarlierTurnEnds(items []proto.Item) []proto.Item {
+	out := make([]proto.Item, 0, len(items))
+	var input settledInputGroup
+	opened := false
+	for _, it := range items {
+		switch {
+		case isSettledTurnInput(it):
+			input.observe(it)
+			opened = true
+		case it.Kind == "turn_duration" && opened && !isSettledTurnClose(it, &input):
+			continue
+		default:
+			input.active = false
+			if it.Queued && it.Role == "user" && it.ID != "" {
+				input.ids = append(input.ids, it.ID)
+			}
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
+// TurnsBegunBy is items (one page, in order) without the turns begun after at, and whether there were any. A page of a
+// session's last turn can hold more than that: it starts at the user's last message (pagePrompt), and a turn may begin
+// without one, by a notice that woke the agent, or by the agent going on by itself. So a turn begins with its input
+// (isSettledTurnInput), or, once one has ended, with whatever comes next.
+func TurnsBegunBy(items []proto.Item, at time.Time) (begun []proto.Item, later bool) {
+	var input settledInputGroup
+	ended := false
+	for i, it := range items {
+		starts := isSettledTurnInput(it)
+		if (starts || ended && isActiveTurnContent(it)) && it.TS.After(at) {
+			return items[:i], true
+		}
+		switch {
+		case starts:
+			input.observe(it)
+			ended = false
+			continue
+		case it.Compact == nil && isSettledTurnClose(it, &input):
+			ended = true
+		case isActiveTurnContent(it):
+			ended = false
+		}
+		input.active = false
+	}
+	return items, false
 }
 
 // isActiveTurnContent reports whether an item appearing after a closing marker indicates a

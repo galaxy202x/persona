@@ -270,7 +270,7 @@ func RegistryAll() Registry {
 		NewEntry(FeatureSideWorkspace(), StageBeta()),
 		NewEntry(FeatureSelectionMenu(), StageBeta()),
 		NewEntry(FeatureSessionInsights(), StageBeta()),
-		NewEntry(FeatureStagedNewAgent(), StageBeta()),
+		NewEntry(FeatureStagedNewAgent(), StageRemoved(ToggleOn())),
 		NewEntry(FeatureHealthWorkspace(), StageBeta()),
 		NewEntry(FeatureHealthDashboard(), StageBeta()).Needing(FeatureHealthWorkspace()).NeedingModule(ModuleHealth()),
 		NewEntry(FeatureTerminalNativeVT(), StageBeta()),

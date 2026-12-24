@@ -115,7 +115,10 @@ internal class ActivityScreenCaptureObserver(
     private val sdkInt: Int = Build.VERSION.SDK_INT,
 ) : ScreenCaptureObserver {
     override fun register(onCapture: () -> Unit): AutoCloseable {
-        if (!isScreenshotBannerSupported(sdkInt)) return AutoCloseable {}
+        // The device check is what lint reads; [sdkInt] lets a test stand in for an older device.
+        if (!isScreenshotBannerSupported(sdkInt) || Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            return AutoCloseable {}
+        }
         return registerApi34(activity, onCapture)
     }
 

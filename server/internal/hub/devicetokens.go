@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -106,6 +105,7 @@ type principal struct {
 	// extOpens, extScope: an extension's token opens the request's route (the manager said), else the scope it lacks.
 	extOpens bool
 	extScope string
+	ptc      *httpauth.PTCVerdict // a ptc_ credential: its owning manager's verdict (assistant_link.go)
 
 	// A persisted device credential supplied this identity. Pairing codes and extensions have IDs too.
 	registeredDevice bool
@@ -198,6 +198,9 @@ func (h *Hub) lookupToken(ctx context.Context, tok string) (principal, bool, err
 	if strings.HasPrefix(tok, extTokenPrefix) { // the manager made it and says whose it is (extensions_link.go)
 		p, ok, _, _, _ := h.authorizeExtension(ctx, tok, nil)
 		return p, ok, nil
+	}
+	if httpauth.IsPTCToken(tok) { // project to-do credential: its owning manager decides
+		return h.authorizeProjectTodo(ctx, tok)
 	}
 	if strings.HasPrefix(tok, viewLinkPrefix) { // short-lived read-only view link (view_links.go)
 		p, ok := h.lookupViewLink(tok)
@@ -388,197 +391,73 @@ func (h *Hub) picksFreeText(id string, r proto.Resolution) bool {
 	return false
 }
 
+// tokenRoutes mounts the device-token and URL-sign endpoints through hub/httpauth, which owns registration,
+// request parsing/validation, typed wire records and error mapping (H11, #34788). The root keeps the Hub state
+// and supplies the narrow adapters below; the credential core (principal, lookup, revocation) stays in this file.
 func (h *Hub) tokenRoutes(api *http.ServeMux) {
-	api.HandleFunc("POST /api/v1/auth/url-sign", h.handleURLSign)
-	// Trade the caller's credential for a device token. kind "watch" gets an answer-only one; kind "link" a
-	// persona-link credential for the link machine named in "machine" (link.go). A browser signing in again names its
-	// earlier credential in "replaces", and that one is revoked once the new one is made, when it is a web one: a
-	// browser keeps one device instead of a row of them with the same name (docs/protocol/protocol.md "Authentication").
-	api.HandleFunc("POST /api/v1/auth/tokens", func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Name     string          `json:"name"`
-			Kind     string          `json:"kind"`
-			Machine  string          `json:"machine"`
-			Replaces string          `json:"replaces"`
-			Scopes   json.RawMessage `json:"scopes"`
-			Machines json.RawMessage `json:"machines"`
-			// SystemName: what a computer's system calls it (link: persona-link pair), its name when it has none yet.
-			SystemName string `json:"system_name"`
-		}
-		if err := decodeJSONBody(w, r, &req, 4<<10); err != nil {
-			writeBodyErr(w, err, err)
-			return
-		}
-		p := principalOf(r.Context())
-		if p.Role != roleFull && p.Role != roleLinkPair {
-			writeErr(w, http.StatusForbidden, errors.New("this device may not add devices"))
-			return
-		}
-		if h.store == nil {
-			writeErr(w, http.StatusServiceUnavailable, errors.New("no database"))
-			return
-		}
-		if req.Machines != nil {
-			writeErrCode(w, http.StatusBadRequest, "unsupported_machine_restriction", errors.New("device token machine restrictions are not supported"))
-			return
-		}
-		var scopes []string
-		if req.Scopes != nil {
-			if p.Role != roleFull || p.ID != "" || p.PairHash != "" {
-				scopedPermissionDenied(w, "")
-				return
+	httpauth.RegisterTokenRoutes(api, h.tokenDeps())
+}
+
+// tokenDeps binds the httpauth token routes to this Hub's store, auth, push/phone projections and side effects.
+func (h *Hub) tokenDeps() httpauth.TokenDeps {
+	return httpauth.TokenDeps{
+		Principal: func(r *http.Request) httpauth.Principal {
+			p := principalOf(r.Context())
+			return httpauth.Principal{
+				ID:           p.ID,
+				Role:         p.Role,
+				PairHash:     p.PairHash,
+				PairRedeemed: p.pairRedeemed,
+				Machine:      p.Machine,
 			}
-			if req.Kind != "" && req.Kind != "other" || req.Machine != "" || req.Replaces != "" {
-				writeErrCode(w, http.StatusBadRequest, "invalid_scoped_device", errors.New("scoped device tokens require kind other"))
-				return
+		},
+		HashToken:      hashToken,
+		RandomHex:      randomHex,
+		Store:          func() httpauth.TokenStore { return h.store },
+		ValidScopes:    validDeviceScopes,
+		ScopedDenied:   scopedPermissionDenied,
+		MachineRevoked: func(machine string) bool { return h.isMachineRevoked(wireids.MachineID(machine), "") },
+		LinkEntry: func(machine string) (string, bool) {
+			mc := h.knownEntry(machine)
+			if mc == nil || mc.Kind != kindLink {
+				return "", false
 			}
-			if json.Unmarshal(req.Scopes, &scopes) != nil || !validDeviceScopes(scopes) {
-				writeErrCode(w, http.StatusBadRequest, "invalid_device_scopes", errors.New("provide a nonempty list of distinct Agent scopes"))
-				return
-			}
-		}
-		kind, role, machine := req.Kind, roleFull, ""
-		if p.Role == roleLinkPair { // made for one machine's persona-link: that credential, and no other
-			if req.Machine != "" && req.Machine != p.Machine {
-				writeErr(w, http.StatusForbidden, fmt.Errorf("this pairing code is for machine %q", p.Machine))
-				return
-			}
-			kind, req.Machine = "link", p.Machine
-		}
-		switch kind {
-		case "link":
-			machine, role = req.Machine, roleLink
-			if h.isMachineRevoked(wireids.MachineID(machine), "") {
-				writeErrCode(w, http.StatusForbidden, "machine_revoked", errors.New("machine is revoked"))
-				return
-			}
-			if mc := h.knownEntry(machine); mc == nil || mc.Kind != kindLink { // hub.json's, or one its manager keeps (devices_relay.go)
-				writeErr(w, http.StatusBadRequest, fmt.Errorf("no machine %q of kind link", machine))
-				return
-			}
-		case "watch":
-			role = roleAnswer
-		case "phone", "web":
-		default:
-			kind = "other"
-		}
-		if len(scopes) > 0 {
-			role = roleScoped
-		}
-		name := strings.TrimSpace(req.Name)
-		if name == "" || len([]rune(name)) > 80 {
-			name = map[string]string{"phone": "iPhone", "watch": "Apple Watch"}[kind]
+			return mc.Name, true
+		},
+		// The fallback names are product data that must keep its existing Chinese bytes; the hard-coded-text
+		// baseline pins this file at two occurrences, so the literals stay in the root adapter.
+		DefaultName: func(kind, machine string) string {
+			name := map[string]string{"phone": "iPhone", "watch": "Apple Watch"}[kind]
 			if kind == "link" {
 				name = h.knownEntry(machine).Name + " 的 Persona Link"
 			}
 			if name == "" {
 				name = "设备"
 			}
-		}
-		tok := "jd_" + randomHex(24)
-		dt := db.DeviceToken{ID: "dev_" + randomHex(6), Name: name, Kind: kind, Role: role, MachineID: machine, Scopes: scopes}
-		var err error
-		if p.PairHash != "" {
-			ok := !p.pairRedeemed // a code traded already fails as the transaction would, without running it
-			if ok {
-				ok, err = h.store.RedeemPairToken(r.Context(), p.PairHash, dt, hashToken(tok))
-			}
-			if err == nil && !ok {
-				// A failed trade is a failed credential, refused and counted as the auth middleware does (http.go
-				// authFailure): a blocked source gets 429. A member that forwarded the request already counts the 401
-				// against the source (peer_http.go memberForward).
-				failures, refused := h.authFailure(w, r, false, true)
-				if refused {
-					return
-				}
-				h.securityError(w, r, http.StatusUnauthorized, "", failures)
-				return
-			}
-		} else {
-			err = h.store.CreateDeviceToken(r.Context(), dt, hashToken(tok))
-		}
-		if errors.Is(err, db.ErrMachineRevoked) {
-			writeErrCode(w, http.StatusForbidden, "machine_revoked", err)
-			return
-		}
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		}
-		h.logf("device token %s for %q (%s, %s)", dt.ID, name, kind, role)
-		replaced := h.replaceDeviceToken(r.Context(), dt.ID, kind, req.Replaces)
-		if kind == "link" {
-			h.revokeOtherLinkTokens(r.Context(), machine, dt.ID)
-			h.machineAudit(r.Context(), machine, "redeem", dt.ID, nil)
-			h.nameAfterSystem(r.Context(), machine, req.SystemName)
-		}
-		if kind == "link" && h.machinePending(machine) {
-			h.notifyComputerJoining(machine) // the one to confirm (machines_add.go)
-		} else {
-			h.notifyPairing(name, dt.ID) // also when it replaced one: a credential was still made
-		}
-		resp := map[string]any{"id": dt.ID, "token": tok, "role": role, "name": name, "machine": machine}
-		if len(scopes) > 0 {
-			resp["scopes"] = scopes
-		}
-		if replaced != "" {
-			resp["replaced"] = replaced
-		}
-		writeJSON(w, resp)
-	})
-	api.HandleFunc("GET /api/v1/auth/tokens", func(w http.ResponseWriter, r *http.Request) {
-		// A protocol-rejected device may only learn its own credential id so it can sign out.
-		// Returning the full list here would expose every device on the account during recovery.
-		if compat.RecoverySelfList(r.Context()) {
-			writeJSON(w, map[string]string{"current": principalOf(r.Context()).ID})
-			return
-		}
-		list := []db.DeviceToken{}
-		if h.store != nil {
-			var err error
-			if list, err = h.store.DeviceTokens(r.Context()); err != nil {
-				writeErr(w, http.StatusInternalServerError, err)
-				return
-			}
-		}
-		// push: per token, the way pushes reach the device it registered (Settings › Devices, #5998); phone: the primary
-		// device for phone calls and the devices that can be it (phone_primary.go); online: credentials with a live
-		// WebSocket or Persona Link right now (#15634).
-		writeJSON(w, deviceTokensResponse{
-			Tokens:  list,
-			Current: principalOf(r.Context()).ID,
-			Push:    h.push.routesByCredential(),
-			Phone:   h.phonePrimaryView(list),
-			Online:  h.onlineCredentials(),
-		})
-	})
-	api.HandleFunc("DELETE /api/v1/auth/tokens/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if h.store == nil {
-			writeErr(w, http.StatusServiceUnavailable, errors.New("no database"))
-			return
-		}
-		id := r.PathValue("id")
-		ok, err := h.store.RevokeDeviceToken(r.Context(), id)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		}
-		if !ok {
-			writeErr(w, http.StatusNotFound, errors.New("no such device"))
-			return
-		}
-		h.revoked(id)
-		h.sendRevocations(newlyReachable(nil, h.meshView()))
-		writeJSON(w, map[string]any{"ok": true})
-	})
-}
-
-type deviceTokensResponse struct {
-	Tokens  []db.DeviceToken     `json:"tokens"`
-	Current string               `json:"current"`
-	Push    map[string]pushRoute `json:"push"`
-	Phone   phonePrimaryView     `json:"phone"`
-	Online  []string             `json:"online"`
+			return name
+		},
+		AuthFailure:      h.authFailure,
+		SecurityError:    h.securityError,
+		ReplaceToken:     h.replaceDeviceToken,
+		RevokeOtherLink:  h.revokeOtherLinkTokens,
+		MachineAudit:     h.machineAudit,
+		NameAfterSystem:  h.nameAfterSystem,
+		MachinePending:   h.machinePending,
+		NotifyJoining:    h.notifyComputerJoining,
+		NotifyPairing:    h.notifyPairing,
+		RecoverySelfList: func(r *http.Request) bool { return compat.RecoverySelfList(r.Context()) },
+		PushRoutes:       func() map[string]pushRoute { return h.push.routesByCredential() },
+		PhonePrimary:     h.phonePrimaryView,
+		Online:           h.onlineCredentials,
+		Revoked:          h.revoked,
+		SendRevocations:  func() { h.sendRevocations(newlyReachable(nil, h.meshView())) },
+		SignedURL:        func(r *http.Request) bool { return signedURLOf(r.Context()) },
+		SignURL: func(ctx context.Context, raw string, now time.Time) (string, time.Time, error) {
+			return h.signURLForPrincipal(principalOf(ctx), requestClientOf(ctx), raw, now)
+		},
+		ForbiddenSignErr: errURLSignForbidden,
+		Logf:             h.logf,
+	}
 }
 
 func replaceableKind(kind string) bool {

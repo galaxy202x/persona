@@ -437,7 +437,7 @@ func (s *Service) deliverCI(ctx context.Context, e db.SessionWork, now time.Time
 	}
 	s.work.sent[key] = time.Now()
 	s.work.mu.Unlock()
-	sendCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	sendCtx, cancel := context.WithTimeout(ctx, s.workSendWait(e.MachineID, e.SessionID))
 	err = s.call(sendCtx, e.MachineID, DeviceSessionSendOnce, map[string]any{"session_id": e.SessionID, "text": e.Work.CI.Message, "client_msg_id": id}, nil)
 	cancel()
 	s.work.mu.Lock()

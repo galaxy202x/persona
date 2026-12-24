@@ -118,7 +118,10 @@ func (u *AgyTranscriptUsage) ObserveContextStep(step AgyStep) {
 		u.contextStats.ConversationBytes += transcript.SampleContextBytes(step.content) + transcript.SampleContextBytes(step.thinking)
 		for _, call := range step.toolCalls {
 			if call != nil {
-				u.contextStats.ToolsBytes += transcript.SampleContextBytes(call.name) + transcript.SampleContextBytes(call.args)
+				// Align with Claude/Codex semantics: ToolsBytes only covers tool/MCP
+				// definition schemas, while call names and arguments are tool activity
+				// and belong to ToolOutputBytes.
+				u.contextStats.ToolOutputBytes += transcript.SampleContextBytes(call.name) + transcript.SampleContextBytes(call.args)
 			}
 		}
 	case "GENERIC":

@@ -78,7 +78,6 @@ import persona.core.contracts.api.TasksApi
 import persona.core.contracts.generated.ConversationTray
 import persona.core.contracts.generated.OwnerAsk
 import persona.core.contracts.generated.TodoCounts
-import persona.core.contracts.generated.TodoLineKey
 import persona.core.contracts.generated.TodoListSection
 import persona.core.contracts.generated.TodoReason
 import persona.core.contracts.generated.TodoSharedBlocker
@@ -151,9 +150,7 @@ data class TodoHistoryState(
 )
 
 /** A cursor walks the whole list. Only closed rows belong in the history. */
-private fun Todo.isClosedHistoryRow(): Boolean =
-    (isDone && (startError.isNullOrEmpty() || isCancelled)) ||
-        view?.reason == TodoReason.Superseded || view?.line?.key == TodoLineKey.Superseded.raw
+private fun Todo.isClosedHistoryRow(): Boolean = isClosedForHistory()
 
 private class TodoHistoryProgress(val start: String) {
     var next: String? = start
@@ -1432,6 +1429,7 @@ class TasksStore(
             waiting = signals.waiting,
             supervisorWork = signals.supervisorWork,
             nowMs = clock.millis(),
+            sessions = agents,
         )
     }
 

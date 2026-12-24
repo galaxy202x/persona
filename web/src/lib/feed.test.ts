@@ -612,6 +612,25 @@ describe("a task whose agent did not start (#1077, #1142)", () => {
     expect(startInFlight(own, { p2: { ...taking.p2, state: "dismissed" } })).toBe(false);
   });
 
+  it.each([
+    [false, { phase: "idle" }],
+    [false, { phase: "idle", idle: { reason: "not_started" } }],
+    [false, { phase: "idle", idle: { reason: "finished" } }],
+    [false, { phase: "waiting" }],
+    [false, { phase: "needs_you" }],
+    [false, { phase: "pending_review" }],
+    [false, { phase: "done" }],
+    [false, { phase: "cancelled" }],
+    [false, { phase: "on_hold" as never }],
+    [false, { phase: "working", working: { reason: "running" } }],
+    [false, { phase: "working", working: { reason: "background" } }],
+    [false, { phase: "working", working: { reason: "reviewing" } }],
+    [true, { phase: "working", working: { reason: "starting" } }],
+    [true, { phase: "working" }],
+  ] satisfies [boolean, Partial<Todo>][])("answers %s for a Core row at %j, though its old plan still names it (#40216)", (starting, core) => {
+    expect(startInFlight(todo(core), {})).toBe(starting);
+  });
+
   describe("removing it", () => {
     const ok = (body: unknown) => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
     afterEach(() => vi.unstubAllGlobals());

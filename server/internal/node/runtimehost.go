@@ -696,10 +696,21 @@ func (rh *RuntimeHost) SetDriverRegistry(r *agentexec.Registry) {
 	rh.remoteBridge = remotedriver.NewBridge(r)
 }
 
+// driverBridgeAllowed reports whether a connection may register a dynamic driver.
+// Relay ids are authenticated; direct drivers must advertise a descriptor or SPI.
+func (h *runtimeConn) driverBridgeAllowed() bool {
+	if h.relayExt != "" {
+		return true
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.daemon == "" && !h.builtinAgy && (h.hello.Driver != nil || h.hello.Caps.DriverSPI)
+}
+
 // attachRuntimeDriver bridges a relay-origin hello into the dynamic registry.
 // Direct/daemon/builtin conns keep native adapters; the Table gives builtins priority.
 func (rh *RuntimeHost) attachRuntimeDriver(h *runtimeConn, hello runtimeHello) {
-	if rh.remoteBridge == nil || h.relayExt == "" || h.peer == nil {
+	if rh.remoteBridge == nil || h.peer == nil || !h.driverBridgeAllowed() {
 		return
 	}
 	// A reconnect marks this conn superseded before its async close; skip a
@@ -710,7 +721,7 @@ func (rh *RuntimeHost) attachRuntimeDriver(h *runtimeConn, hello runtimeHello) {
 	if superseded {
 		return
 	}
-	if _, err := rh.remoteBridge.AttachNode(remotedriver.NewNodeHello(h.peer, hello.Runtime, hello.Agent, hello.Name, hello.Caps.Start, hello.Caps.Send, hello.Caps.Interrupt, hello.Caps.Close, hello.Caps.DriverSPI, hello.Driver, h.serial)); err != nil {
+	if _, err := rh.remoteBridge.AttachNode(remotedriver.NewNodeHello(h.peer, hello.Runtime, hello.Agent, hello.Name, hello.Caps.Start, hello.Caps.Send, hello.Caps.Interrupt, hello.Caps.Close, hello.Caps.DriverSPI, hello.Driver, h.serial).WithExtID(h.relayExt)); err != nil {
 		runtimeextras.LogRuntime(rh.logger.Printf, "driver_attach_failed", hello.Runtime, h.serial, "", err)
 	}
 }
@@ -1149,7 +1160,7 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		rh.attachRuntimeDriver(h, hello)
 		runtimeextras.LogRuntime(rh.logger.Printf, "connected", hello.Runtime, h.serial, hello.Version, nil)
 		rh.claimCodex(h, hello.CodexClaims)
-		if rh.autoCompanions && (hello.Launcher != "" || len(hello.Launchers) > 0) {
+		if (rh.autoCompanions || h.relayExt != "" || hello.Driver != nil) && (hello.Launcher != "" || len(hello.Launchers) > 0) {
 			if n := rh.current(); n != nil && n.runtimePeer() != nil {
 				_ = n.runtimePeer().Notify("launchers.changed", map[string]any{})
 			}
@@ -1430,9 +1441,11 @@ func (rh *RuntimeHost) event(h *runtimeConn, event string, params json.RawMessag
 		rh.reg.mu.Lock()
 		superseded := h.superseded
 		rh.reg.mu.Unlock()
-		if !superseded && rh.remoteBridge != nil && h.relayExt != "" && h.peer != nil && !h.isDaemon() {
+		if !superseded && rh.remoteBridge != nil && h.peer != nil && h.driverBridgeAllowed() {
 			if err := rh.remoteBridge.UpdateDescriptor(h.peer, params); err != nil {
 				rh.logger.Printf("runtime %s #%d driver descriptor update rejected: %v", h.id(), h.serial, err)
+			} else if n := rh.current(); n != nil && n.runtimePeer() != nil {
+				_ = n.runtimePeer().Notify("launchers.changed", map[string]any{})
 			}
 		}
 		return

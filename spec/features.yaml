@@ -332,13 +332,9 @@ features:
   # Browser-only Labs.
   - id: staged_new_agent
     summary: Full-page staged New Agent composer at /agents/new.
-    stage: beta
-    audience: agents
-    scope: device
-    clients: [web]
-    stored: {local: persona.labs.staged_new_agent}
-    beta_since: 2026-12-22
-    refs: [38552]
+    stage: removed
+    removed: {graduated: true}
+    refs: [38552, 40162]
   - id: health_workspace
     summary: Keep Health conversations beside the dashboard.
     stage: beta

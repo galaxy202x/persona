@@ -23,6 +23,9 @@ func (s *Service) invalidArgumentModel(ctx context.Context, machine string, c pr
 		s.models().ConversationPinned(ctx, machine, c.SessionID) {
 		return ""
 	}
+	if inbox, _, originErr := s.inboxSessionInfo(ctx, machine, c); inbox || originErr {
+		return ""
+	}
 	if p, picked := s.models().ModelPickOf(ctx, machine, c.SessionID); picked && p.Model != "" {
 		return ""
 	}
@@ -30,7 +33,7 @@ func (s *Service) invalidArgumentModel(ctx context.Context, machine string, c pr
 }
 
 func (s *Service) finishInvalidArgumentStop(ctx context.Context, v *workView, machine string, c proto.Session, e *db.SessionWork) {
-	e.Retries = 0
+	e.Retries, e.OwnerContinued = 0, false
 	clearWorkWake(e)
 	errText := cmp.Or(e.Work.Wait, c.TurnError)
 	if c.Assistant {

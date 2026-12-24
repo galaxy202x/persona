@@ -246,11 +246,8 @@ object SpatialTranscriptPagingModel {
         return null
     }
 
-    internal fun fullItemUnavailableMessage(languageTag: String): String = when {
-        languageTag.startsWith("zh", ignoreCase = true) -> "暂未能获取完整消息，请重试。"
-        languageTag.startsWith("ja", ignoreCase = true) -> "全文を取得できませんでした。もう一度お試しください。"
-        else -> "Full message is currently unavailable. Please retry."
-    }
+    /** Expand-error marker for a response that is still truncated; the UI shows it from string resources. */
+    internal const val FULL_ITEM_UNAVAILABLE = "full_item_unavailable"
 
     private fun cleanResolvedExpandErrors(
         errors: Map<String, String>,

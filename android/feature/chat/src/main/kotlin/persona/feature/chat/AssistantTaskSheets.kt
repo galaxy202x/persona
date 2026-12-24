@@ -77,6 +77,7 @@ import persona.core.domain.answer.waitingCard
 import persona.core.domain.tasks.TaskNow
 import persona.core.domain.tasks.TaskState
 import persona.core.domain.tasks.TasksStore
+import persona.core.domain.tasks.belongsToConversation
 import persona.core.domain.tasks.indexPendingCards
 import persona.core.domain.tasks.isSupervisorHandling
 import persona.core.domain.tasks.isRemovable
@@ -562,7 +563,8 @@ private fun TaskDetailActionRow(
 /**
  * Tasks shown in [conversation]'s task board and counted by the tray's "All N" action, matching
  * [persona.core.domain.tasks.assistantEntries] and web `taskInConversation`: the main conversation
- * watches every task; any other conversation watches tasks it originated or currently supervises.
+ * watches every task; any other conversation watches tasks it originated, currently supervises, or
+ * owns as a direction.
  */
 internal fun conversationTaskBoardTodos(
     todos: List<Todo>,
@@ -570,7 +572,7 @@ internal fun conversationTaskBoardTodos(
     main: String?,
 ): List<Todo> {
     val isMain = !main.isNullOrBlank() && main == conversation
-    return todos.filter { isMain || it.origin == conversation || it.supervision?.supervisor == conversation }
+    return todos.filter { it.belongsToConversation(conversation, everyTodo = isMain) }
 }
 
 /** "All" (iOS TaskBoardSheet): the conversation's tasks by where they are, then the agents no task stands for. */

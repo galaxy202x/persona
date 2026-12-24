@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/node/agentexec/cursor"
+	"github.com/nwverse/persona/server/internal/node/localext"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -123,7 +124,7 @@ func (n *Node) runtimeTools(ctx context.Context, reg *runtimeRegistry, h *runtim
 		filterDesktopMCPTools(&res)
 	}
 	if assistant && !p.LeaderOnly && !isGuest && !isVisitor {
-		visibility := discoveryVisibility(res)
+		visibility := localext.DiscoveryVisibility(res)
 		res.Tools = append(res.Tools, visibility.Filter(n.gateTools(), compat.MCPToolIdentity)...)
 		if h.remoteAgent() {
 			if p.SessionID == "" {

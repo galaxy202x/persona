@@ -254,6 +254,7 @@ class ExtensionUploadUiTest {
         // 2) Valid file fails over network: error shown, retry succeeds cleanly.
         rule.onNodeWithText("Import books").performClick()
         rule.waitUntil(5_000) { uploadCalls == 1 }
+        rule.waitForIdle()
         rule.onNodeWithTag("extension-upload-error").assertIsDisplayed()
         rule.onNodeWithTag("extension-upload-error").assertTextContains("Couldn't upload:", substring = true)
         assertEquals(0, actionCalls)

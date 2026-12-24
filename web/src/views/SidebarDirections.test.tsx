@@ -120,7 +120,8 @@ async function renderSidebar() {
 }
 
 describe("the 常驻 rows' disclosure", () => {
-  it("starts folded on #4610's row, with its name and what it has going, and no row for the secretary", async () => {
+  it("starts folded on #4610's row, with its name and what it has going, and no row for the secretary when conversation trees are off", async () => {
+    writeSidebarConversationTreeEnabled(false);
     await renderSidebar();
     const rows = [...host.querySelectorAll<HTMLElement>("[data-direction]")].map((el) => el.dataset.direction);
     expect(rows).toEqual(["lead-a", "lead-b"]);
@@ -194,7 +195,8 @@ describe("the 常驻 rows' disclosure", () => {
     expect(taskLinks()).toEqual([]);
   });
 
-  it("leaves the sidebar as it was with no leader, the secretary's tasks and all", async () => {
+  it("leaves the sidebar as it was with no leader when conversation trees are off", async () => {
+    writeSidebarConversationTreeEnabled(false);
     leaders = undefined;
     tree = { directions: [TREE.directions[2]] };
     await renderSidebar();
@@ -319,6 +321,7 @@ describe("the main chat's opt-in disclosure", () => {
   };
 
   it("keeps the original pinned markup when the preference is off even with a saved open fold", async () => {
+    writeSidebarConversationTreeEnabled(false);
     localStorage.setItem("fold:direction:main", "0");
     await renderSidebar();
     expectPlainMainChat();

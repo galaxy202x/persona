@@ -30,8 +30,8 @@ export async function deliverySession(mid: string, sid: string, manager: string)
   return (await exactLookup(mid, sid, undefined, manager, true)).row;
 }
 
-/** exactSession's row, and the revision of the index it was read at. */
-async function exactLookup(mid: string, sid: string, signal?: AbortSignal, manager?: string, delivery = false): Promise<{ row: Session | undefined; revision: string }> {
+/** exactSession's row, the revision of the index it was read at, and whether `/info` proved a live unlisted session. */
+async function exactLookup(mid: string, sid: string, signal?: AbortSignal, manager?: string, delivery = false): Promise<{ row: Session | undefined; revision: string; liveUnlisted?: boolean }> {
   const archives = getState().features.includes("agent_session_archives");
   const params = new URLSearchParams({ summary: "0", limit: "50", machine_id: mid, session_id: sid, ...(archives ? { include_archived: "1" } : {}) });
   let page: ListPage<Session>;
@@ -53,8 +53,13 @@ async function exactLookup(mid: string, sid: string, signal?: AbortSignal, manag
   if (!row && archives) {
     let infoMissing = false;
     try {
-      const info = await api<Session>(`${sessionPath(mid, sid)}/info`, { signal, ...(manager && { headers: { [MANAGER_HEADER]: manager } }) });
+      const info = await api<Session & { deleted?: boolean }>(`${sessionPath(mid, sid)}/info`, { signal, ...(manager && { headers: { [MANAGER_HEADER]: manager } }) });
       if (info?.archived) return { row: normalizeArchivedRow(info), revision: page.revision };
+      // HTTP 200 from /info without `archived` or `deleted` proves the session exists live on the node even though
+      // the hub's full sessions.list index has not received it yet (e.g. slow initial sessions.list after reconnect).
+      if (info && typeof info === "object" && !info.deleted) {
+        return { row: undefined, revision: page.revision, liveUnlisted: true };
+      }
     } catch (error) {
       if (error instanceof ApiError && error.status === 404) infoMissing = true;
       else if (!(error instanceof ApiError && [405, 501].includes(error.status))) throw error;
@@ -110,6 +115,8 @@ export class SessionDetailLoader {
   private failures = 0;
   /** Lookups in a row that found no row (MISSING_RETRIES). */
   private misses = 0;
+  /** Lookups in a row where /info proved the session is live while the index lags. */
+  private liveSyncAttempts = 0;
   private ready = false;
   private retryTimer?: ReturnType<typeof setTimeout>;
   /** A hint's read waiting for DETAIL_HINT_MS after the last one, and when that one went out. */
@@ -140,18 +147,26 @@ export class SessionDetailLoader {
         if (this.stopped || generation !== this.generation) return;
         try {
           if (this.lookup() && !this.legacy) {
-            const { row, revision } = await exactLookup(this.mid, this.sid, this.controller.signal);
+            const { row, revision, liveUnlisted } = await exactLookup(this.mid, this.sid, this.controller.signal);
             if (this.stopped || generation !== this.generation) return;
             if (row) this.commit(row);
             if (this.stopped || generation !== this.generation) return;
             this.answered();
             this.at = revision;
-            this.gone = !row;
-            this.last = row ? "" : t("runtime-session.missing");
+            this.gone = !row && !liveUnlisted;
+            this.last = row || liveUnlisted ? "" : t("runtime-session.missing");
             if (row) this.ready = true;
             this.emit({ loading: false, error: this.last, missing: this.gone, legacy: false, ready: this.ready, snapshot: { row, revision } });
-            if (row) this.misses = 0;
-            else this.missed();
+            if (row) {
+              this.misses = 0;
+              this.liveSyncAttempts = 0;
+            } else if (liveUnlisted) {
+              this.misses = 0;
+              this.retryLiveUnlisted();
+            } else {
+              this.liveSyncAttempts = 0;
+              this.missed();
+            }
           } else {
             await this.readLegacy(generation);
           }
@@ -194,6 +209,11 @@ export class SessionDetailLoader {
   private missed() {
     if (this.misses >= MISSING_RETRIES) return;
     this.retryTimer = setTimeout(() => void this.load(), detailRetryMs(++this.misses));
+  }
+  /** `/info` proved the session is live on the node while the hub's session index is still catching up: keep retrying
+   *  gently (2 s, 4 s, 8 s, 16 s, 32 s, then every 60 s) until the full row arrives or the session disappears. */
+  private retryLiveUnlisted() {
+    this.retryTimer = setTimeout(() => void this.load(), detailRetryMs(++this.liveSyncAttempts));
   }
   private failed(error: unknown, legacy: boolean) {
     if (error instanceof ApiError && error.code === "conversation_deleted") {
@@ -239,6 +259,7 @@ export class SessionDetailLoader {
     if (this.stopped) return Promise.resolve();
     clearTimeout(this.retryTimer);
     this.misses = 0;
+    this.liveSyncAttempts = 0;
     return this.load();
   }
   /** Read without the exact lookup: an older hub, or one that turned the lookup down. */
@@ -253,6 +274,7 @@ export class SessionDetailLoader {
     this.paced = undefined;
     this.failures = 0;
     this.misses = 0;
+    this.liveSyncAttempts = 0;
     this.controller?.abort();
     this.inFlight = undefined;
     this.queued = false;

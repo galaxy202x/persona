@@ -297,20 +297,21 @@ describe("Sidebar decoupled Directions & Pinned sections (#31269)", () => {
     const recentSection = host.querySelector<HTMLElement>('[data-ui-placement="core/navigation.conversation-recent-section"]')!;
     expect(recentSection.querySelector('a[href="/persona/dir-unpinned"]')).not.toBeNull();
 
-    // Direction badge is hidden by default (#33332), while expanded task trees stay visible.
-    expect(box.querySelectorAll("[data-direction-indicator]")).toHaveLength(0);
-    expect(recentSection.querySelectorAll("[data-direction-indicator]")).toHaveLength(0);
-    expect(host.querySelector('a[href^="/todos?id=todo-pinned"]')?.getAttribute("href")).toBe("/todos?id=todo-pinned&standalone=1");
-    expect(host.querySelector('a[href^="/todos?id=todo-recent"]')?.getAttribute("href")).toBe("/todos?id=todo-recent&standalone=1");
-
-    // Explicitly opting into directionBadge shows the indicator on both pinned and unpinned directions with narrow give-way.
-    act(() => setSidebarRowDisplayOption("directionBadge", true));
-    await flush();
+    // Direction badge is visible by default on Web (#40229), with narrow give-way, while expanded task trees stay visible.
     expect(box.querySelectorAll('[data-direction-indicator][data-ui-placement="core/navigation.conversation-row-direction-badge"]')).toHaveLength(1);
     expect(recentSection.querySelectorAll('[data-direction-indicator][data-ui-placement="core/navigation.conversation-row-direction-badge"]')).toHaveLength(1);
     expect(box.querySelector<HTMLElement>("[data-direction-indicator]")?.className).toContain("@max-[264px]:hidden");
+    expect(host.querySelector('a[href^="/todos?id=todo-pinned"]')?.getAttribute("href")).toBe("/todos?id=todo-pinned&standalone=1");
+    expect(host.querySelector('a[href^="/todos?id=todo-recent"]')?.getAttribute("href")).toBe("/todos?id=todo-recent&standalone=1");
+
+    // Users can still hide directionBadge in display settings, and reset restores it.
+    act(() => setSidebarRowDisplayOption("directionBadge", false));
+    await flush();
+    expect(box.querySelectorAll("[data-direction-indicator]")).toHaveLength(0);
+    expect(recentSection.querySelectorAll("[data-direction-indicator]")).toHaveLength(0);
     act(() => resetSidebarRowDisplay());
     await flush();
+    expect(box.querySelectorAll('[data-direction-indicator][data-ui-placement="core/navigation.conversation-row-direction-badge"]')).toHaveLength(1);
 
     // Every conversation renders at most once across the entire sidebar.
     expect(personaRowHrefs().filter((h) => h === "/persona/dir-1")).toHaveLength(1);

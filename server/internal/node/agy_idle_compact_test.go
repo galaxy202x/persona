@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func TestAgyIdleAutoCompactSweepTaskAgentAndAssistant(t *testing.T) {
@@ -2540,6 +2541,55 @@ func TestAgyQuotaManagerAutoCompactSharesProbe(t *testing.T) {
 	waitFor(t, "probe result to reach manager", func() bool { return len(saved) != 0 })
 	if result := <-saved; result.Failures != 2 || !result.FailedAt.Equal(clock.get()) {
 		t.Fatalf("probe did not extend cooldown: %+v", result)
+	}
+}
+
+func TestAgyIdleCompactionPrewarmsMCPDiscovery(t *testing.T) {
+	base := time.Date(2026, 12, 23, 14, 0, 0, 0, time.UTC)
+	n, hub := runtimeNode(t)
+	hello := assistantRuntimeHello()
+	hello["runtime"], hello["name"], hello["launcher"] = agyAgent, "Antigravity", agyAgent
+	host := dialRuntime(t, n, hello)
+	clock := setAgyIdleClock(n, base)
+	sameAgyIdleThresholds(n)
+	assistantID, taskID := runtimeCompactTestID, "agy-33333333-4444-5555-6666-777777777777"
+	n.state.put(assistantID, sessionState{Launcher: "agy", Cwd: filepath.Join(n.home, ".persona", "assistant")})
+	n.state.put(taskID, sessionState{Launcher: "agy", Cwd: filepath.Join(n.home, "proj")})
+
+	var mcpCalls atomic.Int32
+	answerDiscovery(hub, func(q assistantwire.MCPToolsQuery) (any, error, bool) {
+		mcpCalls.Add(1)
+		return assistantwire.MCPToolsReply{
+			Revision:       "idle-prewarm-" + q.SessionID.String(),
+			Tools:          []proto.Tool{{Name: "ask_user", InputSchema: json.RawMessage(`{"type":"object"}`)}},
+			ToolVisibility: &assistantwire.ToolVisibilityDecision{Mode: assistantwire.ToolVisibilityOpen},
+		}, nil, true
+	})
+
+	pushAgyRow(t, n, host,
+		proto.Session{SessionID: assistantID, Cwd: filepath.Join(n.home, ".persona", "assistant"), Status: proto.StatusDone, Rev: 1, ContextTokens: 210_000, UpdatedAt: base},
+		proto.Session{SessionID: taskID, Cwd: filepath.Join(n.home, "proj"), Status: proto.StatusIdle, Rev: 1, ContextTokens: 250_000, UpdatedAt: base},
+	)
+	clock.set(base.Add(10 * time.Minute))
+	n.sweepAgyIdleCompactions(t.Context(), clock.get())
+	waitFor(t, "both idle compactions sent", func() bool { return len(host.got("session.send")) == 2 })
+	waitFor(t, "both idle compactions prewarmed MCP snapshots", func() bool {
+		n.toolVisibility.Mu.Lock()
+		defer n.toolVisibility.Mu.Unlock()
+		return n.toolVisibility.Snapshots.Len() >= 2
+	})
+
+	before := mcpCalls.Load()
+	taskGot, err := n.discoverMCP(t.Context(), assistantwire.MCPToolsQuery{SessionID: wireids.SessionID(taskID), Assistant: false, WithVisibility: true})
+	if err != nil || taskGot.Revision != "idle-prewarm-"+taskID {
+		t.Fatalf("task discoverMCP = (%+v, %v)", taskGot, err)
+	}
+	asstGot, err := n.discoverMCP(t.Context(), assistantwire.MCPToolsQuery{
+		SessionID: wireids.SessionID(assistantID), Assistant: true, WithVisibility: true, WithSOTASurface: true, WithSOTASurfaceScene: true,
+		SOTAClient: &assistantwire.SOTAClientBudget{Client: assistantwire.CapabilityBudgetAntigravity, BudgetBytes: 26_000},
+	})
+	if err != nil || asstGot.Revision != "idle-prewarm-"+assistantID || mcpCalls.Load() != before {
+		t.Fatalf("assistant discoverMCP = (%+v, %v, calls=%d -> %d)", asstGot, err, before, mcpCalls.Load())
 	}
 }
 

@@ -387,37 +387,16 @@ func TestPhoneToolsDeviceRouting(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name string
-		want *client
+		name        string
+		want, other *client
 	}{
-		{"phone_reminders_list", iphone},
-		{"phone_notifications_list", android},
-		{"phone_device_info", iphone},
+		{"phone_reminders_list", iphone, android},
+		{"phone_notifications_list", android, iphone},
+		{"phone_device_info", iphone, android},
 	} {
-		done := make(chan proto.ToolResult, 1)
-		go func() { done <- h.callPhone(ctx, tc.name, json.RawMessage(`{}`)) }()
-		var data []byte
-		select {
-		case data = <-iphone.out:
-			if tc.want != iphone {
-				t.Fatalf("%s routed to iOS", tc.name)
-			}
-		case data = <-android.out:
-			if tc.want != android {
-				t.Fatalf("%s routed to Android", tc.name)
-			}
-		case <-ctx.Done():
-			t.Fatal("tool call was not routed")
-		}
-		var call struct {
-			Name   string `json:"name"`
-			CallID string `json:"call_id"`
-		}
-		if err := json.Unmarshal(data, &call); err != nil || call.Name != tc.name {
-			t.Fatalf("tool call = %s, %v", data, err)
-		}
-		reply, _ := json.Marshal(map[string]any{"type": "tool_result", "call_id": call.CallID, "content": []proto.Content{{Type: "text", Text: tc.name}}})
-		h.onClientMessage(ctx, tc.want, reply)
+		done := callPhoneAsync(h, tc.name, `{}`)
+		answerPhoneCall(t, h, tc.want, tc.name, tc.name)
+		noCallTo(t, tc.other)
 		select {
 		case result := <-done:
 			if result.IsError || textOf(result) != tc.name {
@@ -578,45 +557,62 @@ func TestCallPhoneWaitsForApproval(t *testing.T) {
 	saved := phoneCallWait
 	phoneCallWait = 50 * time.Millisecond
 	t.Cleanup(func() { phoneCallWait = saved })
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	phone := &client{hub: h, device: "credential-ios", role: roleFull, out: make(chan []byte, 8)}
-	addTestClient(h, phone)
-	h.onClientMessage(ctx, phone, []byte(`{"type":"register_phone","tools":[{"name":"phone_reminders_create"},{"name":"phone_device_info"}]}`))
+	phone := connectPhone(t, h, "iphone", "", "ios", "phone_reminders_create", "phone_device_info")
 
-	if r := h.callPhone(ctx, "phone_device_info", json.RawMessage(`{}`)); !r.IsError || !strings.Contains(textOf(r), "Timed out waiting for the iPhone") {
+	if r := h.callPhone(t.Context(), "phone_device_info", json.RawMessage(`{}`)); !r.IsError || !strings.Contains(textOf(r), "Timed out waiting for the iPhone") {
 		t.Fatalf("read past the wait = %+v", r)
 	}
 	<-phone.out
 
-	done := make(chan proto.ToolResult, 1)
-	go func() { done <- h.callPhone(ctx, "phone_reminders_create", json.RawMessage(`{"title":"x"}`)) }()
-	var call struct {
-		CallID string `json:"call_id"`
-	}
-	select {
-	case data := <-phone.out:
-		if err := json.Unmarshal(data, &call); err != nil {
-			t.Fatal(err)
-		}
-	case <-ctx.Done():
-		t.Fatal("tool call was not sent")
-	}
+	done := callPhoneAsync(h, "phone_reminders_create", `{"title":"x"}`)
+	waitFor(t, "the tool call", func() bool { return len(phone.out) > 0 })
 	time.Sleep(4 * phoneCallWait) // the user is still deciding
 	select {
 	case r := <-done:
 		t.Fatalf("the write gave up while the user was deciding: %+v", r)
 	default:
 	}
-	reply, _ := json.Marshal(map[string]any{"type": "tool_result", "call_id": call.CallID, "content": []proto.Content{{Type: "text", Text: "saved"}}})
-	h.onClientMessage(ctx, phone, reply)
+	answerPhoneCall(t, h, phone, "phone_reminders_create", "saved")
 	select {
 	case r := <-done:
 		if r.IsError || textOf(r) != "saved" {
 			t.Fatalf("result = %+v", r)
 		}
-	case <-ctx.Done():
+	case <-time.After(5 * time.Second):
 		t.Fatal("the late approval did not reach the agent")
+	}
+}
+
+// A media call that got no answer may have been done: the agent is told to check what plays before calling again, and
+// a playlist's card is waited for as long as any other (#38337). Reading what plays says nothing of the sort.
+func TestCallPhoneMediaTimeouts(t *testing.T) {
+	h := newTestHub(t)
+	saved, savedConfirm := phoneCallWait, phoneConfirmWait
+	phoneCallWait, phoneConfirmWait = 30*time.Millisecond, 300*time.Millisecond
+	t.Cleanup(func() { phoneCallWait, phoneConfirmWait = saved, savedConfirm })
+	phone := connectPhone(t, h, "iphone", "", "ios", "phone_media_play", "phone_media_control", "phone_music_create_playlist")
+	for _, tc := range []struct {
+		name, args, want string
+		acted, waits     bool
+	}{
+		{"phone_media_play", `{"query":"x"}`, "action status", true, false},
+		{"phone_media_control", `{"action":"next"}`, "action status", true, false},
+		{"phone_media_control", `{"action":"status"}`, "Timed out waiting for the iPhone", false, false},
+		{"phone_music_create_playlist", `{"name":"x"}`, "approval may still be", true, true},
+	} {
+		began := time.Now()
+		r := h.callPhone(t.Context(), tc.name, json.RawMessage(tc.args))
+		text := textOf(r)
+		if !r.IsError || !strings.Contains(text, tc.want) || strings.Contains(text, "do not just call it again") != tc.acted {
+			t.Errorf("%s %s = %q", tc.name, tc.args, text)
+		}
+		if waited := time.Since(began) >= phoneConfirmWait; waited != tc.waits {
+			t.Errorf("%s waited for the user: %v, want %v", tc.name, waited, tc.waits)
+		}
+		<-phone.out
+	}
+	if phoneToolAutonomousEligible("phone_music_create_playlist", nil) {
+		t.Error("the longer wait made a playlist run without its card")
 	}
 }
 

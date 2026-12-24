@@ -62,7 +62,7 @@ export class DeviceLook {
   @Trace composerGlow: boolean = false;
   @Trace returnSends: boolean = false;
   @Trace hapticsEnabled: boolean = true;
-  @Trace sidebarConversationTreeEnabled: boolean = false;
+  @Trace sidebarConversationTreeEnabled: boolean = true;
   @Trace avatars: DeviceLookAvatar[] = [new DeviceLookAvatar(BUILTIN_ID, 'Mochi')];
   @Trace busy: boolean = false;
   @Trace error: string = '';
@@ -79,7 +79,7 @@ export class DeviceLook {
   private fileSequence: number = 0;
   private changeHandler: (() => void) | undefined = undefined;
   private initializing: Promise<void> | undefined;
-  private savedSidebarConversationTree: boolean = false;
+  private savedSidebarConversationTree: boolean = true;
   private sidebarConversationTreeRevision: number = 0;
   private sidebarConversationTreeListeners: Set<(enabled: boolean) => void> = new Set();
 
@@ -113,7 +113,7 @@ export class DeviceLook {
     this.returnSends = await store.get('ui.returnSends').catch(() => '') === 'true';
     this.hapticsEnabled = (await store.get('ui.hapticsEnabled').catch(() => '')) !== 'false';
     Haptics.setEnabled(this.hapticsEnabled);
-    this.savedSidebarConversationTree = (await store.get(SIDEBAR_CONVERSATION_TREE_KEY).catch(() => '')) === 'true';
+    this.savedSidebarConversationTree = (await store.get(SIDEBAR_CONVERSATION_TREE_KEY).catch(() => '')) !== 'false';
     this.publishSidebarConversationTree(this.savedSidebarConversationTree);
   }
 

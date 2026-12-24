@@ -252,12 +252,14 @@ class ChannelsStateTest {
         assertFalse(model.state.value.bind.canSubmit) // nothing typed
         model.setValue("app_id", " cli_x ")
         model.setValue("app_secret", "")
+        assertFalse(model.state.value.bind.canSubmit) // every field of the step is required
+        model.setValue("app_secret", "wrong")
         assertTrue(model.state.value.bind.canSubmit)
 
         // A mistake comes back as the same step with the hub's word: what was typed stays.
         api.prompts += BindPrompt(step = "credentials", fields = model.state.value.bind.prompt!!.fields, error = "App Secret 不对")
         assertTrue(model.submit())
-        assertEquals("credentials" to mapOf("app_id" to "cli_x"), api.steps.last())
+        assertEquals("credentials" to mapOf("app_id" to "cli_x", "app_secret" to "wrong"), api.steps.last())
         assertEquals("App Secret 不对", model.state.value.bind.prompt?.error)
         assertEquals(" cli_x ", model.state.value.bind.values["app_id"])
 

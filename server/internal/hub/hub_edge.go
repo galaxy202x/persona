@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -95,7 +96,7 @@ func Serve(ctx context.Context, b update.Build) error {
 	if err != nil {
 		return err
 	}
-	binary, err := runningBinary()
+	binary, err := updateprogram.RunningBinary()
 	if err != nil {
 		return err
 	}
@@ -110,9 +111,11 @@ func Serve(ctx context.Context, b update.Build) error {
 		RestoreUpdate: func(build int64, cause error) (string, bool, error) {
 			return restoreUpdateIn(update.Dir(), build, cause)
 		},
-		AdmitStart:              func(binary string) (bool, error) { return admitEdgeStart(update.Dir(), binary, 0) },
-		AdmitSwitch:             func(m hubedge.Msg) error { return admitEdgeSwitch(ctx, update.Dir(), m) },
-		ClaimActivationRollback: func(build int64, controlled bool) error { return claimEdgeRollback(update.Dir(), build, controlled) },
+		AdmitStart:  func(binary string) (bool, error) { return updateprogram.AdmitEdgeStart(update.Dir(), binary, 0) },
+		AdmitSwitch: func(m hubedge.Msg) error { return updateprogram.AdmitEdgeSwitch(ctx, update.Dir(), m) },
+		ClaimActivationRollback: func(build int64, controlled bool) error {
+			return updateprogram.ClaimEdgeRollback(update.Dir(), build, controlled)
+		},
 		ExecEdge: func(binary string, sockets []*os.File) error {
 			return osproc.ExecKeepingListeners(binary, os.Args, os.Environ(), sockets, "")
 		},
@@ -173,7 +176,7 @@ func restoreUpdateIn(dir string, build int64, cause error) (string, bool, error)
 				if status.Resolved(id) {
 					return "", false, nil
 				}
-				if matchesAttempt(status, p) && status.Phase() == installupgrade.Committed() {
+				if updateprogram.MatchesAttempt(status, p) && status.Phase() == installupgrade.Committed() {
 					return "", false, fmt.Errorf("%w: %w", hubedge.ErrUpdateCommitted, err)
 				}
 			}

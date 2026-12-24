@@ -1024,3 +1024,77 @@ func TestRoundBasesMarkReadsTheTaskItself(t *testing.T) {
 		}
 	})
 }
+
+func TestMissedTurnResumedBoundaries(t *testing.T) {
+	resume := time.Now()
+	slow, prior, park := resume.Add(-time.Minute), resume.Add(-time.Second), resume.Add(time.Second)
+	if MissedTurnPredatesRound(slow, &resume, &prior, nil, &resume) {
+		t.Fatal("a slow node clock must not suppress recovery across the resume")
+	}
+	if !MissedTurnPredatesRound(park, &resume, &prior, &park) {
+		t.Fatal("a turn ending at the supervisor park must not undo it")
+	}
+	if MissedTurnPredatesRound(park.Add(time.Nanosecond), &resume, &park) {
+		t.Fatal("a turn after the park should be recovered")
+	}
+}
+
+func TestMissedTurnResumedBoundariesProperty(t *testing.T) {
+	drawTime := func(rt *rapid.T, base time.Time, label string) time.Time {
+		offset := rapid.OneOf(
+			rapid.Just(int64(0)),
+			rapid.Just(int64(-1)),
+			rapid.Just(int64(1)),
+			rapid.Map(rapid.Int64Range(-120, 120), func(s int64) int64 { return s * int64(time.Second) }),
+		).Draw(rt, label)
+		return base.Add(time.Duration(offset))
+	}
+	rapid.Check(t, func(rt *rapid.T) {
+		anchor := time.Unix(rapid.Int64Range(1_000_000_000, 2_000_000_000).Draw(rt, "anchor"), 0).UTC()
+		endAt := drawTime(rt, anchor, "endAt")
+		if rapid.Bool().Draw(rt, "zero endAt") {
+			endAt = time.Time{}
+		}
+		var resumedAt *time.Time
+		if rapid.Bool().Draw(rt, "has resumedAt") {
+			r := drawTime(rt, anchor, "resumedAt")
+			resumedAt = &r
+		}
+		n := rapid.IntRange(0, 8).Draw(rt, "bounds len")
+		bounds := make([]*time.Time, n)
+		for i := range n {
+			if rapid.Bool().Draw(rt, fmt.Sprintf("bound %d non-nil", i)) {
+				b := drawTime(rt, anchor, fmt.Sprintf("bound %d", i))
+				bounds[i] = &b
+			}
+		}
+
+		got := MissedTurnPredatesRound(endAt, resumedAt, bounds...)
+		want := endAt.IsZero()
+		if !want {
+			for _, b := range bounds {
+				if b == nil {
+					continue
+				}
+				if resumedAt != nil && !b.After(*resumedAt) {
+					continue
+				}
+				if !endAt.After(*b) {
+					want = true
+					break
+				}
+			}
+		}
+		if got != want {
+			rt.Fatalf("MissedTurnPredatesRound=%v, want %v (endAt=%v resumedAt=%v bounds=%v)", got, want, endAt, resumedAt, bounds)
+		}
+		if resumedAt == nil && got != TurnPredatesRound(endAt, bounds...) {
+			rt.Fatalf("nil resumedAt diverged from TurnPredatesRound")
+		}
+		reversed := slices.Clone(bounds)
+		slices.Reverse(reversed)
+		if MissedTurnPredatesRound(endAt, resumedAt, reversed...) != got {
+			rt.Fatalf("result depends on bound ordering")
+		}
+	})
+}

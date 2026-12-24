@@ -9,6 +9,14 @@ import (
 	"github.com/nwverse/persona/server/internal/update"
 )
 
+// Background update checks accept an interval from 5 minutes to one day. Zero or an invalid stored value uses
+// DefaultCheckIntervalMinutes.
+const (
+	DefaultCheckIntervalMinutes = 60
+	MinCheckIntervalMinutes     = 5
+	MaxCheckIntervalMinutes     = 1440
+)
+
 // HistoryRecord and Settings retain the existing storage representation.
 type HistoryRecord = historyRecord
 type Settings = settings
@@ -49,6 +57,7 @@ type settings struct {
 	DevelopmentBackupRetain    int             `json:"development_backup_retain,omitempty"`
 	AutoUpdateNodes            *bool           `json:"auto_update_nodes,omitempty"` // nil: use the startup configuration
 	Auto                       *bool           `json:"auto,omitempty"`              // nil: on (the default)
+	CheckIntervalMinutes       int             `json:"check_interval_minutes,omitempty"`
 	AutoNoticeSeen             bool            `json:"auto_notice_seen"`
 	HideUpdateNotice           bool            `json:"hide_update_notice,omitempty"`
 	Bad                        []int64         `json:"bad,omitempty"` // builds that went back: not installed automatically again

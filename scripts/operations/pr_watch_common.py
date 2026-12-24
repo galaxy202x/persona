@@ -100,8 +100,13 @@ def clean_env(environ=None):
     return env
 
 
-def run(argv, cwd=None, timeout=120, environ=None, input_text=None, stop_grace=10, wait_for_group=False):
-    """Run an argv command with a bounded lifetime, including its process group."""
+def run(argv, cwd=None, timeout=120, environ=None, input_text=None, stop_grace=10, wait_for_group=False,
+        binary=False):
+    """Run an argv command with a bounded lifetime, including its process group.
+
+    With ``binary=True`` stdout/stderr stay bytes so a caller can apply its own
+    strict decoding after the same wrapper, timeout and process-group cleanup.
+    """
     if not isinstance(argv, (list, tuple)) or not argv or not all(isinstance(x, str) for x in argv):
         raise WatchError("a command must be a non-empty argv list")
     arguments = list(argv)
@@ -126,9 +131,9 @@ def run(argv, cwd=None, timeout=120, environ=None, input_text=None, stop_grace=1
             arguments = [arguments[0], "--args", str(options.fileno()), *arguments[command + 1:]]
             pass_fds = (options.fileno(),)
             return _run_process(arguments, cwd, timeout, environ, input_text, pass_fds,
-                                stop_grace=stop_grace, wait_for_group=wait_for_group)
+                                stop_grace=stop_grace, wait_for_group=wait_for_group, binary=binary)
     return _run_process(arguments, cwd, timeout, environ, input_text, pass_fds,
-                        stop_grace=stop_grace, wait_for_group=wait_for_group)
+                        stop_grace=stop_grace, wait_for_group=wait_for_group, binary=binary)
 
 
 def _bounded_command(argv):
@@ -140,10 +145,16 @@ def _bounded_command(argv):
     return shlex.split(wrapper) + list(argv)
 
 
-def _run_process(argv, cwd, timeout, environ, input_text, pass_fds, stop_grace=10, wait_for_group=False):
+def _run_process(argv, cwd, timeout, environ, input_text, pass_fds, stop_grace=10, wait_for_group=False,
+                 binary=False):
+    if binary and isinstance(input_text, str):
+        try:
+            input_text = input_text.encode("utf-8")
+        except UnicodeEncodeError as error:
+            raise WatchError("binary input is not valid UTF-8: %s" % error) from error
     proc = subprocess.Popen(
         _bounded_command(argv), cwd=cwd, env=clean_env(environ), stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True, pass_fds=pass_fds,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=not binary, start_new_session=True, pass_fds=pass_fds,
     )
     try:
         stdout, stderr = proc.communicate(input=input_text, timeout=timeout)

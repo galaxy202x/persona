@@ -84,26 +84,14 @@ it("switches the real sidebar, direction request and settings preview without na
 
   const toggle = host.querySelector<HTMLButtonElement>(`button[role="switch"][aria-label="${t("ui-look.sidebar_conversation_tree")}"]`)!;
   const originalLocation = location.href;
-  expect(treeReads.at(-1)?.searchParams.has("conversation_homes")).toBe(false);
-  expect(toggle.getAttribute("aria-checked")).toBe("false");
-  expect(preview()?.getAttribute("data-sidebar-conversation-tree-preview")).toBe("off");
-  expect(preview()?.querySelector("[data-conversation-preview-children]")).toBeNull();
-  expect(mainOrbit()).toBeNull();
-  expect(disclosure("main")).toBeNull();
-  expect(disclosure("garden")).toBeNull();
-  expect(slots()).toHaveLength(0);
-  act(() => disclosure("orchard")!.click());
-  expect(disclosure("orchard")?.getAttribute("aria-expanded")).toBe("true");
-
-  act(() => toggle.click());
+  expect(treeReads.at(-1)?.searchParams.get("conversation_homes")).toBe("1");
   expect(toggle.getAttribute("aria-checked")).toBe("true");
   expect(preview()?.getAttribute("data-sidebar-conversation-tree-preview")).toBe("on");
   expect(preview()?.querySelector("[data-conversation-preview-agent]")).not.toBeNull();
-  await flush();
-  expect(treeReads.at(-1)?.searchParams.get("conversation_homes")).toBe("1");
   expect(mainOrbit()).not.toBeNull();
   act(() => disclosure("main")!.click());
   act(() => disclosure("garden")!.click());
+  act(() => disclosure("orchard")!.click());
   expect(disclosure("main")?.getAttribute("aria-expanded")).toBe("true");
   expect(disclosure("garden")?.getAttribute("aria-expanded")).toBe("true");
   expect(disclosure("orchard")?.getAttribute("aria-expanded")).toBe("true");
@@ -112,12 +100,24 @@ it("switches the real sidebar, direction request and settings preview without na
   act(() => toggle.click());
   expect(toggle.getAttribute("aria-checked")).toBe("false");
   expect(preview()?.getAttribute("data-sidebar-conversation-tree-preview")).toBe("off");
+  expect(preview()?.querySelector("[data-conversation-preview-children]")).toBeNull();
   await flush();
   expect(treeReads.at(-1)?.searchParams.has("conversation_homes")).toBe(false);
   expect(mainOrbit()).toBeNull();
   expect(disclosure("main")).toBeNull();
   expect(disclosure("garden")).toBeNull();
+  expect(disclosure("orchard")?.getAttribute("aria-expanded")).toBe("true");
   expect(slots()).toHaveLength(0);
+
+  act(() => toggle.click());
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(preview()?.getAttribute("data-sidebar-conversation-tree-preview")).toBe("on");
+  await flush();
+  expect(treeReads.at(-1)?.searchParams.get("conversation_homes")).toBe("1");
+  expect(mainOrbit()).not.toBeNull();
+  expect(disclosure("main")?.getAttribute("aria-expanded")).toBe("true");
+  expect(disclosure("garden")?.getAttribute("aria-expanded")).toBe("true");
+  expect(slots()).toHaveLength(1);
   expect(disclosure("orchard")?.getAttribute("aria-expanded")).toBe("true");
   expect(location.href).toBe(originalLocation);
 });

@@ -193,6 +193,7 @@ func TestBatchCacheAllowlistAndExclusions(t *testing.T) {
 		"export_rewrite", "export_emptiness", "overview_synth", "overview_contracts",
 		"triage", "signals_mine", "signals_dig", "signals_correct",
 		"abstract", "review", "weekly", "rule_backfill_meta", "graph_resolve",
+		"analogy_frame_extract", "stance", "stance_v2",
 	}
 	for _, step := range allowed {
 		if !BatchCache(step, true) {
@@ -206,6 +207,7 @@ func TestBatchCacheAllowlistAndExclusions(t *testing.T) {
 		"portrait_synth", "profile_summary", "overview_reconcile", "overview_profile_core",
 		"overview_merge_v2", "overview_merge", "seed_sensitive", "signals_issues",
 		"overview_audit", "rewrite", "overview_predict", "rulebook_dedup", "overview_counter",
+		"analogy_match", "analogy_gate", "analogy_ruler_induce", "stance_v2_link",
 	}
 	for _, step := range excluded {
 		if BatchCache(step, true) {

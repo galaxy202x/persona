@@ -498,15 +498,19 @@ func TestExtensionMarketSite(t *testing.T) {
 		t.Fatalf("%d %v", code, out)
 	}
 
-	// Installed from a directory on the hub's machine: the phone may not remove it, nor install from a source.
+	// Installed from a directory on the hub's machine: the phone may not preview/install or roll back from a local
+	// source, but may uninstall the installed package.
 	h2, phone2, _ := marketHub(t)
 	mux2 := h2.routes()
 	_, pv = call(t, mux2, "POST", "/api/v1/plugins/-/preview", h2.cfg.Token, `{"source": "dir:`+dir+`"}`)
 	call(t, mux2, "POST", "/api/v1/plugins/-/install", h2.cfg.Token, fmt.Sprintf(`{"preview_id": %q, "permissions_digest": %q}`, pv["preview_id"], pv["permissions_digest"]))
-	if code, _ := call(t, mux2, "DELETE", "/api/v1/plugins/example-ui/-/", phone2, ""); code != 403 {
-		t.Fatalf("the phone removed a plugin not from a market: %d", code)
-	}
 	if code, _ := call(t, mux2, "POST", "/api/v1/plugins/-/preview", phone2, `{"source": "dir:`+dir+`"}`); code != 403 {
 		t.Fatalf("the phone previewed a directory: %d", code)
+	}
+	if code, _ := call(t, mux2, "POST", "/api/v1/plugins/example-ui/-/rollback", phone2, ""); code != 403 {
+		t.Fatalf("the phone rolled back a plugin not from a market: %d", code)
+	}
+	if code, _ := call(t, mux2, "DELETE", "/api/v1/plugins/example-ui/-/", phone2, ""); code != 200 {
+		t.Fatalf("the phone could not remove a locally installed plugin: %d", code)
 	}
 }

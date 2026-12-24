@@ -9,9 +9,6 @@ import (
 
 func TestDevicePrefCatalogMatchesSchemaKeysAndValues(t *testing.T) {
 	opts := devicewire.DevicePrefOptions()
-	if len(opts) != len(devicewire.DevicePrefKeys) {
-		t.Fatalf("catalog has %d options, schema has %d keys", len(opts), len(devicewire.DevicePrefKeys))
-	}
 	seen := make(map[devicewire.DevicePrefKey]bool, len(opts))
 	for _, opt := range opts {
 		if !opt.Key.Valid() {
@@ -36,20 +33,44 @@ func TestDevicePrefCatalogMatchesSchemaKeysAndValues(t *testing.T) {
 			}
 		}
 	}
+	retiredCount := 0
 	for _, key := range devicewire.DevicePrefKeys {
-		if !seen[key] {
-			t.Errorf("schema key %q missing from catalog", key)
+		opt, ok := devicewire.LookupDevicePrefOption(key)
+		if !ok {
+			t.Errorf("schema key %q missing from lookup catalog", key)
+			continue
 		}
+		if !seen[key] {
+			retiredCount++
+			if !opt.Gesture && len(opt.Values) == 0 {
+				t.Errorf("retired key %q declares no allowed values", key)
+			}
+		}
+	}
+	if len(opts)+retiredCount != len(devicewire.DevicePrefKeys) {
+		t.Fatalf("active (%d) + retired (%d) != schema keys (%d)", len(opts), retiredCount, len(devicewire.DevicePrefKeys))
 	}
 	confirm, ok := devicewire.LookupDevicePrefOption(devicewire.DevicePrefKeyDeviceConfirmOutwardActions)
 	if !ok || !confirm.Protected {
 		t.Fatalf("confirm_outward_actions must remain protected: %+v", confirm)
 	}
-	filtered := devicewire.FilterDevicePrefOptions("staged_new_agent")
-	if len(filtered) != 1 || filtered[0].Key != devicewire.DevicePrefKeyDeviceLabsStagedNewAgent {
-		t.Fatalf("filter staged_new_agent = %+v", filtered)
+	filtered := devicewire.FilterDevicePrefOptions("terminal_local_output")
+	if len(filtered) != 1 || filtered[0].Key != devicewire.DevicePrefKeyDeviceLabsTerminalLocalOutput {
+		t.Fatalf("filter terminal_local_output = %+v", filtered)
 	}
 	if !slices.Contains(filtered[0].Values, devicewire.DevicePrefValueOn) || !slices.Contains(filtered[0].Values, devicewire.DevicePrefValueOff) {
-		t.Fatalf("staged_new_agent values = %v", filtered[0].Values)
+		t.Fatalf("terminal_local_output values = %v", filtered[0].Values)
+	}
+	// A6 rolling-upgrade compatibility (#40233): retired graduated lab key stays valid on the wire and addressable via
+	// LookupDevicePrefOption, while remaining hidden from user-facing DevicePrefOptions / FilterDevicePrefOptions lists.
+	retired := devicewire.DevicePrefKeyDeviceLabsStagedNewAgent
+	if !retired.Valid() {
+		t.Fatalf("retired graduated lab key %q must remain valid on the wire for rolling upgrades", retired)
+	}
+	if _, ok := devicewire.LookupDevicePrefOption(retired); !ok {
+		t.Fatalf("retired graduated lab key %q must remain addressable via LookupDevicePrefOption", retired)
+	}
+	if seen[retired] || len(devicewire.FilterDevicePrefOptions("staged_new_agent")) != 0 {
+		t.Fatalf("retired graduated lab key %q must be hidden from user-facing option lists", retired)
 	}
 }

@@ -375,6 +375,8 @@ export function failedToStart(todo: Pick<Todo, "start_error" | "failed_start_sup
     return !priorRound && Boolean(todo.start_error);
   }
   const reason = todo.phase && todo.phase !== "idle" ? todo.phase : todo.idle?.reason;
+  if (reason === "needs_you" && todo.start_error && todo.failed_start_superseded !== true &&
+    (!todo.needs || todo.needs.kind === "retry") && !hasPriorAgentRound(todo.agents)) return true;
   if (reason && reason !== "start_failed") return false;
   if (todo.start_error) return true;
   return todo.failed_start_superseded === undefined && todo.idle?.reason === "start_failed";
@@ -672,7 +674,7 @@ export function acceptedAtRest(todo: Todo, status: TodoStatus): boolean {
 /** An undismissed decision only the owner can move reads Waiting for you, consistently with triage and the snapshot (#5732). */
 export function waitsForOwner(todo: Todo): boolean {
   const outcome = openAsk(todo)?.outcome;
-  return !todo.done_at && !activeDecisionLater(todo) && !decisionDismissed(todo) && (reviewState(todo) === "needs_user" || outcome === "decide" || outcome === "cannot");
+  return !isClosedForHistory(todo) && !failedToStart(todo) && !activeDecisionLater(todo) && !decisionDismissed(todo) && (reviewState(todo) === "needs_user" || outcome === "decide" || outcome === "cannot");
 }
 
 /** The status a row draws its tone and mark from: Done for an accepted task at rest, else its own. */

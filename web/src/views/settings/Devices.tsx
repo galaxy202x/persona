@@ -246,7 +246,7 @@ export function Devices() {
           </Group>
         );
       })}
-      {pairedVis !== "hidden" && data && revoked.length > 0 && <Group title={t("settings.revoked_title", { count: revoked.length })}>{revoked.map((tok) => row(tok, true))}</Group>}
+      {pairedVis !== "hidden" && data && revoked.length > 0 && <Group title={t("settings.revoked_title", { count: revoked.length })} anchor="revoked-devices" collapsible>{revoked.map((tok) => row(tok, true))}</Group>}
       <ConnectDevice open={connecting} onClose={() => setConnecting(false)} onPaired={() => void load()} />
     </>
   );

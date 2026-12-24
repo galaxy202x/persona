@@ -26,18 +26,15 @@ import (
 	installupgrade "github.com/nwverse/persona/server/internal/upgrade"
 )
 
-// loop checks for releases (a minute after starting, then every hour) and installs one when updating itself is
-// on and the release is newer and not a build that went back. Each check first brings the Android app the phones
-// update from to the release's (syncAndroid): before, so an install's restart does not cut its download short.
+// loop checks for releases (a minute after starting, then at the configured interval) and installs one when updating
+// itself is on and the release is newer and not a build that went back. Each check first brings the Android app the
+// phones update from to the release's (syncAndroid): before, so an install's restart does not cut its download short.
 func (u *updater) loop(ctx context.Context) {
-	wait := updateFirstCheck
+	timer := updateprogram.NewCheckTimer()
 	for {
-		select {
-		case <-ctx.Done():
+		if !timer.Wait(ctx, u.checkScheduleCh, updateFirstCheck, u.checkScheduleState) {
 			return
-		case <-time.After(wait):
 		}
-		wait = updateCheckEvery
 		// One scheduler serves both channels. A channel selected after startup is
 		// picked up here too; development updates never fetch mobile artifacts.
 		if !u.selectedDevelopment() {
@@ -166,7 +163,7 @@ func (u *updater) performCheck(ctx context.Context, preview, dev bool) (*update.
 	}
 	target, sourceErr := u.releaseTarget()
 	src := target.source
-	source := src.url
+	source := src.URL
 	if sourceErr != nil {
 		u.setCheckState("failed", sourceErr.Error())
 		return nil, sourceErr
@@ -232,7 +229,7 @@ func (u *updater) performCheck(ctx context.Context, preview, dev bool) (*update.
 func (u *updater) noteBehind(src updateSource, m *update.Manifest) {
 	note := ""
 	if u.h.build.Behind(m) {
-		note = fmt.Sprintf("%s %d", src.url, m.Build)
+		note = fmt.Sprintf("%s %d", src.URL, m.Build)
 	}
 	u.mu.Lock()
 	again := note == u.behindNote
@@ -242,12 +239,12 @@ func (u *updater) noteBehind(src updateSource, m *update.Manifest) {
 		return
 	}
 	from := "built in"
-	if src.from == updateFromConfig {
+	if src.From == updateFromConfig {
 		from = "hub.json update.url"
 	}
 	u.h.logf("update: the update source %s (%s) has nothing newer than %s (build %d), older than this hub's %s: it looks stopped, "+
 		"so neither this hub nor its phones get updates from it; hub.json update.url sets another (docs/operations/hub-update.md \"Update source\")",
-		src.url, from, m.Version, m.Build, u.h.version)
+		src.URL, from, m.Version, m.Build, u.h.version)
 }
 
 // syncAndroid keeps apps/android, which the phones update from (androidapp.go), at the Android app the release
@@ -255,7 +252,7 @@ func (u *updater) noteBehind(src updateSource, m *update.Manifest) {
 // one. It logs an APK it took, and a failure once, until what it finds changes (not every hour).
 func (u *updater) syncAndroid(ctx context.Context) {
 	target, sourceErr := u.releaseTarget()
-	source := target.source.url
+	source := target.source.URL
 	if sourceErr != nil {
 		u.mu.Lock()
 		if u.developmentLocked() || u.betaLocked() != target.beta {
@@ -337,7 +334,7 @@ func (u *updater) freshRelease(ctx context.Context) {
 		return
 	}
 	target, sourceErr := u.releaseTargetLocked()
-	if sourceErr != nil || target.source.url == "" {
+	if sourceErr != nil || target.source.URL == "" {
 		u.mu.Unlock()
 		if sourceErr != nil {
 			u.h.logf("update: beta source: %v", sourceErr)
@@ -354,9 +351,9 @@ func (u *updater) freshRelease(ctx context.Context) {
 	}
 	cctx, cancel := context.WithTimeout(ctx, releaseRefreshLimit)
 	defer cancel()
-	r, err := update.CheckChannel(cctx, u.client, target.source.url, target.channel, u.h.build.Edition)
+	r, err := update.CheckChannel(cctx, u.client, target.source.URL, target.channel, u.h.build.Edition)
 	if err == nil && target.beta {
-		r.Source = update.BetaReleaseBase(target.source.url, r.Manifest)
+		r.Source = update.BetaReleaseBase(target.source.URL, r.Manifest)
 		if r.Source == "" {
 			err = errInvalidBetaVersion
 		}
@@ -546,7 +543,7 @@ func (u *updater) candidatePreflight(ctx context.Context, r *update.Published, b
 		deps.Inventory = u.h
 		deps.InstallSource = func(m *update.Manifest) (string, error) {
 			source, err := u.installSource(m)
-			return source.url, err
+			return source.URL, err
 		}
 	}
 	return updateprogram.CandidatePreflight(ctx, r, bin, deps)
@@ -645,11 +642,7 @@ type updateCheckID struct{ value string }
 
 func (id updateCheckID) MarshalText() ([]byte, error) { return []byte(id.value), nil }
 
-type updateCheckProgress struct {
-	ID      updateCheckID       `json:"check_id"`
-	Stage   updateprogram.Stage `json:"check_stage"`
-	Version string              `json:"candidate_version,omitempty"`
-}
+type updateCheckProgress = updateprogram.CheckProgress
 
 type updateCheckKey struct{}
 
@@ -709,7 +702,7 @@ func (u *updater) reserveCheck(ctx context.Context, options updateCheckOptions) 
 		job = &updateCheckRun{
 			done: make(chan struct{}), generation: u.opGen, preview: options.preview, dev: u.developmentLocked(),
 			auto: u.autoLocked(), requester: requester, http: options.fromHTTP, applyAuto: options.autoAfter,
-			progress:   updateCheckProgress{ID: updateCheckID{randomHex(16)}, Stage: updateprogram.Resolving()},
+			progress:   updateCheckProgress{ID: randomHex(16), Stage: updateprogram.Resolving()},
 			requesters: []upgradeRequester{requester},
 		}
 		u.checkRun = job
@@ -739,7 +732,7 @@ func (u *updater) retainCheckLocked(job *updateCheckRun, now time.Time) {
 
 func (u *updater) findCheckLocked(id updateCheckID, now time.Time) *updateCheckRun {
 	for _, job := range u.checkReads {
-		if job.progress.ID == id && (job.finishedAt.IsZero() || now.Sub(job.finishedAt) < checkReadFor) {
+		if job.progress.ID == id.value && (job.finishedAt.IsZero() || now.Sub(job.finishedAt) < checkReadFor) {
 			return job
 		}
 	}
@@ -943,7 +936,7 @@ func (u *updater) routeCheckJob(job *updateCheckRun) *updateprogram.CheckJob {
 		lang := u.h.requestLang(r)
 		u.mu.Lock()
 		progress := updateprogram.CheckProgress{
-			ID: job.progress.ID.value, Stage: job.progress.Stage, Version: job.progress.Version,
+			ID: job.progress.ID, Stage: job.progress.Stage, Version: job.progress.Version,
 		}
 		done := !job.finishedAt.IsZero()
 		err := job.err

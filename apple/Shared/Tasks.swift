@@ -1546,16 +1546,25 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
 
     /// The hub's diagnostic for an Agent start that failed. It can describe a later round even after earlier work ran.
     var hasStartFailureDiagnostic: Bool { !(startError ?? "").isEmpty }
-    private var hasPriorAgentRound: Bool {
-        agents.contains { !$0.sessionID.isEmpty && $0.dismissedAt == nil && ($0.startError ?? "").isEmpty }
+    private func hasPriorAgentRound(lookup: TodosLogic.SessionLookup?) -> Bool {
+        agents.contains { agent in
+            guard !agent.sessionID.isEmpty, agent.dismissedAt == nil, (agent.startError ?? "").isEmpty else { return false }
+            if let session = lookup?(agent.machineID, agent.sessionID), !(session.startError ?? "").isEmpty { return false }
+            return true
+        }
     }
     private var hasExplicitInitialStartFailure: Bool {
         failedStartSuperseded == false || (coreNeeds?.kind == .retry && failedStartSuperseded == nil)
     }
 
+    /// The hub marked this failed start as covered, either on its view or on its additive summary scalar.
+    func isSuperseded(view: TodoSummary?) -> Bool {
+        failedStartSuperseded == true || view?.isSuperseded == true
+    }
+
     /// The hub ended the task because its first Agent did not start, not because a later retry failed (#39513).
     var failedToStart: Bool { failedToStart(view: nil) }
-    func failedToStart(view: TodoSummary?) -> Bool {
+    func failedToStart(view: TodoSummary?, lookup: TodosLogic.SessionLookup? = nil) -> Bool {
         if view?.reason == .failedStart || hasExplicitInitialStartFailure { return true }
         if coreIdle?.reason == .startFailed {
             return hasStartFailureDiagnostic || failedStartSuperseded == nil
@@ -1571,18 +1580,18 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
             }
         }
         // Every legal legacy prior state, including working and needs_you, is protected by the same prior-round fact.
-        return hasStartFailureDiagnostic && !hasPriorAgentRound
+        return hasStartFailureDiagnostic && !hasPriorAgentRound(lookup: lookup)
     }
 
     var hasFollowUpStartDiagnostic: Bool { hasFollowUpStartDiagnostic(view: nil) }
-    func hasFollowUpStartDiagnostic(view: TodoSummary?) -> Bool {
-        hasStartFailureDiagnostic && !failedToStart(view: view)
+    func hasFollowUpStartDiagnostic(view: TodoSummary?, lookup: TodosLogic.SessionLookup? = nil) -> Bool {
+        hasStartFailureDiagnostic && !failedToStart(view: view, lookup: lookup)
     }
 
     /// FailTodo leaves a failure clock in done_at on legacy rows. It is not completion when an earlier round survives.
     var effectiveDoneAt: Date? { effectiveDoneAt(view: nil) }
-    func effectiveDoneAt(view: TodoSummary?) -> Date? {
-        hasFollowUpStartDiagnostic(view: view) ? nil : doneAt
+    func effectiveDoneAt(view: TodoSummary?, lookup: TodosLogic.SessionLookup? = nil) -> Date? {
+        hasFollowUpStartDiagnostic(view: view, lookup: lookup) ? nil : doneAt
     }
 
     /// Only the exact kind is a concern; missing and future kinds stay ordinary to-dos.
@@ -1928,9 +1937,11 @@ nonisolated enum TaskState: String, Sendable, CaseIterable {
     case needsYou, working, unread, waiting, followup, notStarted, done, failed
 
     /// `agents`: the states of the agents that do not wait to be woken; `waiting`: whether one does.
-    init(todo: TodoItem, agents: [AgentState], waiting: Bool = false, view: TodoSummary? = nil) {
-        if todo.failedToStart(view: view) { self = .failed; return }
-        if todo.effectiveDoneAt(view: view) != nil { self = .done; return }
+    init(todo: TodoItem, agents: [AgentState], waiting: Bool = false, view: TodoSummary? = nil,
+         lookup: TodosLogic.SessionLookup? = nil) {
+        if todo.isSuperseded(view: view) { self = .done; return }
+        if todo.failedToStart(view: view, lookup: lookup) { self = .failed; return }
+        if todo.effectiveDoneAt(view: view, lookup: lookup) != nil { self = .done; return }
         if todo.openAsk != nil { self = .needsYou; return }
         let has = Set(agents)
         if has.contains(.needsYou) { self = .needsYou }
@@ -1938,7 +1949,7 @@ nonisolated enum TaskState: String, Sendable, CaseIterable {
         else if has.contains(.working) { self = .working }
         else if waiting { self = .waiting }
         else if !agents.isEmpty { self = .followup }
-        else if todo.hasFollowUpStartDiagnostic(view: view) {
+        else if todo.hasFollowUpStartDiagnostic(view: view, lookup: lookup) {
             if view?.phase == .working { self = .working }
             else if view?.phase == .needsYou { self = .needsYou }
             else if view?.phase == .waiting { self = .waiting }
@@ -1951,7 +1962,8 @@ nonisolated enum TaskState: String, Sendable, CaseIterable {
     init(todo: TodoItem, sessions: [Session], view: TodoSummary? = nil) {
         let waits = sessions.filter(\.waitsToBeWoken)
         let others = sessions.filter { !$0.waitsToBeWoken }.map(\.state)
-        self.init(todo: todo, agents: others, waiting: !waits.isEmpty, view: view)
+        self.init(todo: todo, agents: others, waiting: !waits.isEmpty, view: view,
+                  lookup: TodosLogic.makeSessionLookup(sessions))
     }
 
     /// The agent state whose tone and mark the task borrows.

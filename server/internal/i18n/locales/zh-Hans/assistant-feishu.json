@@ -100,7 +100,7 @@
   "step_message_compose": "写短信",
   "step_call": "打电话",
   "step_maps_nearby": "查附近",
-  "step_maps_navigate": "在地图里导航",
+  "step_maps_navigate": "在地图里打开路线",
   "step_maps_route": "查路线",
   "step_shortcut_run": "运行快捷指令",
   "step_media_play": "放音乐",

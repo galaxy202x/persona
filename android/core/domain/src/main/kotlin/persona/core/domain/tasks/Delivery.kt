@@ -16,7 +16,7 @@ data class TodoHold(val step: HoldStep, val gate: String?, val unblock: HoldUnbl
 /** The hold while the to-do is open; null once done, live, with nothing to ship, or from a hub that does not judge it. */
 val Todo.hold: TodoHold?
     get() {
-        if (isDone) return null
+        if (effectiveDoneAt() != null) return null
         val d = delivery ?: return null
         val step = when (d.state) {
             "pr" -> HoldStep.Pr

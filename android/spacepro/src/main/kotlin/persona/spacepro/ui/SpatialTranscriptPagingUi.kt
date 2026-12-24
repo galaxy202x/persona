@@ -124,7 +124,11 @@ internal fun SpatialTruncatedMessageAction(
         )
         if (errorText != null) {
             Text(
-                text = errorText,
+                text = if (errorText == SpatialTranscriptPagingModel.FULL_ITEM_UNAVAILABLE) {
+                    stringResource(R.string.spacepro_transcript_full_unavailable)
+                } else {
+                    errorText
+                },
                 style = spatialMetaStyle(),
                 color = palette.dangerAccent,
                 maxLines = 2,

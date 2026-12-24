@@ -407,9 +407,9 @@ final class TasksStore {
         return (earlierFeeds[conversation] ?? []) + current
     }
 
-    /// The tasks the conversation opened, newest first.
+    /// The tasks belonging to the conversation (by origin, current supervisor, or direction), newest first.
     func tasks(of conversation: String) -> [TodoItem] {
-        todos.values.filter { $0.origin == conversation }
+        todos.values.filter { AssistantEntries.belongsToConversation($0, conversation: conversation, everyTodo: false) }
             .sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }
     }
 
@@ -448,12 +448,12 @@ final class TasksStore {
     /// by the hub's view (#21809).
     func supersededInfo(for todo: TodoItem, now: Date = .now) -> TodoSupersededInfo? {
         let view = todoStore.views[todo.id]
-        let target: TodoSupersededTarget? = (todo.failedToStart(view: view) || view?.isSuperseded == true)
+        let target: TodoSupersededTarget? = (todo.failedToStart(view: view) || todo.isSuperseded(view: view))
             ? TodoTriageLogic.supersededFailedStartTargets(todoStore.todos, now: now, views: todoStore.views)[todo.id]
             : nil
         return TodoTriageLogic.supersededSummary(
             view: view,
-            superseded: target != nil,
+            superseded: todo.isSuperseded(view: view) || target != nil,
             target: target,
             titleOf: { self.todoStore.byID[$0]?.title }
         )
@@ -491,6 +491,31 @@ final class TasksStore {
     func startFailure(_ todo: TodoItem) -> String? {
         if let e = todo.startError, !e.isEmpty { return e }
         return todo.agents.isEmpty ? planError(todo) : nil
+    }
+
+    /// Whether an Agent is actively being started for a to-do with no live session yet (mirrors Web's `beingStarted`
+    /// and `AssistantEntries.startInFlight`, while preserving `#40210` follow-up start diagnostics).
+    func isStarting(_ todo: TodoItem) -> Bool {
+        let view = todoStore.views[todo.id]
+        guard todo.effectiveDoneAt(view: view) == nil,
+              !todo.isCancelled,
+              sessions(todo).isEmpty,
+              todo.wait == nil,
+              todo.openAsk == nil,
+              view?.isSuperseded != true,
+              !todo.hasStartFailureDiagnostic,
+              !todo.failedToStart(view: view),
+              startFailure(todo) == nil else {
+            return false
+        }
+        if let view {
+            return view.reason == .starting
+        }
+        if todo.corePhase == "idle" { return false }
+        if let review = todo.reviewState, review != .ongoing && review != .rework {
+            return false
+        }
+        return AssistantEntries.startInFlight(todo, plans: plans)
     }
 
     private func planError(_ todo: TodoItem) -> String? {

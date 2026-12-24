@@ -59,10 +59,16 @@ func TestAutoArchivable(t *testing.T) {
 		{"a review's reviewer", func(*proto.Session) {}, link{reviewer: true, onTodo: true, lastDone: old}, idle, false},
 		{"a subagent's row", func(s *proto.Session) { s.IsSubagent = true }, none, idle, false},
 		{"another tool's session", func(s *proto.Session) { s.SourceKind = "codex_app_server" }, none, idle, false},
-		// Closed Codex threads and runtime sessions archive themselves too, in Persona alone (#25036).
-		{"a closed Codex thread, the Codex App's too (#25286)", func(s *proto.Session) {
-			s.Agent, s.SourceKind, s.AgentSurface, s.Status = "codex", "codex_history", transcript.SurfaceDesktop, proto.StatusOffline
+		// Closed non-desktop Codex threads and runtime sessions archive themselves too, in Persona alone (#25036).
+		{"a closed Codex CLI thread", func(s *proto.Session) {
+			s.Agent, s.SourceKind, s.AgentSurface, s.Status = "codex", "codex_history", transcript.SurfaceCLI, proto.StatusOffline
 		}, none, idle, true},
+		{"a closed Codex thread with no surface", func(s *proto.Session) {
+			s.Agent, s.SourceKind, s.Status = "codex", "codex_history", proto.StatusOffline
+		}, none, idle, true},
+		{"a closed Codex App thread, quiet in its sidebar (#40213)", func(s *proto.Session) {
+			s.Agent, s.SourceKind, s.AgentSurface, s.Status = "codex", "codex_history", transcript.SurfaceDesktop, proto.StatusOffline
+		}, none, idle, false},
 		{"a closed runtime session", func(s *proto.Session) {
 			s.Agent, s.SourceKind, s.Status, s.State = "agy", proto.SourceRuntime, proto.StatusOffline, proto.StateOffline
 		}, none, idle, true},
@@ -110,6 +116,74 @@ func TestAutoArchivable(t *testing.T) {
 		c.edit(&s)
 		if got := AutoArchivable(s, now, c.idle, c.link.open, c.link.filed, c.link.onTodo, c.link.reviewer, c.link.lastDone); got != c.want {
 			t.Errorf("%s: autoArchivable = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestAutoArchivableDesktopSurfaceInvariant pins the product norm (#8408, #40213): any desktop app session
+// (AgentSurface == SurfaceDesktop) is never auto-archived regardless of Agent, SourceKind, or StartedByPersona,
+// while non-desktop closed sessions of AutoArchiveSource kinds remain auto-archivable.
+func TestAutoArchivableDesktopSurfaceInvariant(t *testing.T) {
+	now := time.Now()
+	idle := 3 * 24 * time.Hour
+	old := now.Add(-10 * 24 * time.Hour)
+
+	desktopCases := []struct {
+		name       string
+		agent      string
+		sourceKind string
+	}{
+		{"claude legacy offline desktop", "claude", ""},
+		{"claude desktop sourced", "claude", proto.SourceClaudeDesktop},
+		{"codex app history", "codex", "codex_history"},
+		{"codex app live server", "codex", "codex_app_server"},
+		{"runtime on desktop surface", "agy", proto.SourceRuntime},
+		{"future desktop app source", "future", "future_desktop_app"},
+	}
+	for _, tc := range desktopCases {
+		for _, startedByPersona := range []bool{false, true} {
+			s := closedAutoAgent(old)
+			s.Agent = tc.agent
+			s.SourceKind = tc.sourceKind
+			s.AgentSurface = transcript.SurfaceDesktop
+			s.StartedByPersona = startedByPersona
+			s.LastText = "done"
+			if !DesktopSidebarOwned(s) {
+				t.Errorf("%s (startedByPersona=%v): DesktopSidebarOwned = false, want true", tc.name, startedByPersona)
+			}
+			if AutoArchivable(s, now, idle, false, false, false, false, time.Time{}) {
+				t.Errorf("%s (startedByPersona=%v): AutoArchivable = true, want false", tc.name, startedByPersona)
+			}
+			if AutoArchivable(s, now, idle, false, false, true, false, old) {
+				t.Errorf("%s (startedByPersona=%v, done todo): AutoArchivable = true, want false", tc.name, startedByPersona)
+			}
+		}
+	}
+
+	nonDesktopCases := []struct {
+		name       string
+		agent      string
+		sourceKind string
+		surface    string
+	}{
+		{"persona claude no surface", "claude", "", ""},
+		{"claude cli", "claude", "", transcript.SurfaceCLI},
+		{"codex cli history", "codex", "codex_history", transcript.SurfaceCLI},
+		{"codex history no surface", "codex", "codex_history", ""},
+		{"t3code orphaned codex rollout", "codex", "codex_history", transcript.SurfaceT3Code},
+		{"runtime offline", "agy", proto.SourceRuntime, ""},
+	}
+	for _, tc := range nonDesktopCases {
+		s := closedAutoAgent(old)
+		s.Agent = tc.agent
+		s.SourceKind = tc.sourceKind
+		s.AgentSurface = tc.surface
+		s.LastText = "done"
+		if DesktopSidebarOwned(s) {
+			t.Errorf("%s: DesktopSidebarOwned = true, want false", tc.name)
+		}
+		if !AutoArchivable(s, now, idle, false, false, false, false, time.Time{}) {
+			t.Errorf("%s: AutoArchivable = false, want true", tc.name)
 		}
 	}
 }

@@ -1110,9 +1110,7 @@ private fun ChatPage(inputs: ChatPageInputs) {
     val compactOffline = connection == ConnectionState.WaitingForNetwork ||
         pageSession.managerOffline ||
         pageRequests.machine?.online == false
-    val compactRouted = pageRequests.tasks?.let { store ->
-        routedTask(store.routes.value, store.todos.value, key.sessionId) != null
-    } == true
+    val compactRouted = pageRequests.tasks?.let { isRoutedToTask(it, key.sessionId) } == true
     val messageActions = rememberChatRowActionPreparation(
         key, repository, chrome, scope, renderStyle, session, pageProjection.projection, readOnly, canSend,
         (!pageAwait.withdrawnTail && session?.isForegroundWorking == true) || messages.isNotEmpty(), pageReader.currentItems, messageMenuState,

@@ -496,3 +496,30 @@ func (s *Service) inboxSessionLinked(ctx context.Context, machine, session strin
 	}
 	return false, nil
 }
+
+// inboxSessionOwnership summarizes how an OriginInbox session relates to loaded Inbox items under s.inbox.mu.
+func (s *Service) inboxSessionOwnership(machine, sid, ref string) (hasOpen, openLooking, openFailed, hasPendingHandoff, hasDetachedOrOld bool) {
+	same := func(m string) bool { return machine == "" || m == "" || s.sameMachine(m, machine) }
+	s.inbox.mu.Lock()
+	defer s.inbox.mu.Unlock()
+	for _, it := range s.inbox.items {
+		if it == nil {
+			continue
+		}
+		var aSess, aMach, aState, hSess, hMach, hState string
+		var aWake, aLost bool
+		if it.Agent != nil {
+			aSess, aMach, aState, aWake, aLost = it.Agent.SessionID, it.Agent.MachineID, it.Agent.State, it.Agent.Wake, it.Agent.lost(sid)
+		}
+		if it.Handling != nil {
+			hSess, hMach, hState = it.Handling.SessionID, it.Handling.MachineID, it.Handling.State
+		}
+		o, l, f, p, d := inboxreconcile.ItemSessionOwnership(it.ID, it.open(), it.Agent != nil, aSess, aMach, aState, aWake, aLost,
+			it.Handling != nil, hSess, hMach, hState, it.Handoffs, sid, ref, same)
+		hasOpen, openLooking, openFailed, hasPendingHandoff, hasDetachedOrOld = hasOpen || o, openLooking || l, openFailed || f, hasPendingHandoff || p, hasDetachedOrOld || d
+	}
+	if !hasOpen && !hasPendingHandoff && ref != "" && s.inbox.items[ref] == nil {
+		hasDetachedOrOld = true
+	}
+	return hasOpen, openLooking, openFailed, hasPendingHandoff, hasDetachedOrOld
+}

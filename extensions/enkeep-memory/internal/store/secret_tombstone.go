@@ -107,7 +107,10 @@ func (s *Store) RedactExistingSecrets(now time.Time, dryRun bool) (SecretScanRep
 				continue
 			}
 			view := s.S.HydrateEntryView(e)
-			for _, field := range []string{view.Text, view.Situation, view.Choice, view.Rejected, view.Why, view.Exception, view.Pitfall, view.Fix, view.Object} {
+			fields := []string{view.Text, view.Situation, view.Choice, view.Rejected, view.Why, view.Exception, view.Pitfall, view.Fix, view.Object,
+				view.TaskHint, view.ExitCriteria}
+			fields = append(append(fields, view.Steps...), view.AntiPatterns...)
+			for _, field := range fields {
 				if field != "" && redact.Secret(field) {
 					rep.EntryPayloadHits++
 					break

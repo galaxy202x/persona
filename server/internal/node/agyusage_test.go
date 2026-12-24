@@ -134,12 +134,14 @@ func TestAgyContextBreakdown(t *testing.T) {
 	bd := merge(t, firstTurn+secondTurn, nil)
 	if bd == nil || bd.Source != proto.ContextBreakdownEstimated ||
 		bd.SystemAndRules == nil || *bd.SystemAndRules <= 0 ||
-		bd.ToolsAndMCP == nil || *bd.ToolsAndMCP <= 0 ||
+		bd.ToolsAndMCP != nil ||
 		bd.Conversation == nil || bd.ToolOutputs == nil || *bd.Conversation <= *bd.ToolOutputs || *bd.ToolOutputs <= 0 ||
 		bd.Free == nil || *bd.Free != 9200 {
 		t.Fatalf("multi-turn category breakdown = %+v", bd)
 	}
-	if got := *bd.SystemAndRules + *bd.ToolsAndMCP + *bd.Conversation + *bd.ToolOutputs; got != 800 {
+	// Tool call name/args are tool activity (ToolOutputs), never tool definition
+	// schemas (ToolsAndMCP), so only the three observed categories are classified.
+	if got := *bd.SystemAndRules + *bd.Conversation + *bd.ToolOutputs; got != 800 {
 		t.Fatalf("classified %d context tokens, want 800", got)
 	}
 
@@ -176,9 +178,35 @@ func TestAgyContextBreakdown(t *testing.T) {
 func TestAgyContextStatsBoundTextAndIgnoreMedia(t *testing.T) {
 	blob := strings.Repeat("A+/a", 128<<10)
 	stats := extractAgyUsage([]agyStep{*newAgyStep().SetType("USER_INPUT").SetContent("Input").SetMedia(json.RawMessage(`[{"uri":"data:image/png;base64,` + blob + `"}]`)), *newAgyStep().SetType("PLANNER_RESPONSE").SetThinking("考え").SetToolCalls([]*agyToolCall{newAgyToolCall().SetName("upload").SetArgs(json.RawMessage(`{"data":"` + blob + `"}`))}), *newAgyStep().SetType("GENERIC").SetContent(strings.Repeat("actual tool output ", 8192))}).ContextStats()
-	if stats.ConversationBytes != 13 || stats.SystemBytes != 0 || stats.ToolsBytes < 6 || stats.ToolsBytes > 100 ||
-		stats.ToolOutputBytes < 100 || stats.ToolOutputBytes > 4096 {
-		t.Fatalf("bounded context stats = %+v", stats)
+	// No tool/MCP definition schemas are observed, so ToolsBytes stays zero even
+	// though the planner carried a tool call with a huge argument payload.
+	if stats.ConversationBytes != 13 || stats.SystemBytes != 0 || stats.ToolsBytes != 0 {
+		t.Fatalf("bounded context stats categories = %+v", stats)
+	}
+	// The GENERIC tool output alone contributes a 4096-byte sample; the clipped
+	// call name/args add a small bounded prefix on top, so the total must exceed
+	// 4096 but stay well under the sum of two raw payloads.
+	if stats.ToolOutputBytes <= 4096 || stats.ToolOutputBytes > 4096+100 {
+		t.Fatalf("bounded tool output stats = %+v", stats)
+	}
+}
+
+// TestAgyContextStatsPlannerToolCallsCountAsToolOutput covers a transcript that
+// only contains a PLANNER_RESPONSE with tool_calls and no GENERIC tool-result step.
+// The call name and arguments must be attributed to ToolOutputBytes, not ToolsBytes.
+func TestAgyContextStatsPlannerToolCallsCountAsToolOutput(t *testing.T) {
+	stats := extractAgyUsage([]agyStep{
+		*newAgyStep().SetType("PLANNER_RESPONSE").SetContent("Calling the tool.").SetToolCalls([]*agyToolCall{
+			newAgyToolCall().SetName("read_file").SetArgs(json.RawMessage(`{"path":"sample.txt"}`)),
+		}),
+	}).ContextStats()
+	if stats.ToolsBytes != 0 {
+		t.Fatalf("ToolsBytes = %d, want 0 for historical tool calls", stats.ToolsBytes)
+	}
+	wantName := transcript.SampleContextBytes("read_file")
+	wantArgs := transcript.SampleContextBytes(`{"path":"sample.txt"}`)
+	if want := wantName + wantArgs; stats.ToolOutputBytes != want {
+		t.Fatalf("ToolOutputBytes = %d, want %d (name %d + args %d)", stats.ToolOutputBytes, want, wantName, wantArgs)
 	}
 }
 

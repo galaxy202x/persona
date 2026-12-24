@@ -26,8 +26,8 @@ var toolNames = []string{"search_knowledge", "kb_get", "todo_list", "schedule_li
 var readTools = []string{"search_knowledge", "kb_get", "todo_list", "schedule_list", "list_agents"}
 
 // controlTools are the bound conversation's controls (#33179), in place of the "Status:" / "Stop:" / "Answer:" marks a
-// delegation starts with (send.go, which still reads them): get_status reads its live state (not gated), stop_target
-// stops its turn and answer_card answers its question (both behind the gate, as their marks are).
+// delegation starts with (send.go, which still reads them): get_status reads its live state and stop_target stops its
+// turn (neither gated: one reads, the other can be undone), answer_card answers its question (behind the gate).
 var controlTools = []string{"get_status", "stop_target", "answer_card"}
 
 // boundTools are a call bound to a conversation's (protocol 2): the quick tools that only read, the conversation's

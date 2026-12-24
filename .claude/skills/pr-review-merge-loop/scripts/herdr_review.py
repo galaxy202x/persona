@@ -103,6 +103,242 @@ def command(*args, timeout=90):
     return socket_request({"id": request_id, **request}, timeout=timeout)
 
 
+VALUE_FLAGS = (
+    "--output-format", "--json-schema", "--tools", "--setting-sources",
+    "--settings", "--permission-mode",
+)
+REPEATABLE_VALUE_FLAGS = ("--add-dir",)
+BOOLEAN_FLAGS = (
+    "-p", "--no-session-persistence", "--safe-mode", "--strict-mcp-config",
+    "--disable-slash-commands",
+)
+
+
+def parse_reviewer_flags(arguments, forbidden=()):
+    """Parse complete argv once, rejecting duplicate, missing or option-like values."""
+    if not isinstance(arguments, (list, tuple)) or not all(isinstance(item, str) for item in arguments):
+        raise RuntimeError("reviewer arguments must be strings")
+    parsed = []
+    seen = set()
+    index = 0
+    while index < len(arguments):
+        flag = arguments[index]
+        if flag in forbidden:
+            raise RuntimeError("reviewer cannot override " + flag)
+        if flag in VALUE_FLAGS or flag in REPEATABLE_VALUE_FLAGS:
+            if flag in seen and flag not in REPEATABLE_VALUE_FLAGS:
+                raise RuntimeError("duplicate reviewer option " + flag)
+            if index + 1 >= len(arguments):
+                raise RuntimeError("missing reviewer option argument for " + flag)
+            value = arguments[index + 1]
+            if not isinstance(value, str) or value.startswith("-") or (
+                    value == "" and flag != "--setting-sources"):
+                raise RuntimeError("reviewer option %s is missing its value" % flag)
+            if flag == "--setting-sources" and value != "":
+                raise RuntimeError("reviewer requires empty --setting-sources")
+            seen.add(flag)
+            parsed.append((flag, value))
+            index += 2
+            continue
+        if flag in BOOLEAN_FLAGS:
+            if flag in seen:
+                raise RuntimeError("duplicate reviewer option " + flag)
+            seen.add(flag)
+            parsed.append((flag, None))
+            index += 1
+            continue
+        raise RuntimeError("unsupported interactive reviewer flag: " + flag)
+    return parsed
+
+
+SCHEMA_TYPES = frozenset({"null", "boolean", "object", "array", "number", "string", "integer"})
+NON_NEGATIVE_INTEGER_CONSTRAINTS = (
+    "minItems", "maxItems", "minLength", "maxLength",
+    "minProperties", "maxProperties", "minContains", "maxContains",
+)
+NUMERIC_CONSTRAINTS = ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum")
+SCHEMA_STRING_ANNOTATIONS = ("$schema", "$id", "$comment", "title", "description", "pattern", "format")
+SCHEMA_BOOLEAN_ANNOTATIONS = ("uniqueItems", "readOnly", "writeOnly", "deprecated")
+SCHEMA_MAP_KEYS = ("properties", "patternProperties", "$defs", "definitions", "dependentSchemas")
+SCHEMA_CHILD_KEYS = (
+    "items", "additionalProperties", "unevaluatedProperties", "unevaluatedItems",
+    "contains", "propertyNames", "not", "if", "then", "else",
+)
+SCHEMA_LIST_KEYS = ("allOf", "anyOf", "oneOf", "prefixItems")
+SUPPORTED_SCHEMA_KEYS = frozenset({
+    "type", "enum", "const", "default", "examples", "multipleOf",
+    "$schema", "$id", "$comment", "title", "description", "pattern", "format",
+    "uniqueItems", "readOnly", "writeOnly", "deprecated", "required", "dependencies",
+    "dependentRequired", *NON_NEGATIVE_INTEGER_CONSTRAINTS, *NUMERIC_CONSTRAINTS,
+    *SCHEMA_MAP_KEYS, *SCHEMA_CHILD_KEYS, *SCHEMA_LIST_KEYS,
+})
+
+
+def validate_schema_node(value, path="$"):
+    """Zero-dependency recursive JSON Schema meta validation for nested structures."""
+    if not isinstance(value, dict):
+        raise RuntimeError("reviewer JSON schema is invalid: %s must be an object" % path)
+    unknown = sorted(set(value) - SUPPORTED_SCHEMA_KEYS)
+    if unknown:
+        raise RuntimeError("reviewer JSON schema is invalid: %s has unsupported keyword %s"
+                           % (path, unknown[0]))
+    if "type" in value:
+        node_type = value["type"]
+        if isinstance(node_type, str):
+            if node_type not in SCHEMA_TYPES:
+                raise RuntimeError("reviewer JSON schema is invalid: %s has illegal type" % path)
+        elif isinstance(node_type, list):
+            if (not node_type or len(set(node_type)) != len(node_type)
+                    or any(not isinstance(item, str) or item not in SCHEMA_TYPES for item in node_type)):
+                raise RuntimeError("reviewer JSON schema is invalid: %s has illegal type" % path)
+        else:
+            raise RuntimeError("reviewer JSON schema is invalid: %s has illegal type" % path)
+    if "enum" in value:
+        enum_values = value["enum"]
+        if not isinstance(enum_values, list) or not enum_values:
+            raise RuntimeError("reviewer JSON schema is invalid: %s.enum must be a non-empty array" % path)
+        for index, item in enumerate(enum_values):
+            if any(item == other for other in enum_values[:index]):
+                raise RuntimeError("reviewer JSON schema is invalid: %s.enum values must be unique" % path)
+    for key in NUMERIC_CONSTRAINTS:
+        if key in value:
+            number = value[key]
+            if isinstance(number, bool) or not isinstance(number, (int, float)):
+                raise RuntimeError("reviewer JSON schema is invalid: %s.%s must be a number" % (path, key))
+    if "multipleOf" in value:
+        multiple = value["multipleOf"]
+        if isinstance(multiple, bool) or not isinstance(multiple, (int, float)) or multiple <= 0:
+            raise RuntimeError("reviewer JSON schema is invalid: %s.multipleOf must be a positive number" % path)
+    for key in SCHEMA_STRING_ANNOTATIONS:
+        if key in value and not isinstance(value[key], str):
+            raise RuntimeError("reviewer JSON schema is invalid: %s.%s must be a string" % (path, key))
+    for key in SCHEMA_BOOLEAN_ANNOTATIONS:
+        if key in value and not isinstance(value[key], bool):
+            raise RuntimeError("reviewer JSON schema is invalid: %s.%s must be a boolean" % (path, key))
+    if "examples" in value and not isinstance(value["examples"], list):
+        raise RuntimeError("reviewer JSON schema is invalid: %s.examples must be an array" % path)
+    for key in NON_NEGATIVE_INTEGER_CONSTRAINTS:
+        if key in value:
+            number = value[key]
+            if isinstance(number, bool) or not isinstance(number, int) or number < 0:
+                raise RuntimeError("reviewer JSON schema is invalid: %s.%s must be a non-negative integer"
+                                   % (path, key))
+    for minimum, maximum in (("minItems", "maxItems"), ("minLength", "maxLength"),
+                             ("minProperties", "maxProperties"), ("minContains", "maxContains")):
+        if minimum in value and maximum in value and value[minimum] > value[maximum]:
+            raise RuntimeError("reviewer JSON schema is invalid: %s.%s exceeds %s"
+                               % (path, minimum, maximum))
+    if "required" in value:
+        required = value["required"]
+        if (not isinstance(required, list)
+                or any(not isinstance(item, str) or not item for item in required)
+                or len(set(required)) != len(required)):
+            raise RuntimeError("reviewer JSON schema is invalid: %s.required must contain unique property names"
+                               % path)
+    for key in SCHEMA_MAP_KEYS:
+        if key in value:
+            mapping = value[key]
+            if not isinstance(mapping, dict):
+                raise RuntimeError("reviewer JSON schema is invalid: %s.%s must be an object" % (path, key))
+            for name, child in mapping.items():
+                if not isinstance(name, str) or not isinstance(child, dict):
+                    raise RuntimeError("reviewer JSON schema is invalid: %s.%s.%s must be a schema object"
+                                       % (path, key, name))
+                validate_schema_node(child, "%s.%s.%s" % (path, key, name))
+    if "dependentRequired" in value:
+        dependent = value["dependentRequired"]
+        if not isinstance(dependent, dict):
+            raise RuntimeError("reviewer JSON schema is invalid: %s.dependentRequired must be an object" % path)
+        for name, children in dependent.items():
+            if (not isinstance(name, str) or not isinstance(children, list)
+                    or any(not isinstance(item, str) or not item for item in children)
+                    or len(set(children)) != len(children)):
+                raise RuntimeError("reviewer JSON schema is invalid: %s.dependentRequired.%s is invalid"
+                                   % (path, name))
+    if "dependencies" in value:
+        dependencies = value["dependencies"]
+        if not isinstance(dependencies, dict):
+            raise RuntimeError("reviewer JSON schema is invalid: %s.dependencies must be an object" % path)
+        for name, child in dependencies.items():
+            if not isinstance(name, str):
+                raise RuntimeError("reviewer JSON schema is invalid: %s.dependencies key must be a string" % path)
+            if isinstance(child, list):
+                if any(not isinstance(item, str) or not item for item in child):
+                    raise RuntimeError("reviewer JSON schema is invalid: %s.dependencies.%s is invalid"
+                                       % (path, name))
+            elif isinstance(child, dict):
+                validate_schema_node(child, "%s.dependencies.%s" % (path, name))
+            else:
+                raise RuntimeError("reviewer JSON schema is invalid: %s.dependencies.%s is invalid"
+                                   % (path, name))
+    for key in SCHEMA_CHILD_KEYS:
+        if key in value:
+            child = value[key]
+            if key in ("additionalProperties", "unevaluatedProperties", "unevaluatedItems") and isinstance(child, bool):
+                continue
+            if not isinstance(child, dict):
+                raise RuntimeError("reviewer JSON schema is invalid: %s.%s must be a schema object"
+                                   % (path, key))
+            validate_schema_node(child, "%s.%s" % (path, key))
+    for key in SCHEMA_LIST_KEYS:
+        if key in value:
+            children = value[key]
+            if not isinstance(children, list) or not children:
+                raise RuntimeError("reviewer JSON schema is invalid: %s.%s must be a non-empty array"
+                                   % (path, key))
+            for index, child in enumerate(children):
+                if not isinstance(child, dict):
+                    raise RuntimeError("reviewer JSON schema is invalid: %s.%s[%d] must be a schema object"
+                                       % (path, key, index))
+                validate_schema_node(child, "%s.%s[%d]" % (path, key, index))
+    return value
+
+
+def check_schema_with_jsonschema(value):
+    """Run the installed jsonschema validator's meta-schema check when available."""
+    try:
+        import jsonschema
+    except ImportError:
+        return
+    validators = getattr(jsonschema, "validators", None)
+    if validators is None:
+        try:
+            import jsonschema.validators as validators
+        except Exception:
+            validators = None
+    validator_for = getattr(validators, "validator_for", None)
+    schema_error = getattr(jsonschema, "SchemaError", None)
+    if schema_error is None and getattr(jsonschema, "exceptions", None) is not None:
+        schema_error = getattr(jsonschema.exceptions, "SchemaError", None)
+    if not callable(validator_for):
+        return
+    if not (isinstance(schema_error, type) and issubclass(schema_error, BaseException)):
+        schema_error = Exception
+    try:
+        validator_for(value).check_schema(value)
+    except schema_error as error:
+        raise RuntimeError("reviewer JSON schema is invalid") from error
+    except Exception as error:
+        raise RuntimeError("reviewer JSON schema is invalid") from error
+
+
+def validate_schema(schema):
+    try:
+        value = json.loads(schema)
+    except (TypeError, json.JSONDecodeError) as error:
+        raise RuntimeError("reviewer JSON schema is invalid") from error
+    findings = (value.get("properties", {}).get("findings")
+                if isinstance(value, dict) and isinstance(value.get("properties"), dict) else None)
+    if (not isinstance(value, dict) or value.get("type") != "object"
+            or not isinstance(findings, dict) or findings.get("type") != "array"
+            or not isinstance(value.get("required"), list)
+            or "findings" not in value["required"]):
+        raise RuntimeError("reviewer JSON schema must describe a findings array")
+    validate_schema_node(value)
+    check_schema_with_jsonschema(value)
+    return schema
+
+
 def interactive_command(launcher, flags):
     """Validate the watcher request; the private launcher owns CLI policy.
 
@@ -111,38 +347,21 @@ def interactive_command(launcher, flags):
     applies the maintainer's interactive permission policy, Read-only tools and
     resource fallback. A new session is created per invocation.
     """
-    options_with_values = {"--json-schema", "--tools", "--setting-sources", "--permission-mode"}
     schema = None
-    index = 0
-    while index < len(flags):
-        flag = flags[index]
-        if flag == "-p":
-            index += 1
-            continue
-        if flag == "--output-format":
-            if index + 1 >= len(flags) or flags[index + 1] != "json":
-                raise RuntimeError("interactive reviewer requires JSON output")
-            index += 2
-            continue
-        if flag in options_with_values:
-            if index + 1 >= len(flags):
-                raise RuntimeError("missing reviewer option argument")
-            if flag == "--json-schema":
-                schema = flags[index + 1]
-            index += 2
-            continue
-        if flag == "--add-dir":
-            if index + 1 >= len(flags):
-                raise RuntimeError("missing reviewer add-dir argument")
-            index += 2
-            continue
-        if flag in {"--no-session-persistence", "--safe-mode", "--strict-mcp-config",
-                    "--disable-slash-commands"}:
-            index += 1
-            continue
-        raise RuntimeError("unsupported interactive reviewer flag: " + flag)
+    for flag, value in parse_reviewer_flags(flags):
+        if flag == "--output-format" and value != "json":
+            raise RuntimeError("interactive reviewer requires JSON output")
+        if flag == "--permission-mode" and value != "plan":
+            raise RuntimeError("interactive reviewer requires plan permission mode")
+        if flag == "--tools" and value not in ("Read", "Read,Grep,Glob"):
+            raise RuntimeError("interactive reviewer requires read-only tools")
+        if flag == "--settings" and value != '{"verbose":false}':
+            raise RuntimeError("interactive reviewer requires non-verbose settings")
+        if flag == "--json-schema":
+            schema = value
     if schema is None:
         raise RuntimeError("interactive reviewer requires the watcher JSON schema")
+    validate_schema(schema)
     return launcher, schema
 
 
@@ -292,27 +511,10 @@ def wait_agent(pane, unit, timeout=180):
 
 def forwarded_flags(arguments, forbidden):
     output = []
-    options_with_values = {"--output-format", "--json-schema", "--tools", "--setting-sources", "--permission-mode"}
-    index = 0
-    while index < len(arguments):
-        flag = arguments[index]
-        if flag in forbidden:
-            raise RuntimeError("reviewer cannot override " + flag)
-        if flag in options_with_values:
-            if index + 1 >= len(arguments):
-                raise RuntimeError("missing reviewer option argument")
-            output.extend(arguments[index:index + 2])
-            index += 2
-            continue
-        if flag == "--add-dir":
-            if index + 1 >= len(arguments):
-                raise RuntimeError("missing reviewer add-dir argument")
-            output.extend(arguments[index:index + 2])
-            index += 2
-            continue
-        if flag not in output:
-            output.append(flag)
-        index += 1
+    for flag, value in parse_reviewer_flags(arguments, forbidden):
+        output.append(flag)
+        if value is not None:
+            output.append(value)
     return output
 
 
@@ -622,6 +824,28 @@ def acquire_slot(root, slots, flags):
         time.sleep(0.1)
 
 
+def validate_reviewer_flags(flags):
+    """Accept the watcher's current read-only CLI contract, including --settings."""
+    parsed = parse_reviewer_flags(flags)
+    values = {}
+    present = set()
+    for flag, value in parsed:
+        present.add(flag)
+        values[flag] = value
+    for flag in ("-p", "--output-format", "--tools", "--permission-mode", "--json-schema"):
+        if flag not in present:
+            raise RuntimeError("reviewer requires " + flag)
+    if values["--output-format"] != "json":
+        raise RuntimeError("reviewer requires --output-format json")
+    if values["--permission-mode"] != "plan":
+        raise RuntimeError("reviewer requires --permission-mode plan")
+    if values["--tools"] not in ("Read", "Read,Grep,Glob"):
+        raise RuntimeError("reviewer requires read-only --tools")
+    if "--settings" in present and values["--settings"] != '{"verbose":false}':
+        raise RuntimeError("reviewer requires non-verbose --settings")
+    validate_schema(values["--json-schema"])
+
+
 def main():
     global _config
     signal.signal(signal.SIGTERM, terminate_signal)
@@ -643,17 +867,7 @@ def main():
         raise RuntimeError("runtime_directory must be absolute")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     flags = forwarded_flags(sys.argv[3:], set(_config.get("forbidden_flags", ["--model"])))
-    required_flags = {
-        "-p": None, "--output-format": "json", "--tools": "Read",
-        "--permission-mode": "plan", "--json-schema": None,
-    }
-    for flag, value in required_flags.items():
-        if flag not in flags:
-            raise RuntimeError("reviewer requires " + flag)
-        if value is not None:
-            index = flags.index(flag)
-            if index + 1 >= len(flags) or flags[index + 1] != value:
-                raise RuntimeError("reviewer requires %s %s" % (flag, value))
+    validate_reviewer_flags(flags)
     slots = int(_config.get("slots", 1))
     if not 1 <= slots <= 64:
         raise RuntimeError("reviewer slots must be between 1 and 64")

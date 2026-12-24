@@ -162,6 +162,7 @@
   "conversation-menu.pinned",
   "conversation-menu.unarchived",
   "conversation-menu.undo",
+  "conversation-menu.unpin_direction",
   "conversation-menu.unpinned",
   "extensions-extensionslots.back",
   "extensions-extensionslots.dashboards",

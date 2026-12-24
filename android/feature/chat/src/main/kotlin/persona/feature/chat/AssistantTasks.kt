@@ -94,6 +94,8 @@ import persona.core.domain.tasks.InterruptResolution
 import persona.core.domain.tasks.TaskNow
 import persona.core.domain.tasks.TaskState
 import persona.core.domain.tasks.indexPendingCards
+import persona.core.domain.tasks.effectiveDoneAt
+import persona.core.domain.tasks.hasPriorAgentRound
 import persona.core.domain.tasks.isSupervisorHandling
 import persona.core.domain.tasks.ownerPendingCards
 import persona.core.domain.tasks.todoAgentState
@@ -648,7 +650,8 @@ private fun TaskCard(todo: Todo, host: AssistantTaskHost, todos: List<Todo>) {
         state == TaskState.Failed -> stringResource(R.string.chat_tasks_now_failed, todo.startError.orEmpty().trim())
         supervisorHandling -> stringResource(R.string.chat_tray_supervisor_handling)
         progress != null -> progress.text
-        todo.agents.any { !it.startError.isNullOrBlank() } ->
+        todo.agents.any { !it.startError.isNullOrBlank() } &&
+            !todo.hasPriorAgentRound { key -> agents.firstOrNull { session -> session.key == key } } ->
             stringResource(R.string.chat_tasks_now_failed, todo.agents.first { !it.startError.isNullOrBlank() }.startError.orEmpty())
         prerequisiteWait != null -> prerequisiteWait.displayText()
         state == TaskState.NotStarted -> stringResource(R.string.chat_tasks_now_starting)
@@ -762,7 +765,9 @@ private fun ReceiptCard(item: FeedItem, host: AssistantTaskHost, todos: List<Tod
     val busy by host.tasks.busy.collectAsStateWithLifecycle()
     // A done receipt ends a stretch of work, not the task: while its todo is open (the agent stopped unfinished, waits on
     // the user…) it says so, not "done"; done once the todo is done or its agent has an unread completion (#6153).
-    val stopped = !failed && todo != null && todo.doneAt == null && state != TaskState.Unread
+    val stopped = !failed && todo != null &&
+        todo.effectiveDoneAt { key -> host.sessions.firstOrNull { session -> session.key == key } } == null &&
+        state != TaskState.Unread
     val tone = if (failed) PersonaTheme.palette.danger else if (stopped) PersonaTheme.palette.idle else PersonaTheme.palette.done
     val summary = todo?.startError?.takeIf { failed && it.isNotBlank() }?.let { stringResource(R.string.chat_tasks_now_failed, it.trim()) } ?: item.field("summary")
     Row(Modifier.fillMaxWidth().clip(PersonaTheme.shapes.cardShape).background(PersonaTheme.palette.statusSurface).padding(Tokens.Space.l),

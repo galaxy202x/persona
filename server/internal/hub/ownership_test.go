@@ -619,3 +619,93 @@ func TestMergedExtensionsExcludeRemovedExternalAssistant(t *testing.T) {
 		t.Fatalf("empty roster with cached answers: %d %v", code, out)
 	}
 }
+
+// A ptc_ credential through the real hub auth chain: the owning manager's verdict opens the integration routes only,
+// relayed to that manager with the relay headers rebuilt from the verdict; any other route, an unknown ptc_ token and
+// a full device on those routes are refused. Synthetic ids and tokens only.
+func TestProjectTodoCredentialThroughHubAuth(t *testing.T) {
+	h, srv, _ := newBusHub(t)
+	const id, valid = "m-ptc-synth", "ptc_00000000000000000000000000000000000000000000000000000000000000bb"
+	got := make(chan assistantwire.HTTPRequest, 8)
+	b := dialRawBusWith(t, srv, busToken(t, h, id, id), func(_ context.Context, method string, params json.RawMessage) (any, error) {
+		switch method {
+		case assistantwire.MethodProjectTodoAuthorize:
+			var q assistantwire.ProjectTodoAuthorize
+			if err := json.Unmarshal(params, &q); err != nil {
+				return nil, err
+			}
+			if q.Hash != hashToken(valid) {
+				return assistantwire.ProjectTodoAuthorized{}, nil
+			}
+			return assistantwire.ProjectTodoAuthorized{OK: true, CredentialID: "ptk_0000000000000001", Generation: 3, Role: "writer",
+				BindingID: "ptb_0000000000000001"}, nil
+		case assistantwire.MethodHTTP:
+			var req assistantwire.HTTPRequest
+			if err := json.Unmarshal(params, &req); err != nil {
+				return nil, err
+			}
+			got <- req
+			return assistantwire.HTTPResponse{Status: http.StatusOK, Header: map[string][]string{"Content-Type": {"application/json"}}, Body: []byte(`{"scope":{}}`)}, nil
+		}
+		return nil, &rpc.Error{Code: "no_such_thing", Message: "the fake manager has no " + method}
+	})
+	var hello assistantwire.Hello
+	requireNoError(t, b.call("manager.hello", map[string]any{"id": id}, &hello))
+	do := func(tok, method, path string) int {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, srv.URL+path, strings.NewReader(""))
+		requireNoError(t, err)
+		req.Header = http.Header{"Authorization": {"Bearer " + tok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
+		req.Header.Set(assistantwire.ProjectTodoCredentialHeader, "ptk_spoofed") // a client's copy never reaches the manager
+		req.Header.Set(assistantwire.RoleHeader, roleFull)
+		resp, err := srv.Client().Do(req)
+		requireNoError(t, err)
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := do(valid, http.MethodGet, "/api/v1/project-todos/ptb_0000000000000001/scope"); code != http.StatusOK {
+		t.Fatalf("valid ptc_ on the scope route: %d", code)
+	}
+	// A ptc_ client must send X-Persona-Client-Protocol and X-Persona-Min-Hub-Protocol.
+	bare, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/api/v1/project-todos/ptb_0000000000000001/scope", nil)
+	requireNoError(t, err)
+	bare.Header.Set("Authorization", "Bearer "+valid)
+	resp, err := srv.Client().Do(bare)
+	requireNoError(t, err)
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	t.Logf("ptc_ scope route without the protocol headers: %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("scope route without protocol headers: %d, want 409", resp.StatusCode)
+	}
+	select {
+	case req := <-got:
+		hdr := http.Header(req.Header)
+		if hdr.Get(assistantwire.RoleHeader) != assistantwire.ProjectTodoRole || hdr.Get(assistantwire.ProjectTodoCredentialHeader) != "ptk_0000000000000001" ||
+			hdr.Get(assistantwire.ProjectTodoManagerHeader) != id || hdr.Get(assistantwire.ProjectTodoBindingHeader) != "ptb_0000000000000001" ||
+			hdr.Get(assistantwire.ProjectTodoGenerationHeader) != "3" || hdr.Get(assistantwire.ProjectTodoRoleHeader) != "writer" {
+			t.Fatalf("relay headers: %v", hdr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the scope route was not relayed")
+	}
+	for i, tc := range []struct {
+		tok, method, path string
+		want              int
+	}{
+		{valid, http.MethodGet, "/api/v1/todos", http.StatusForbidden},
+		{valid, http.MethodPost, "/api/v1/assistant/conversations", http.StatusForbidden},
+		{"ptc_00000000000000000000000000000000000000000000000000000000000000cc", http.MethodGet, "/api/v1/project-todos/ptb_0000000000000001/scope", http.StatusUnauthorized},
+		{h.cfg.Token, http.MethodGet, "/api/v1/project-todos/ptb_0000000000000001/scope", http.StatusForbidden},
+	} {
+		if code := do(tc.tok, tc.method, tc.path); code != tc.want {
+			t.Fatalf("case %d %s %s: %d, want %d", i, tc.method, tc.path, code, tc.want)
+		}
+	}
+	select {
+	case req := <-got:
+		t.Fatalf("a refused request was relayed: %s %s", req.Method, req.Path)
+	default:
+	}
+}

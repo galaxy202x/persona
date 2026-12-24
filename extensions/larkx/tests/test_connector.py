@@ -226,6 +226,18 @@ class ConnectorTest(unittest.TestCase):
         self.c.on_message(message("m2", "c1", 2, sender=ME, text="好"))
         self.assertEqual(self.thing("c1")["done"], "replied")
 
+    def test_group_agent_context_includes_verified_open_chat_id(self):
+        self.sign_in()
+        self.backend.chats["g1"] = {
+            "name": "项目群", "members": 3, "open_chat_id": "oc_group_123",
+        }
+        request = message("m1", "g1", 1, sender=ME, kind="group", text="/agent check")
+        self.c.on_message(request)
+        self.backend.chat_info_calls.clear()
+        context = self.c._agent_context(request)
+        self.assertIn("chat_id=g1 chat_kind=group open_chat_id=oc_group_123", context)
+        self.assertEqual(self.backend.chat_info_calls, ["g1"])
+
     def test_message_emotions_read_only_known_chat_rows_and_match_legacy_text(self):
         def lookup(ids):
             return json.loads(self.c.tools_call({"name": "larkx_message_emotions",

@@ -1502,6 +1502,7 @@
     <string name="spacepro_transcript_load_older">Load earlier messages</string>
     <string name="spacepro_transcript_loading_older">Loading earlier messages…</string>
     <string name="spacepro_transcript_show_full">Show full message (%1$s)</string>
+    <string name="spacepro_transcript_full_unavailable">Full message is currently unavailable. Please retry.</string>
     <string name="spacepro_transcript_expanding_full">Loading full message…</string>
     <string name="spacepro_transcript_retry_full">Retry full message (%1$s)</string>
     <string name="spacepro_transcript_jump_to_latest">Jump to latest</string>

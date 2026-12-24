@@ -88,9 +88,9 @@ func globalAgentBuckets() []assistantwire.UIPlacementBucket {
 				web("core/agents.launch-workspace", pinned),
 				web("core/agents.launch-empty-start", pinned),
 				web("core/agents.launch-recent-setups", pinned),
-				web("core/agents.launch-worktree", more),
-				web("core/agents.launch-compare-runs", more),
-				web("core/agents.launch-engine-host", more),
+				web("core/agents.launch-worktree", hidden),
+				web("core/agents.launch-compare-runs", hidden),
+				web("core/agents.launch-engine-host", hidden),
 			},
 		},
 	}

@@ -239,6 +239,7 @@ type superviseSignal struct {
 	stalledShell string              // current stall identity, recomputed at final screening only
 	hold         supervisequeue.Hold // a put-back's wait before it is taken again; the same Key raised again keeps it
 	askOnly      bool                // signalAgain asks whether raising it would add it to the outbox; it is not added
+	queuedCopy   bool                // read from the queue: marked as told when that took it, which its own check looks past
 	// digestUrgency is the in-memory fail-open urgency verdict for an optional digest Notice. Empty means not judged;
 	// routine permits the window, immediate releases at once. It is deliberately not persisted or sent to briefings.
 	digestUrgency string
@@ -498,6 +499,7 @@ type superviseBook struct {
 	sent                map[string]string            // todo|kind → the key last told
 	taken               map[string]string            // todo|kind → the key a running digest took and has not marked sent yet (#17838)
 	heldBack            supervisequeue.HeldBack      // the to-dos signalAgain held a signal back for in this pass
+	unattended          truth.DryRun                 // how many of them sweepMatters would find unattended; only the watch uses it
 	asks                map[string]string            // todo → what its agent last asked (InteractionRaised)
 	last                time.Time                    // when the last supervision message went out
 	queued              map[string][]superviseSignal // conversation → the signals of the message still waiting in its queue
@@ -2038,13 +2040,13 @@ func (s *Service) sweepMatters(ctx context.Context, now time.Time, lists machine
 	if err != nil {
 		waits.Missing("schedule")
 	}
-	sweep := truth.NewSweep(waits, now, satisfiedDependencies).WithMatterRoots(truth.MatterRoots(parents))
+	sweep := truth.NewSweep(waits, now, satisfiedDependencies).WithMatterRoots(truth.MatterRoots(parents)).WithHeldBack(s.supervise.heldBack.Take())
 	for _, f := range scheduled {
 		if f.Repeat == schedule.RepeatOnce && f.Enabled && f.LastRun.IsZero() {
 			sweep.Follow(f.TodoID, f.At)
 		}
 	}
-	pendingWake := s.supervise.heldBack.Take()
+	pendingWake := map[string]bool{}
 	s.supervise.mu.Lock()
 	for _, g := range s.supervise.pending {
 		if g.Todo != "" && !g.matterWake() && g.level() != supervisionInfo {
@@ -2092,6 +2094,11 @@ taskLoop:
 	}); err != nil {
 		s.logf("matter watch: %v", err)
 	}
+	s.supervise.unattended.Log(ctx, sweep, st, s.logf, func(id string) (state string, waits, gone bool) {
+		t, _ := s.todoNow(id)
+		_, gone = s.orphanOf(id)
+		return t.Supervision.state(t), t.Supervision != nil && t.Supervision.Waits != nil, gone
+	})
 }
 func (s *Service) matterReviewActive(t Todo, now time.Time) bool {
 	v := t.Supervision

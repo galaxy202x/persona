@@ -710,9 +710,14 @@ describe("the leader conversations in the sidebar", () => {
     expect(row("mine").textContent).toContain("Docs sync");
     expect(row("mine").querySelector('[data-shape="arc"][data-state="working"]')).not.toBeNull();
     expect(row("lead-a").textContent).toContain(t("sidebar.leader_needs_you", { count: 3 }));
-    // the secretary group's counts are never a lead's
+    // the secretary group's counts are never a lead's; with conversation trees on by default they appear on the main chat row
     expect(host.querySelector("[data-direction-counts]")?.textContent).toBe(t("sidebar.leader_needs_you", { count: 3 }));
+    expect(host.querySelector("[data-main-chat-row]")?.getAttribute("data-main-waiting")).toBe("9");
+    writeSidebarConversationTreeEnabled(false);
+    await flush();
     expect(host.querySelector("[data-main-chat-row]")?.hasAttribute("data-main-waiting")).toBe(false);
+    writeSidebarConversationTreeEnabled(true);
+    await flush();
     named = { leaders: [{ id: "mine", name: "Docs sync", counts: { working: 1, needs_you: 0 }, running: true }] };
     push({ type: "directions" });
     await flush();

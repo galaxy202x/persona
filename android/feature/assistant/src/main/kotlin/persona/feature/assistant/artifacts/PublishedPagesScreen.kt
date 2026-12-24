@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
@@ -724,6 +725,7 @@ private fun PublishedPagesOverlays(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val resources = LocalResources.current
     val feedback = LocalAppFeedback.current
     val expiryUpdatedText = stringResource(DesignR.string.designsystem_web_publishing_expiry_updated)
     val revokedToastText = stringResource(DesignR.string.designsystem_web_publishing_revoked_toast)
@@ -751,7 +753,7 @@ private fun PublishedPagesOverlays(
             loadVersions = store::loadVersions,
             onRestore = { art, version ->
                 store.restoreVersion(art, version)
-                val restoredText = context.getString(DesignR.string.designsystem_web_publishing_restored_toast, version)
+                val restoredText = resources.getString(DesignR.string.designsystem_web_publishing_restored_toast, version)
                 feedback?.notice(restoredText, FeedbackStyle.Success)
             },
             onDismiss = onDismissVersions,
@@ -861,7 +863,7 @@ private fun PublishedPagesOverlays(
                 onShareUrl = onShareUrl,
                 onPublished = { published ->
                     val toastText = if (target != null) {
-                        context.getString(
+                        resources.getString(
                             DesignR.string.designsystem_web_publishing_version_published_toast,
                             published.currentVersion,
                         )
@@ -890,7 +892,7 @@ private fun PublishedPagesOverlays(
                 val wasUpdate = !detail.draft.targetArtifactId.isNullOrBlank()
                 onDismissReview()
                 val toastText = if (wasUpdate) {
-                    context.getString(
+                    resources.getString(
                         DesignR.string.designsystem_web_publishing_version_published_toast,
                         published.currentVersion,
                     )

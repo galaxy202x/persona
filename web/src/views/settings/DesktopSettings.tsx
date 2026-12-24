@@ -6,7 +6,7 @@ export function DesktopSettings() {
   const open = window.personaDesktop?.openLocalSettings;
   if (typeof open !== "function") return null;
   return (
-    <Group title={t("settings-desktop.title")} anchor="desktop-options">
+    <Group title={t("settings-desktop.title")} anchor="desktop-options" collapsible>
       <Row label={t("settings-desktop.open")} hint={t("settings-desktop.hint")} onClick={() => open.call(window.personaDesktop)} wrapHint />
     </Group>
   );

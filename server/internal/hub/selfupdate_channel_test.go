@@ -115,8 +115,8 @@ func TestBetaInstallSourcePinsTheSelectedImmutableTag(t *testing.T) {
 	h.upd.settings.Source = update.ChannelBeta
 	m := &update.Manifest{Version: "0.7.0-beta.1", Channel: update.ChannelBeta}
 	source, err := h.upd.installSource(m)
-	if err != nil || source.url != "https://github.com/nwverse/persona/releases/download/v0.7.0-beta.1" {
-		t.Fatalf("beta install source %q, %v", source.url, err)
+	if err != nil || source.URL != "https://github.com/nwverse/persona/releases/download/v0.7.0-beta.1" {
+		t.Fatalf("beta install source %q, %v", source.URL, err)
 	}
 	if _, err := h.upd.installSource(&update.Manifest{Version: "0.7.0"}); err == nil {
 		t.Fatal("accepted a stable manifest for a beta install")

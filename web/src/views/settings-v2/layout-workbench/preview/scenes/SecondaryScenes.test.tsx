@@ -974,13 +974,36 @@ describe("Toolbar limit overflow parity across secondary scenes", () => {
     expect(host.querySelector('[data-uil-slot="core/agents.row-menu"]')).toBeNull();
     expect(host.querySelector('[data-uil-slot="core/agents.worktree-actions"]')).toBeNull();
 
-    // Pinned launch bar controls + recent setups strip are exposed; `more` options live behind Options trigger.
+    // Pinned launch bar controls + recent setups strip are exposed; secondary options default to hidden until enabled.
     expect(host.querySelector('[data-ui-placement="core/agents.launch-machine"][data-ui-focused="true"]')).not.toBeNull();
     expect(host.querySelector('[data-ui-placement="core/agents.launch-workspace"]')).not.toBeNull();
     expect(host.querySelector('[data-ui-placement="core/agents.launch-empty-start"]')).not.toBeNull();
     expect(host.querySelector('[data-ui-placement="core/agents.launch-recent-setups"]')).not.toBeNull();
     expect(host.querySelector('[data-ui-placement="core/agents.launch-worktree"]')).toBeNull();
+    expect(host.querySelector('[data-testid="uil-new-agent-launch-more"]')).toBeNull();
 
+    // When a secondary launch option is enabled as `more`, it renders behind the Options trigger.
+    const launchWithMore = new Map(regionsById);
+    const baseLaunchForMore = launchWithMore.get("core/agents.launch-bar")!;
+    launchWithMore.set("core/agents.launch-bar", {
+      ...baseLaunchForMore,
+      items: baseLaunchForMore.items.map((e) =>
+        e.item.id === "core/agents.launch-worktree" ? { ...e, visibility: "more" } : e,
+      ),
+    });
+    act(() => {
+      root.render(
+        <NewAgentScene
+          formFactor="regular"
+          regionsById={launchWithMore}
+          activeRegionId="core/agents.launch-bar"
+          focusedItemId="core/agents.launch-machine"
+          showHidden={false}
+          onSelectZone={onSelectZone}
+          onSelectItem={onSelectItem}
+        />,
+      );
+    });
     const launchMoreBtn = host.querySelector<HTMLButtonElement>('[data-testid="uil-new-agent-launch-more"]')!;
     expect(launchMoreBtn).not.toBeNull();
     await act(async () => launchMoreBtn.click());

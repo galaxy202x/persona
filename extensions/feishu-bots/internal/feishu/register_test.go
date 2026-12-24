@@ -111,12 +111,15 @@ func TestRegistrarBeginAddonsAndUpgradeAppID(t *testing.T) {
 			t.Errorf("base addons must not request optional scope %q", forbidden)
 		}
 	}
+	if _, hasUser := addonsBase["scopes"].(map[string]any)["user"]; hasUser {
+		t.Errorf("base addons must not request user scopes when EnableMeeting=false: %v", addonsBase["scopes"])
+	}
 	callbacks := extractStringSlice(t, addonsBase["callbacks"].(map[string]any)["items"])
 	if !slices.Contains(callbacks, CallbackCardAction) {
 		t.Fatalf("missing card.action.trigger callback: %v", callbacks)
 	}
 
-	// 2. Opt-in group-all-msg triple + meeting scopes + existing app_id upgrade mode.
+	// 2. Opt-in group-all-msg triple + meeting scopes (EnableCalendar=false by default) + existing app_id upgrade mode.
 	chFull, err := reg.Begin(context.Background(), BeginSpec{
 		AppName:           "Oncall Bot",
 		Region:            "lark",
@@ -153,17 +156,90 @@ func TestRegistrarBeginAddonsAndUpgradeAppID(t *testing.T) {
 			t.Errorf("full addons missing opt-in scope %q: %v", want, fullScopes)
 		}
 	}
+	if _, hasUser := addonsFull["scopes"].(map[string]any)["user"]; hasUser {
+		t.Errorf("meeting addons must not request calendar user scopes when EnableCalendar=false: %v", addonsFull["scopes"])
+	}
+	if got := UserScopesForSpec(BeginSpec{EnableMeeting: true}); len(got) != 0 {
+		t.Errorf("UserScopesForSpec(EnableMeeting=true, EnableCalendar=false) = %v, want empty", got)
+	}
+
+	// 3. Explicit EnableCalendar=true opts into calendar:calendar:readonly under scopes.user.
+	chCal, err := reg.Begin(context.Background(), BeginSpec{
+		AppName:        "Calendar Bot",
+		Region:         "feishu",
+		EnableMeeting:  true,
+		EnableCalendar: true,
+	})
+	if err != nil {
+		t.Fatalf("Begin calendar opt-in failed: %v", err)
+	}
+	parsedCal, err := url.Parse(chCal.VerificationURL)
+	if err != nil {
+		t.Fatalf("parse calendar verification URL: %v", err)
+	}
+	addonsCal := decodeAddonsParam(t, parsedCal.Query().Get("addons"))
+	calUserScopes := extractStringSlice(t, addonsCal["scopes"].(map[string]any)["user"])
+	if !slices.Contains(calUserScopes, ScopeCalendarReadonly) {
+		t.Errorf("calendar opt-in addons missing user scope %q: %v", ScopeCalendarReadonly, calUserScopes)
+	}
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(forms) != 2 {
-		t.Fatalf("expected 2 begin requests, got %d", len(forms))
+	if len(forms) != 3 {
+		t.Fatalf("expected 3 begin requests, got %d", len(forms))
 	}
 	if forms[0].Get("archetype") != "PersonalAgent" || forms[0].Get("auth_method") != "client_secret" || forms[0].Get("request_user_info") != "open_id tenant_brand" {
 		t.Fatalf("unexpected begin form fields: %v", forms[0])
 	}
 	if forms[1].Get("client_id") != "cli_existing_123" || forms[1].Get("app_id") != "cli_existing_123" {
 		t.Fatalf("expected upgrade app_id/client_id in begin form, got %v", forms[1])
+	}
+}
+
+func TestMeetingLauncherURL(t *testing.T) {
+	cases := []struct {
+		region string
+		appID  string
+		want   string
+	}{
+		{region: "feishu", appID: "cli_xxx", want: "https://open.larkoffice.com/page/launcher?clientID=cli_xxx&tp=vc"},
+		{region: "", appID: " cli_xxx ", want: "https://open.larkoffice.com/page/launcher?clientID=cli_xxx&tp=vc"},
+		{region: "lark", appID: "cli_xxx", want: "https://open.larksuite.com/page/launcher?clientID=cli_xxx&tp=vc"},
+		{region: "LARK", appID: "cli_a+b", want: "https://open.larksuite.com/page/launcher?clientID=cli_a%2Bb&tp=vc"},
+		{region: "feishu", appID: "", want: ""},
+		{region: "lark", appID: "   ", want: ""},
+	}
+	for _, tc := range cases {
+		if got := MeetingLauncherURL(tc.region, tc.appID); got != tc.want {
+			t.Errorf("MeetingLauncherURL(%q, %q) = %q, want %q", tc.region, tc.appID, got, tc.want)
+		}
+	}
+}
+
+func TestEncodeAddonsWithUserScopesOmitsUserWhenEmpty(t *testing.T) {
+	spec := BeginSpec{EnableMeeting: true}
+	if got := UserScopesForSpec(spec); got != nil {
+		t.Fatalf("UserScopesForSpec(EnableMeeting=true, EnableCalendar=false) = %v, want nil", got)
+	}
+	encoded, err := EncodeAddonsWithUserScopes(ScopesForSpec(spec), UserScopesForSpec(spec), []string{CallbackCardAction}, "")
+	if err != nil {
+		t.Fatalf("EncodeAddonsWithUserScopes failed: %v", err)
+	}
+	decoded := decodeAddonsParam(t, encoded)
+	scopesObj := decoded["scopes"].(map[string]any)
+	if _, hasUser := scopesObj["user"]; hasUser {
+		t.Fatalf("expected no scopes.user when EnableCalendar=false, got %v", scopesObj)
+	}
+
+	specWithCal := BeginSpec{EnableMeeting: true, EnableCalendar: true}
+	encodedCal, err := EncodeAddonsWithUserScopes(ScopesForSpec(specWithCal), UserScopesForSpec(specWithCal), []string{CallbackCardAction}, "")
+	if err != nil {
+		t.Fatalf("EncodeAddonsWithUserScopes with calendar failed: %v", err)
+	}
+	decodedCal := decodeAddonsParam(t, encodedCal)
+	userScopes := extractStringSlice(t, decodedCal["scopes"].(map[string]any)["user"])
+	if !slices.Contains(userScopes, ScopeCalendarReadonly) {
+		t.Fatalf("expected %q in scopes.user when EnableCalendar=true, got %v", ScopeCalendarReadonly, userScopes)
 	}
 }
 
@@ -343,6 +419,67 @@ func TestClientAutoConfigureSuccessUnderReviewAndPermissionDegrade(t *testing.T)
 			if !slices.Contains(events, want) {
 				t.Errorf("add_events missing %q: %v", want, events)
 			}
+		}
+		rawScopes := gotPatch["scope"].(map[string]any)["add_scopes"].([]any)
+		for _, item := range rawScopes {
+			m := item.(map[string]any)
+			if m["scope_name"] == ScopeOfflineAccess {
+				t.Errorf("add_scopes must not include offline_access: %v", rawScopes)
+			}
+			if m["scope_name"] == ScopeCalendarReadonly {
+				t.Errorf("add_scopes must not include %q when EnableCalendar=false: %v", ScopeCalendarReadonly, rawScopes)
+			}
+		}
+	})
+
+	t.Run("explicit EnableCalendar=true adds calendar user scope", func(t *testing.T) {
+		var mu sync.Mutex
+		var gotPatch map[string]any
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal":
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "tenant_access_token": "tok_cal", "expire": 7200})
+			case r.Method == http.MethodPatch && r.URL.Path == "/open-apis/application/v7/applications/cli_auto_cal/config":
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				mu.Lock()
+				gotPatch = body
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 0})
+			case r.Method == http.MethodPost && r.URL.Path == "/open-apis/application/v7/applications/cli_auto_cal/publish":
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]string{"version_id": "v1.0.1"}})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		c := NewClient("cli_auto_cal", "sec_cal", "feishu").WithBaseURL(srv.URL)
+		rep := c.AutoConfigure(context.Background(), AutoConfigureOpts{
+			BotName:        "CalMeetBot",
+			Region:         "feishu",
+			EnableMeeting:  true,
+			EnableCalendar: true,
+		})
+		if !rep.Configured || !rep.Published {
+			t.Fatalf("unexpected ConfigureReport: %+v", rep)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		rawScopes := gotPatch["scope"].(map[string]any)["add_scopes"].([]any)
+		foundCalUser := false
+		for _, item := range rawScopes {
+			m := item.(map[string]any)
+			if m["scope_name"] == ScopeOfflineAccess {
+				t.Errorf("add_scopes must not include offline_access: %v", rawScopes)
+			}
+			if m["scope_name"] == ScopeCalendarReadonly && m["token_type"] == "user" {
+				foundCalUser = true
+			}
+		}
+		if !foundCalUser {
+			t.Errorf("add_scopes missing user scope %q when EnableCalendar=true: %v", ScopeCalendarReadonly, rawScopes)
 		}
 	})
 

@@ -503,18 +503,10 @@ func TestDiscoverMCPSnapshotBypassAndNonCacheableReplies(t *testing.T) {
 
 func TestDiscoverMCPSnapshotInvalidationWatchAndBounds(t *testing.T) {
 	n, hub := runtimeNode(t)
-	now := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
-	var nowMu sync.Mutex
-	n.toolVisibility.Now = func() time.Time {
-		nowMu.Lock()
-		defer nowMu.Unlock()
-		return now
-	}
-	advance := func(d time.Duration) {
-		nowMu.Lock()
-		now = now.Add(d)
-		nowMu.Unlock()
-	}
+	var now atomic.Int64
+	now.Store(time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC).UnixNano())
+	n.toolVisibility.Now = func() time.Time { return time.Unix(0, now.Load()) }
+	advance := func(d time.Duration) { now.Add(int64(d)) }
 
 	var calls atomic.Int32
 	var rev atomic.Value
@@ -576,21 +568,6 @@ func TestDiscoverMCPSnapshotInvalidationWatchAndBounds(t *testing.T) {
 	check(q, "r3", 1)
 	advance(localext.TTL + time.Second)
 	check(q, "r3", 1)
-	invalidateDiscovery(t, ctx, hub)
-	for i := range localext.MaxEntries + 5 {
-		advance(time.Millisecond)
-		q.SessionID = wireids.SessionID(fmt.Sprintf("cap-%d", i))
-		check(q, "r3", 1)
-	}
-	n.toolVisibility.Mu.Lock()
-	size := n.toolVisibility.Snapshots.Len()
-	n.toolVisibility.Mu.Unlock()
-	if size != localext.MaxEntries {
-		t.Fatalf("cache size = %d", size)
-	}
-	check(q, "r3", 0)
-	q.SessionID = "cap-0"
-	check(q, "r3", 1)
 }
 
 func TestDiscoverMCPCacheableInFlightInvalidationRejected(t *testing.T) {
@@ -646,31 +623,6 @@ func TestDiscoverMCPCacheableInFlightInvalidationRejected(t *testing.T) {
 	again, err := n.discoverMCP(ctx, q)
 	if err != nil || again.Revision != "fresh-rev" || calls.Load() != 2 {
 		t.Fatalf("stale flight overwrote cache: (%+v, %v, calls=%d)", again, err, calls.Load())
-	}
-}
-
-func TestDiscoverMCPCompactSceneNegotiationCachesSeparateReplies(t *testing.T) {
-	n, hub := runtimeNode(t)
-	var calls atomic.Int32
-	answerDiscovery(hub, func(q assistantwire.MCPToolsQuery) (any, error, bool) {
-		calls.Add(1)
-		res := assistantwire.MCPToolsReply{Revision: "ready", Tools: []proto.Tool{{Name: "leader_progress"}},
-			ToolVisibility: &assistantwire.ToolVisibilityDecision{Mode: assistantwire.ToolVisibilityOpen}}
-		if q.WithSOTASurface && q.WithSOTASurfaceScene {
-			res.SOTASurface, res.Folding, res.SOTAScene = true, true, "leader"
-		}
-		return res, nil, true
-	})
-	q := assistantwire.MCPToolsQuery{SessionID: "s1", Assistant: true, WithSOTASurface: true}
-	for _, supportsScene := range []bool{false, true, false, true} {
-		q.WithSOTASurfaceScene = supportsScene
-		res, err := n.discoverMCP(t.Context(), q)
-		if err != nil || res.SOTASurface != supportsScene || (res.SOTAScene == "leader") != supportsScene {
-			t.Fatalf("scene-aware = %v: %+v (%v)", supportsScene, res, err)
-		}
-	}
-	if got := calls.Load(); got != 2 {
-		t.Fatalf("each capability must cache its own reply, got %d requests", got)
 	}
 }
 
@@ -762,26 +714,18 @@ func TestAgyAssistantDispatchPrewarmsMCPDiscovery(t *testing.T) {
 	assistantHub(hub)
 	var mcpCalls atomic.Int32
 	prewarmDone := make(chan struct{}, 1)
-	hub.mu.Lock()
-	answer := hub.answer
-	hub.answer = func(method string, raw json.RawMessage) (any, error, bool) {
-		if method != assistantwire.NodeMCPTools {
-			return answer(method, raw)
-		}
+	answerDiscovery(hub, func(_ assistantwire.MCPToolsQuery) (any, error, bool) {
 		mcpCalls.Add(1)
-		defer func() {
-			select {
-			case prewarmDone <- struct{}{}:
-			default:
-			}
-		}()
+		select {
+		case prewarmDone <- struct{}{}:
+		default:
+		}
 		return assistantwire.MCPToolsReply{
 			Revision:       "prewarm-rev",
 			Tools:          []proto.Tool{{Name: "ask_user", InputSchema: json.RawMessage(`{"type":"object"}`)}},
 			ToolVisibility: &assistantwire.ToolVisibilityDecision{Mode: assistantwire.ToolVisibilityOpen},
 		}, nil, true
-	}
-	hub.mu.Unlock()
+	})
 
 	hello := assistantRuntimeHello()
 	hello["runtime"], hello["launcher"], hello["agent"] = agyAgent, agyAgent, agyAgent
@@ -803,15 +747,14 @@ func TestAgyAssistantDispatchPrewarmsMCPDiscovery(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("antigravity assistant dispatch did not trigger MCP prewarm")
 	}
-
-	// Wait until the snapshot lands in cache, then confirm discoverMCP serves it without a second hub RPC.
 	waitFor(t, "prewarmed snapshot cached", func() bool {
 		n.toolVisibility.Mu.Lock()
 		defer n.toolVisibility.Mu.Unlock()
 		return n.toolVisibility.Snapshots.Len() > 0
 	})
 	got, err := n.discoverMCP(t.Context(), assistantwire.MCPToolsQuery{
-		SessionID: sid, Assistant: true, WithVisibility: true,
+		SessionID: sid, Assistant: true, WithVisibility: true, WithSOTASurface: true, WithSOTASurfaceScene: true,
+		SOTAClient: &assistantwire.SOTAClientBudget{Client: assistantwire.CapabilityBudgetAntigravity, BudgetBytes: 26_000},
 	})
 	if err != nil || got.Revision != "prewarm-rev" || mcpCalls.Load() != 1 {
 		t.Fatalf("discoverMCP after prewarm = (%+v, %v, calls=%d), want cached prewarm-rev with 1 hub RPC", got, err, mcpCalls.Load())

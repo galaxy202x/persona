@@ -1714,11 +1714,12 @@ export interface ConversationPin {
   machine_id: string;
 }
 
-/** Receipt returned by POST / DELETE /api/v1/assistant/conversations/{id}/pin (#31269). */
+/** Receipt returned by POST / DELETE /api/v1/assistant/conversations/{id}/pin (#31269, #40229). */
 export interface ConversationPinReceipt {
   conversation_id: string;
   pinned: boolean;
   changed: boolean;
+  ended?: boolean;
 }
 
 /** Receipt returned by POST /api/v1/assistant/directions/{id}/end-and-pin (#31269). */
@@ -1837,6 +1838,8 @@ export interface AssistantInfo extends TodoReadMetadata {
   /** The current directions' opaque ids, in hub order: a conversation-backed id indexes `conversations`; an external
    *  one has no Persona conversation and gets its target from the direction tree or `/assistant/leaders` (#8236). */
   leaders?: string[];
+  /** Active direction hard cap advertised by the manager (read-only, #40229); omitted on older hubs. */
+  direction_limit?: number;
   /** Ordinary pinned Persona conversations in hub order (newest pin first; edited via pin endpoints, read-only on PUT/PATCH, #31269). */
   pinned_conversations?: ConversationPin[];
   /** True when both the current Hub and Manager support ordinary conversation pins and end-and-pin (#31269). */

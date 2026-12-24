@@ -5,7 +5,7 @@
 // the next one is read. Off the first screen: only OpenerTile's lazy chunk imports it.
 import { useSyncExternalStore } from "react";
 import { api, ApiError } from "./api";
-import { connectorBrand, type BrandId } from "./connectors";
+import { connectorBrand, type BrandId } from "./connector-profiles";
 import { extRoot, listOf } from "./extension-api";
 import { extensionLogoSource } from "./extension-logo";
 import { EXTENSIONS_CHANGED } from "./extension-prompts";
@@ -16,7 +16,7 @@ import { getState, onHubEvent } from "./store";
 type Listed = Pick<HubExtension, "id" | "manager" | "icon_url" | "contributes"> & { name?: string };
 
 /** Whether extension `x` is the one `brand`'s mark stands for: it brings a connector or a messaging source of that brand
- *  (lib/connectors.ts connectorBrand), as the Lark extension brings `lark`. Its conversations keep the origin's own mark. */
+ *  (lib/connector-profiles.ts connectorBrand), as the Lark extension brings `lark`. Its conversations keep the origin's own mark. */
 const ownsBrand = (x: Listed, brand: BrandId | undefined) =>
   !!brand && [...(x.contributes?.connectors ?? []), ...(x.contributes?.messaging ?? [])].some((c) => connectorBrand(c) === brand);
 

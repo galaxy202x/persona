@@ -11,7 +11,7 @@ import (
 )
 
 // A status asked for ("status: …") is answered from the bound conversation's live state, never sent to it, and is no
-// write: not held to the user-speech gate (docs/assistant/voice.md "Status queries"). A stop ("stop: …") is a write: behind the gate,
+// write: not held to the user-speech gate (docs/assistant/voice.md "Status queries"). A stop ("stop: …") is not held to it either (#33179):
 // it interrupts the conversation's turn (the app's "Stop" button) and is told once that worked. Both answer on the
 // delegation that asked, as its one commentary.
 

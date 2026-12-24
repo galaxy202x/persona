@@ -21,6 +21,13 @@ type uninstallOptions struct {
 	actor                             string
 }
 
+// deviceCanUninstall reports whether a full-rights device (not loopback owner) may uninstall p:
+// any installed package that is neither attached/remote nor read-only. Built-ins, hub.json/dev
+// entries, remote/attached extensions, and read-only extensions stay restricted.
+func deviceCanUninstall(p *extension.Extension) bool {
+	return p != nil && p.Record.Source == extension.SourceInstalled && p.Record.Remote == nil && !p.ReadOnly()
+}
+
 // Uninstall members first. A partial failure retains the pack and names exactly what a retry still needs to remove.
 func (h *Manager) uninstallPack(w http.ResponseWriter, r *http.Request, id string, o uninstallOptions) {
 	ps := h.extensions
@@ -31,7 +38,7 @@ func (h *Manager) uninstallPack(w http.ResponseWriter, r *http.Request, id strin
 		writeErrCode(w, http.StatusNotFound, "not_found", i18n.Err("hub-extension_uninstall.not_found"))
 		return
 	}
-	if !o.owner && extension.FromMarket(p.Record.Origin) == "" {
+	if !o.owner && !deviceCanUninstall(p) {
 		writeExtensionResponseError(w, r, http.StatusForbidden, "this_machine_only", i18n.Err("hub-extension_routes.market_only"))
 		return
 	}
@@ -48,10 +55,10 @@ func (h *Manager) uninstallPack(w http.ResponseWriter, r *http.Request, id strin
 		return
 	}
 	ids := ps.packMembers(p)
-	// A market pack does not grant a device the CLI/admin right to remove a locally installed package.
+	// Removing a pack as a device must not remove a member that requires the CLI/admin (attached, remote, or read-only).
 	for _, mid := range ids {
-		cur := ps.reg.Get(mid)
-		if cur != nil && !o.owner && extension.FromMarket(cur.Record.Origin) == "" {
+		cur := ps.reg.Snapshot(mid)
+		if cur != nil && !o.owner && !deviceCanUninstall(cur) {
 			writeErrCode(w, http.StatusForbidden, "this_machine_only", i18n.Err("hub-extension_uninstall.member_not_from_market", i18n.Args{"name": cur.Full.Name}))
 			return
 		}

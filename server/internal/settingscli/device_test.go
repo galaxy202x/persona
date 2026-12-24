@@ -19,12 +19,12 @@ const testDeviceTarget = "0123456789abcdef01234567"
 
 func TestDeviceSettingsCLI(t *testing.T) {
 	state := map[devicewire.DevicePrefKey]devicewire.DevicePrefValue{
-		devicewire.DevicePrefKeyDeviceLabsStagedNewAgent: devicewire.DevicePrefValueOff,
-		devicewire.DevicePrefKeyDeviceTheme:              devicewire.DevicePrefValueDark,
+		devicewire.DevicePrefKeyDeviceLabsTerminalLocalOutput: devicewire.DevicePrefValueOff,
+		devicewire.DevicePrefKeyDeviceTheme:                   devicewire.DevicePrefValueDark,
 	}
 	defaults := map[devicewire.DevicePrefKey]devicewire.DevicePrefValue{
-		devicewire.DevicePrefKeyDeviceLabsStagedNewAgent: devicewire.DevicePrefValueOff,
-		devicewire.DevicePrefKeyDeviceTheme:              devicewire.DevicePrefValueSystem,
+		devicewire.DevicePrefKeyDeviceLabsTerminalLocalOutput: devicewire.DevicePrefValueOff,
+		devicewire.DevicePrefKeyDeviceTheme:                   devicewire.DevicePrefValueSystem,
 	}
 	var posts []map[string]any
 	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -83,29 +83,29 @@ func TestDeviceSettingsCLI(t *testing.T) {
 	}
 
 	// List targets and filter by query.
-	out, err := run("device", "ls", "staged_new_agent", "--json")
-	if err != nil || !strings.Contains(out, "device.labs.staged_new_agent") || !strings.Contains(out, testDeviceTarget) {
+	out, err := run("device", "ls", "terminal_local_output", "--json")
+	if err != nil || !strings.Contains(out, "device.labs.terminal_local_output") || !strings.Contains(out, testDeviceTarget) {
 		t.Fatalf("device ls = %q (%v)", out, err)
 	}
 
 	// Get current value.
-	out, err = run("device", "get", "device.labs.staged_new_agent", "--target", testDeviceTarget, "--json")
+	out, err = run("device", "get", "device.labs.terminal_local_output", "--target", testDeviceTarget, "--json")
 	if err != nil || !strings.Contains(out, `"value":"off"`) {
 		t.Fatalf("device get = %q (%v)", out, err)
 	}
 
 	// Preview does not mutate.
 	posts = nil
-	out, err = run("device", "set", "device.labs.staged_new_agent", "on", "--target", testDeviceTarget, "--json")
-	if err != nil || !strings.Contains(out, `"applied":false`) || state[devicewire.DevicePrefKeyDeviceLabsStagedNewAgent] != devicewire.DevicePrefValueOff || len(posts) != 1 {
-		t.Fatalf("device preview = %q (%v) state=%s posts=%d", out, err, state[devicewire.DevicePrefKeyDeviceLabsStagedNewAgent], len(posts))
+	out, err = run("device", "set", "device.labs.terminal_local_output", "on", "--target", testDeviceTarget, "--json")
+	if err != nil || !strings.Contains(out, `"applied":false`) || state[devicewire.DevicePrefKeyDeviceLabsTerminalLocalOutput] != devicewire.DevicePrefValueOff || len(posts) != 1 {
+		t.Fatalf("device preview = %q (%v) state=%s posts=%d", out, err, state[devicewire.DevicePrefKeyDeviceLabsTerminalLocalOutput], len(posts))
 	}
 
 	// Apply mutates with CAS and reads back.
 	posts = nil
-	out, err = run("device", "set", "device.labs.staged_new_agent", "on", "--target", testDeviceTarget, "--apply", "--json")
-	if err != nil || !strings.Contains(out, `"applied":true`) || state[devicewire.DevicePrefKeyDeviceLabsStagedNewAgent] != devicewire.DevicePrefValueOn || len(posts) != 3 {
-		t.Fatalf("device apply = %q (%v) state=%s posts=%d", out, err, state[devicewire.DevicePrefKeyDeviceLabsStagedNewAgent], len(posts))
+	out, err = run("device", "set", "device.labs.terminal_local_output", "on", "--target", testDeviceTarget, "--apply", "--json")
+	if err != nil || !strings.Contains(out, `"applied":true`) || state[devicewire.DevicePrefKeyDeviceLabsTerminalLocalOutput] != devicewire.DevicePrefValueOn || len(posts) != 3 {
+		t.Fatalf("device apply = %q (%v) state=%s posts=%d", out, err, state[devicewire.DevicePrefKeyDeviceLabsTerminalLocalOutput], len(posts))
 	}
 
 	// Reset restores default with read-back.

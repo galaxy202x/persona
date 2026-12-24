@@ -181,7 +181,9 @@ type extractOutputPayload struct {
 // ExtractUnit extracts and validates stance/domain_principle records from a
 // single unit using a filtered non-GPT model route with StrictModels=true and
 // post-response model verification.
-func ExtractUnit(ctx context.Context, m model.Model, rt *model.Route, u Unit, existing []*Record) (ExtractResult, error) {
+// The optional multiple value marks the enclosing batch as containing at least
+// two independently processed units; direct single-unit callers leave it false.
+func ExtractUnit(ctx context.Context, m model.Model, rt *model.Route, u Unit, existing []*Record, multiple ...bool) (ExtractResult, error) {
 	if u.IsMetadataOnly() {
 		return ExtractResult{SkippedMetadataOnly: true}, nil
 	}
@@ -194,6 +196,7 @@ func ExtractUnit(ctx context.Context, m model.Model, rt *model.Route, u Unit, ex
 	if rt == nil {
 		return ExtractResult{}, ErrNoAllowedModel
 	}
+	batchMultiple := len(multiple) > 0 && multiple[0]
 
 	body := truncateRunes(strings.TrimSpace(u.Body), defaultMaxBodyRunes)
 	spkCtx := speakerContextForUnit(u, body)
@@ -230,7 +233,7 @@ func ExtractUnit(ctx context.Context, m model.Model, rt *model.Route, u Unit, ex
 		Schema:       json.RawMessage(extractSchemaBytes),
 		Timeout:      timeout,
 		StrictModels: true,
-		CacheSystem:  true,
+		CacheSystem:  model.BatchCache("stance", batchMultiple),
 	}
 
 	estTokens := model.Estimate(req)
@@ -582,7 +585,7 @@ func extractBatchUnlocked(ctx context.Context, snap *State, m model.Model, rt *m
 		}
 
 		rep.Attempted++
-		res, xerr := ExtractUnit(ctx, m, cleanRoute, u, batchActive)
+		res, xerr := ExtractUnit(ctx, m, cleanRoute, u, batchActive, len(units) >= 2)
 		if release != nil {
 			release()
 		}

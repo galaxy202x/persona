@@ -112,6 +112,7 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 	add(account, advanced, medium, "int:60", "inbox.recheck_minutes")
 	assistant(advanced, high, "choice:rules_and_model", "outbound_privacy")
 	assistant(advanced, high, "choice:bot", "outbound_identity")
+	assistant(advanced, high, on, "outbound_user_confirm")
 	assistant(advanced, high, "choice:off", "outbound_voice_gate")
 	assistant(advanced, high, "choice:off", "outbound_compose_mode")
 	assistant(advanced, high, "choice:off", "outbound_doc_brief_mode")

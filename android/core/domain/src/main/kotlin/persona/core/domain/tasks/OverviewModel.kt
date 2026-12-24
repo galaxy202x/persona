@@ -142,7 +142,7 @@ fun overviewNeedsYouDecisions(
     return todos
         .asSequence()
         .filter { todo ->
-            if (todo.isDone || todo.isCancelled || todo.decisionDismissed()) return@filter false
+            if (todo.isClosedForHistory() || todo.isCancelled || todo.decisionDismissed()) return@filter false
             val ask = todo.openAsk
             if (ask?.forBriefing == true) return@filter false
             val ok = todo.reviewState == "needs_user" || ask?.outcome == "decide" || ask?.outcome == "cannot"
@@ -287,7 +287,7 @@ fun buildOverviewSnapshot(
 
     val activeTodos = todos
         .asSequence()
-        .filter { !it.isDone && !it.isCancelled && !it.quiet }
+        .filter { !it.isClosedForHistory(lookup) && !it.isCancelled && !it.quiet }
         .mapNotNull { todo ->
             val triage = todo.triage(lookup, nowMs, zone = zone, pendingCards = pendingCards)
             val status = todo.triageStatus(lookup, nowMs, pendingCards)

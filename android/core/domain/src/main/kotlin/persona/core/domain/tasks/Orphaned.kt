@@ -14,7 +14,7 @@ import persona.core.contracts.Todo
  */
 val Todo.orphanedLine: CoreText?
     get() {
-        val found = orphaned?.takeIf { !isDone } ?: return null
+        val found = orphaned?.takeIf { effectiveDoneAt() == null } ?: return null
         val lead = CoreText.of(Key.TodoOrphaned)
         val reason = when (found.reason) {
             "error" -> Key.TodoOrphanedError

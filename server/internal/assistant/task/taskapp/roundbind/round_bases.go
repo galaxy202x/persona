@@ -194,11 +194,17 @@ func ClosedEarlier(closed time.Time, resumed bool, opens []*time.Time, rs RoundS
 
 // TurnPredatesRound reports whether a turn ending at endAt is zero or not strictly after any non-nil bound in bounds.
 func TurnPredatesRound(endAt time.Time, bounds ...*time.Time) bool {
+	return MissedTurnPredatesRound(endAt, nil, bounds...)
+}
+
+// MissedTurnPredatesRound tolerates a slow node clock across a resume, but a
+// supervisor park recorded after the resume still supersedes an older turn.
+func MissedTurnPredatesRound(endAt time.Time, resumedAt *time.Time, bounds ...*time.Time) bool {
 	if endAt.IsZero() {
 		return true
 	}
 	for _, b := range bounds {
-		if b != nil && !endAt.After(*b) {
+		if b != nil && (resumedAt == nil || b.After(*resumedAt)) && !endAt.After(*b) {
 			return true
 		}
 	}

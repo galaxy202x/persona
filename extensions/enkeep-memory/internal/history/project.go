@@ -24,25 +24,31 @@ import (
 // envelope fields the history executor projects. Unknown fields are ignored;
 // per-observation decoding keeps one malformed item from sinking the batch.
 type contractObsWire struct {
-	Facet      string `json:"facet"`
-	Type       string `json:"type"`
-	Text       string `json:"text"`
-	Situation  string `json:"situation"`
-	Choice     string `json:"choice"`
-	Rejected   string `json:"rejected"`
-	Why        string `json:"why"`
-	Exception  string `json:"exception"`
-	Object     string `json:"object"`
-	Pitfall    string `json:"pitfall"`
-	Fix        string `json:"fix"`
-	Person     string `json:"person"`
-	Part       string `json:"part"`
-	Inferred   bool   `json:"inferred"`
-	Reported   bool   `json:"reported"`
-	ReportedBy string `json:"reported_by"`
-	Domain     string `json:"domain"`
-	Sensitive  string `json:"sensitive"`
-	Impact     struct {
+	Facet        string   `json:"facet"`
+	Type         string   `json:"type"`
+	Text         string   `json:"text"`
+	Situation    string   `json:"situation"`
+	Choice       string   `json:"choice"`
+	Rejected     string   `json:"rejected"`
+	Why          string   `json:"why"`
+	Exception    string   `json:"exception"`
+	Object       string   `json:"object"`
+	Pitfall      string   `json:"pitfall"`
+	Fix          string   `json:"fix"`
+	WorkflowKind string   `json:"workflow_kind"`
+	TaskType     string   `json:"task_type"`
+	TaskHint     string   `json:"task_hint"`
+	Steps        []string `json:"steps"`
+	AntiPatterns []string `json:"anti_patterns"`
+	ExitCriteria string   `json:"exit_criteria"`
+	Person       string   `json:"person"`
+	Part         string   `json:"part"`
+	Inferred     bool     `json:"inferred"`
+	Reported     bool     `json:"reported"`
+	ReportedBy   string   `json:"reported_by"`
+	Domain       string   `json:"domain"`
+	Sensitive    string   `json:"sensitive"`
+	Impact       struct {
 		Moment string `json:"moment"`
 		Action string `json:"action"`
 		Object string `json:"object"`
@@ -186,6 +192,12 @@ func projectObservation(item QueueItem, idx int, o contractObsWire, nowRFC, prom
 		Object:       strings.TrimSpace(o.Object),
 		Pitfall:      strings.TrimSpace(o.Pitfall),
 		Fix:          strings.TrimSpace(o.Fix),
+		WorkflowKind: strings.TrimSpace(o.WorkflowKind),
+		TaskType:     strings.TrimSpace(o.TaskType),
+		TaskHint:     strings.TrimSpace(o.TaskHint),
+		Steps:        append([]string(nil), o.Steps...),
+		AntiPatterns: append([]string(nil), o.AntiPatterns...),
+		ExitCriteria: strings.TrimSpace(o.ExitCriteria),
 		Person:       strings.TrimSpace(o.Person),
 		Part:         strings.TrimSpace(o.Part),
 		Inferred:     o.Inferred,
@@ -218,6 +230,7 @@ func projectObservation(item QueueItem, idx int, o contractObsWire, nowRFC, prom
 		}
 	}
 	e.Qual = strings.TrimSpace(o.Qual)
+	e.SanitizeWorkflowStructure()
 	return e
 }
 

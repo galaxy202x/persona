@@ -6,7 +6,6 @@ import persona.core.contracts.Todo
 import persona.core.contracts.TodoDue
 import persona.core.contracts.TodoState
 import persona.core.contracts.parseTime
-import persona.core.contracts.state
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -44,16 +43,17 @@ data class CalendarEntry(
 fun Todo.calendarEntry(sessionLookup: (SessionKey) -> Session?, now: Instant, zone: ZoneId): CalendarEntry? {
     val at = parseTime(dueAt)?.atZone(zone)
     val day = at?.toLocalDate() ?: dueDay ?: return null
+    val closed = isClosedForHistory(sessionLookup)
     return CalendarEntry(
         todoId = id,
         title = title,
         day = day,
         time = at?.toLocalTime(),
-        state = state(sessionLookup),
-        done = isDone,
-        overdue = isOverdue(now, zone),
-        high = priority == "high" && !isDone,
-        reminding = !isDone && remind != null && remindedAt == null,
+        state = shownState(sessionLookup, now.toEpochMilli()),
+        done = closed,
+        overdue = !closed && (dueBy(zone)?.isBefore(now) == true),
+        high = priority == "high" && !closed,
+        reminding = !closed && remind != null && remindedAt == null,
         restStatus = restStatus(sessionLookup, now.toEpochMilli()),
     )
 }
@@ -68,14 +68,14 @@ fun calendarEntries(
     now: Instant,
     zone: ZoneId,
 ): Map<LocalDate, List<CalendarEntry>> = todos.asSequence()
-    .filter { showDone || !it.isDone }
+    .filter { showDone || !it.isClosedForHistory(sessionLookup) }
     .mapNotNull { it.calendarEntry(sessionLookup, now, zone) }
     .filter { !it.day.isBefore(from) && it.day.isBefore(until) }
     .groupBy { it.day }
     .mapValues { (_, day) -> day.sortedWith(CalendarDrawOrder) }
 
 /** Open to-dos without a due date: not on the calendar, counted under it. */
-fun undatedCount(todos: List<Todo>): Int = todos.count { !it.isDone && parseTime(it.dueAt) == null && it.dueDay == null }
+fun undatedCount(todos: List<Todo>): Int = todos.count { !it.isClosedForHistory() && parseTime(it.dueAt) == null && it.dueDay == null }
 
 /** All-day first, then by time; at one time open before done, then by title. */
 val CalendarDrawOrder: Comparator<CalendarEntry> =

@@ -79,7 +79,7 @@ data class TodoRequestGraphModel(
 )
 
 /** Closed by the hub as done (not a failed start); a piece waiting for it may proceed (`request-graph.ts` `isDoneTodo`). */
-fun isGraphDoneTodo(todo: Todo): Boolean = todo.isDone && todo.startError.isNullOrEmpty()
+fun isGraphDoneTodo(todo: Todo): Boolean = todo.isClosedForHistory() && !todo.isCancelled
 
 private val QUOTE_LINE = Regex(
     "^\\s*(?:(?:用户|用戶)?的?原[话話文]|(?:ユーザーの|ご本人の)?(?:原文|言葉)|(?:the\\s+)?(?:owner'?s?|user'?s?|your|original|own)\\s+words)\\s*(?:[（(][^）)]*[）)])?\\s*[:：]\\s*(.*)$", // i18n-ignore: matches server-formatted owner quote lines
@@ -355,7 +355,7 @@ private fun createInitialNode(
     val status = todo.triageStatus(sessionLookup, nowMs, pendingCards)
     val active = todo.currentAgents
     val sessions = active.mapNotNull { sessionLookup(it.key) }
-    val autoDoneUnseen = todo.isDone && todo.doneBy == "auto" && todo.seenAt == null
+    val autoDoneUnseen = todo.effectiveDoneAt(sessionLookup) != null && todo.doneBy == "auto" && todo.seenAt == null
     val reportedDone = todo.supervision?.progress?.kind == "done" && run {
         val lastReviewAt = todo.supervision?.reviews?.lastOrNull()?.at?.let(::parseTime)
         val progressAt = todo.supervision?.progress?.at?.let(::parseTime)
@@ -364,10 +364,10 @@ private fun createInitialNode(
 
     val state = when {
         todo.isCancelled -> GraphNodeState.Cancelled
-        !todo.startError.isNullOrBlank() || status == TriageStatus.Failed -> GraphNodeState.Failed
+        status == TriageStatus.Failed -> GraphNodeState.Failed
         autoDoneUnseen -> GraphNodeState.Review
-        todo.isDone -> GraphNodeState.Done
-        todo.waitsForOwner() || status == TriageStatus.NeedsYou || status == TriageStatus.Interrupted ||
+        todo.isClosedForHistory(sessionLookup) -> GraphNodeState.Done
+        todo.waitsForOwner(sessionLookup) || status == TriageStatus.NeedsYou || status == TriageStatus.Interrupted ||
             status == TriageStatus.UsageLimit -> GraphNodeState.NeedsYou
         status == TriageStatus.Working || status == TriageStatus.Waiting -> GraphNodeState.Working
         todo.acceptedAtRest(sessionLookup, nowMs, pendingCards) -> GraphNodeState.Done

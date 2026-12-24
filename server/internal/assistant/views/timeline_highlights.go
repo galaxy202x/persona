@@ -342,7 +342,11 @@ func (c *Component) OverlayTimelineHighlights(ctx context.Context, machine, sess
 						}
 					}
 				}
-				if len(missing) > 0 && c.maybeEnqueueTimelineBackfill(ctx, machine, session, index.History, first, missing) {
+				recoveryDone := c.timelineImportanceWorkers.timelineRecoveryDone(mid, sid, index.History)
+				recover := timelineRecoveryJobWindows(index.Inputs, judged, func(id proto.UserInputItemID) bool {
+					return recoveryDone || c.timelineImportanceWorkers.isSkipped(mid, sid, index.History, id)
+				})
+				if (len(missing) > 0 || len(recover) > 0) && c.maybeEnqueueTimelineBackfill(ctx, machine, session, index.History, first, missing, recover) {
 					index.HighlightsPending = true
 				}
 			}

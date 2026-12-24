@@ -1012,9 +1012,14 @@ class AssistantTraysShotsTest {
         assertFalse(cancellation.done)
         assertTrue(cancellation.cancelled)
         val failed = current.copy(doneAt = "2026-11-01T11:00:00Z", startError = "Launcher unavailable")
-        val failure = trayProgress(listOf(failed), emptyList(), host).single()
-        assertFalse(failure.done)
-        assertTrue(failure.blocked)
+        val followUpFailure = trayProgress(listOf(failed), emptyList(), host).single()
+        assertFalse(followUpFailure.done)
+        assertFalse(followUpFailure.blocked)
+        val initialFailure = trayProgress(
+            listOf(failed.copy(agents = emptyList(), supervision = null)), emptyList(), host,
+        ).single()
+        assertFalse(initialFailure.done)
+        assertTrue(initialFailure.blocked)
     }
 
     @Test fun draftProjectionPrefersVersionedInboxAndNeverOffersPlaceholdersOrFieldPermissionsForApproval() {

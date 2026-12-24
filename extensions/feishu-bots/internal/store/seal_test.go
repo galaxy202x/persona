@@ -230,3 +230,118 @@ func TestPendingRegistrationSealingRedactionAndQuarantine(t *testing.T) {
 		t.Fatalf("unexpected decrypted registration: %+v, ok=%v", got, ok)
 	}
 }
+
+func TestCalendarRefreshTokenAndPendingCalendarAuthSealingAndRedaction(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Refuse persisting plaintext calendar refresh token or pending calendar auth device_code without KeyRing.
+	if _, err := st.UpsertBot(BotConfig{
+		ID:      "cal-bot",
+		Meeting: MeetingConfig{CalendarRefreshToken: "plain_refresh_token"},
+	}); err == nil {
+		t.Fatal("expected refusal when saving plaintext calendar_refresh_token without KeyRing")
+	}
+	if _, err := st.SaveCalendarAuth(PendingCalendarAuth{
+		BotID:      "cal-bot",
+		DeviceCode: "plain_cal_device_code",
+		Status:     CalAuthStatusPending,
+	}); err == nil {
+		t.Fatal("expected refusal when saving plaintext calendar auth device_code without KeyRing")
+	}
+
+	kr, err := NewKeyRing(testHexKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetKeyRing(kr); err != nil {
+		t.Fatal(err)
+	}
+
+	savedBot, err := st.UpsertBot(BotConfig{
+		ID:        "cal-bot",
+		Name:      "Calendar Bot",
+		AppID:     "cli_cal",
+		AppSecret: "sec_cal_secret",
+		Meeting: MeetingConfig{
+			AutoJoin:             true,
+			CalendarUserToken:    "u_access_secret_token",
+			CalendarRefreshToken: "u_refresh_secret_token",
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpsertBot with calendar tokens failed: %v", err)
+	}
+	redBot := savedBot.Redacted()
+	if redBot.AppSecret != "" || redBot.Meeting.CalendarUserToken != "" || redBot.Meeting.CalendarRefreshToken != "" {
+		t.Fatalf("BotConfig.Redacted() leaked secrets: %+v", redBot)
+	}
+
+	savedAuth, err := st.SaveCalendarAuth(PendingCalendarAuth{
+		BotID:           "cal-bot",
+		Region:          "feishu",
+		DeviceCode:      "cal_device_code_secret_xyz",
+		VerificationURL: "https://accounts.feishu.cn/oauth/v1/device?user_code=CAL-1",
+		UserCode:        "CAL-1",
+		Status:          CalAuthStatusPending,
+	})
+	if err != nil {
+		t.Fatalf("SaveCalendarAuth failed: %v", err)
+	}
+	if redAuth := savedAuth.Redacted(); redAuth.DeviceCode != "" {
+		t.Fatalf("PendingCalendarAuth.Redacted() leaked DeviceCode: %+v", redAuth)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"sec_cal_secret", "u_access_secret_token", "u_refresh_secret_token", "cal_device_code_secret_xyz"} {
+		if strings.Contains(string(raw), secret) {
+			t.Fatalf("plaintext secret %q leaked to state.json", secret)
+		}
+	}
+
+	// Wrong key quarantines both bot and calendar auth.
+	wrongStore, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongKR, _ := NewKeyRing(testOtherHexKey)
+	if err := wrongStore.SetKeyRing(wrongKR); err == nil {
+		t.Fatal("expected decryption failure with wrong key")
+	}
+	if wrongStore.BotSecretError("cal-bot") == "" || wrongStore.CalendarAuthSecretError("cal-bot") == "" {
+		t.Fatalf("expected quarantine errors: bot=%q calAuth=%q", wrongStore.BotSecretError("cal-bot"), wrongStore.CalendarAuthSecretError("cal-bot"))
+	}
+
+	// Correct key restores plaintext values and ClearBotCalendarAuth wipes them cleanly.
+	goodStore, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !goodStore.HasSealedSecrets() {
+		t.Fatal("expected HasSealedSecrets=true")
+	}
+	if err := goodStore.SetKeyRing(kr); err != nil {
+		t.Fatalf("SetKeyRing failed: %v", err)
+	}
+	gotBot, ok := goodStore.GetBot("cal-bot")
+	if !ok || gotBot.Meeting.CalendarUserToken != "u_access_secret_token" || gotBot.Meeting.CalendarRefreshToken != "u_refresh_secret_token" {
+		t.Fatalf("unexpected decrypted bot calendar tokens: %+v", gotBot.Meeting)
+	}
+	gotAuth, ok := goodStore.GetCalendarAuth("cal-bot")
+	if !ok || gotAuth.DeviceCode != "cal_device_code_secret_xyz" {
+		t.Fatalf("unexpected decrypted calendar auth: %+v", gotAuth)
+	}
+	cleared, err := goodStore.ClearBotCalendarAuth("cal-bot")
+	if err != nil {
+		t.Fatalf("ClearBotCalendarAuth failed: %v", err)
+	}
+	if cleared.Meeting.HasCalendarAuth() {
+		t.Fatalf("expected calendar auth cleared: %+v", cleared.Meeting)
+	}
+}

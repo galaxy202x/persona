@@ -271,14 +271,13 @@ describe("All Persona chats beside the sidebar", () => {
       expect.stringContaining("Release Rollout"),
       expect.stringContaining("Reading List"),
     ]);
-    // Direction indicator is hidden by default (#33332) until explicitly enabled.
-    expect(panel()!.querySelectorAll("[data-direction-indicator]")).toHaveLength(0);
-
-    // Explicitly opting into directionBadge shows the indicator on both pinned and unpinned directions.
-    act(() => setSidebarRowDisplayOption("directionBadge", true));
+    // Direction indicator is visible by default on Web (#40229) and can be hidden in display settings.
     expect(panel()!.querySelectorAll('[data-direction-indicator][data-ui-placement="core/navigation.conversation-row-direction-badge"]')).toHaveLength(2);
-    act(() => resetSidebarRowDisplay());
+
+    act(() => setSidebarRowDisplayOption("directionBadge", false));
     expect(panel()!.querySelectorAll("[data-direction-indicator]")).toHaveLength(0);
+    act(() => resetSidebarRowDisplay());
+    expect(panel()!.querySelectorAll('[data-direction-indicator][data-ui-placement="core/navigation.conversation-row-direction-badge"]')).toHaveLength(2);
 
     // Placement context projection also controls visibility directly when provided.
     act(() => root.render(
@@ -300,10 +299,7 @@ describe("All Persona chats beside the sidebar", () => {
         />
       </SidebarConversationsPlacementContext.Provider>,
     ));
-    // Re-enable local display option only if read-only fallback is active (without Hub snapshot in this unit test).
-    act(() => setSidebarRowDisplayOption("directionBadge", true));
     expect(panel()!.querySelectorAll('[data-direction-indicator][data-ui-placement="core/navigation.conversation-row-direction-badge"]')).toHaveLength(2);
-    act(() => resetSidebarRowDisplay());
 
     // Toggle Directions-only filter chip: keeps only pinned + unpinned directions.
     const filterChip = panel()!.querySelector<HTMLElement>("[data-all-chats-directions-filter]")!.closest("button")!;

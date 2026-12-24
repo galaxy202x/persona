@@ -1114,7 +1114,10 @@ func ReviewNoNewWork(
 		}
 	}
 	current := func() bool { return recheckTask() && check() }
-	return current, !current()
+	if !current() {
+		return nil, true
+	}
+	return current, false
 }
 
 // PickUnlistedResumed runs InspectUnlistedResumed with checkCovers=false and invokes the chosen

@@ -63,6 +63,7 @@ func closedAgyItems(at time.Time, turnKey, reply string) []proto.Item {
 }
 
 type stuckResumedSeedOpts struct {
+	releaseWorker   bool
 	ledgerMode      string // "matched", "none", "unnamed", "old_failed", "new_unjudged", "interrupted_resumed"
 	seedRoundBase   bool
 	aliased         bool
@@ -95,6 +96,11 @@ func seedStuckResumedDeployTask(t *testing.T, opts stuckResumedSeedOpts) (*assis
 
 	if _, err := database.LinkTodoAgent(ctx, todoID, "box", sid, "Upgrade Session Domain To 2.1.353", "/code/app", "agy", "", tDone.Add(-10*time.Minute)); err != nil {
 		t.Fatalf("backdate primary agent link: %v", err)
+	}
+	if opts.releaseWorker {
+		if err := database.ReleaseTodoAgent(ctx, todoID, "box", sid, tResumed.Add(4*time.Second)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	secondSID := "wrk-peer-0002"
 	if opts.secondAgent {
@@ -1553,5 +1559,69 @@ func TestResumedNoNewWorkRejectsRealScheduledCheckReview(t *testing.T) {
 				t.Fatalf("%s: blocked=%v accepted=%v wantAccept=%v res=%q err=%v", tc.name, blocked, accepted, tc.wantAccept, res, rerr)
 			}
 		})
+	}
+}
+
+func TestResumedSoleWorkerUnlinked(t *testing.T) {
+	for _, interrupted := range []bool{true, false} {
+		t.Run(fmt.Sprintf("interrupted=%t", interrupted), func(t *testing.T) {
+			s, _, _, id, _, _ := seedStuckResumedDeployTask(t, stuckResumedSeedOpts{ledgerMode: "none", interruptedTurn: interrupted, releaseWorker: true})
+			_, err := runToolOn(t, s, "server", "main0001", "task_review", map[string]any{"todo_id": id, "verdict": "accepted", "checks": acceptChecks(), "note": "Verified delivery"})
+			cur := readReopenTodo(t, s, id)
+			if interrupted {
+				if err == nil || cur.DoneAt != nil || cur.Supervision == nil || cur.Supervision.ResumedAt == nil {
+					t.Fatalf("interrupted worker unlinked: err=%v done=%v", err, cur.DoneAt)
+				}
+			} else if err != nil || cur.DoneAt == nil {
+				t.Fatalf("clean release: err=%v done=%v", err, cur.DoneAt)
+			}
+		})
+	}
+}
+
+func TestStartMissedTurnResumedPark(t *testing.T) {
+	t.Cleanup(assistant.SetSuperviseTimings(10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond))
+	s, hub, database, id, sid, _ := seedStuckResumedDeployTask(t, stuckResumedSeedOpts{ledgerMode: "none", newClosedRound: true})
+	// The patrol discovers the end on its first read. Park during settlement's reread.
+	read, release := make(chan struct{}, 1), make(chan struct{})
+	var reads atomic.Int32
+	parked := false
+	hub.startMu.Lock()
+	hub.afterDeviceCall = func(p assistant.DeviceCall) {
+		if p.Method == assistantwire.DeviceSessionItems && strings.Contains(string(p.Params), sid) && reads.Add(1) == 2 {
+			read <- struct{}{}
+			select {
+			case <-release:
+			case <-t.Context().Done():
+			}
+		}
+	}
+	hub.startMu.Unlock()
+	var ledger struct {
+		Turns map[string]struct{ State string }
+	}
+	ok := runLoopFor(t, s, 8*time.Second, func() bool {
+		select {
+		case <-read:
+			defer close(release)
+			parked = true
+			if out, err := runToolOn(t, s, "server", "main0001", "task_review", map[string]any{
+				"todo_id": id, "verdict": "parked", "until": "2h", "reason": "Waiting for upstream deploy", "waiting_on": "external_event",
+				"note":     "outward-promise: wait for the upstream deploy",
+				"evidence": map[string]any{"kind": "external_event", "target": "Upstream deploy", "wake": "Deploy reaches green", "next_actor": "external", "url": "https://status.example.com/deploy/1"},
+			}); err != nil {
+				t.Fatalf("park: %v (%s)", err, out)
+			}
+			return false
+		default:
+		}
+		if _, err := database.Setting(t.Context(), reviewTurnLedgerKey, &ledger); err != nil {
+			t.Fatal(err)
+		}
+		return parked && (ledger.Turns[id].State != "" || hub.judgeCalls.Load() > 0)
+	})
+	cur := readReopenTodo(t, s, id)
+	if !ok || !parked || cur.Supervision.State != "parked" || hub.judgeCalls.Load() != 0 {
+		t.Fatalf("patrol finished=%v reads=%d state=%s judgments=%d ledger=%v", ok, reads.Load(), cur.Supervision.State, hub.judgeCalls.Load(), ledger.Turns[id])
 	}
 }

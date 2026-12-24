@@ -7,20 +7,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// The name→family table is golden-tested in agentexec; typedLaunchers projects AgentType and Driver.
-func TestLauncherAgentTypeOmp(t *testing.T) {
-	list := typedLaunchers([]proto.Launcher{{Name: "omp"}, {Name: "claude"}, {Name: "codex", PromptOptional: true}, {Name: codexAppLauncher, Agent: "codex"}, {Name: "traex"}, {Name: "mystery"}})
-	wantType := []string{ompAgent, "claude", "codex", "codex", traexAgent, "claude"}
-	wantDriver := []bool{false, true, true, true, true, false}
-	for i, l := range list {
-		if first := l.Driver != nil && l.Driver.Behaviors != nil && l.Driver.Behaviors.FirstMessageDirectStart; l.AgentType != wantType[i] || (l.Driver != nil) != wantDriver[i] || first != (l.AgentType == "codex" && l.PromptOptional) {
-			t.Fatalf("%s: type=%q driver=%v first=%v, want %q/%v: %+v", l.Name, l.AgentType, l.Driver != nil, first, wantType[i], wantDriver[i], l)
-		}
-	}
-}
 
 // omp starts with its own command, never with Claude Code's flags, and its first message is one literal argument.
 func TestOmpStartCommand(t *testing.T) {

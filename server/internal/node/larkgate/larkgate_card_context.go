@@ -981,7 +981,7 @@ func ParseCleanMentions(raw json.RawMessage) ([]string, bool) {
 			return nil, false
 		}
 		if isAll && !IsAllMentionLabel(label) {
-			label += " (all)"
+			label += larkAllMentionMark
 		}
 		out = append(out, "@"+label)
 	}

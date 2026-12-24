@@ -353,9 +353,5 @@
   "online_meetings_activation": "开启后立即在会议页生效。只有 Persona 服务器能加入线上会议时，才会显示这张卡片。",
   "online_meetings_rollback": "关闭即可再次隐藏卡片。已有预约会保留，助理仍会按预约入会。",
   "online_meetings_loading": "正在等待 Persona 服务器加载界面布局。",
-  "online_meetings_unsupported": "需要支持线上会议卡片的 Persona 服务器。",
-  "staged_new_agent_title": "整页式新建 Agent 对话区",
-  "staged_new_agent_hint": "点击 Agents 旁的 + 直接打开新对话页，跳过终端菜单和配置弹窗。可在输入框下方选择电脑和目录。",
-  "staged_new_agent_activation": "立即在当前浏览器生效，下次点击「新建 Agent」时直接进入整页暂存对话区。",
-  "staged_new_agent_rollback": "随时关闭即可恢复原有新建 Agent 弹窗，输入草稿与最近配置都会保留。"
+  "online_meetings_unsupported": "需要支持线上会议卡片的 Persona 服务器。"
 }

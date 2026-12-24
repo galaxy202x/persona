@@ -150,7 +150,7 @@ func (n *e2eNode) serve(c net.Conn) {
 			peer, id.RuntimeID(), h.Agent, h.Name,
 			h.Caps.Start, h.Caps.Send, h.Caps.Interrupt,
 			h.Caps.Close, h.Caps.DriverSPI, h.Driver, 0,
-		))
+		).WithExtID(id.ExtID()))
 		if err != nil {
 			return nil, err
 		}
@@ -625,8 +625,12 @@ func TestRelayDriverDescriptorChangedE2E(t *testing.T) {
 	att := node.waitAttach(t)
 	key := att.key
 	waitDescriptorKeys(t, reg, 1)
-	if d, ok := reg.Descriptors.Lookup(key); !ok || d.Presentation.DisplayName != "E2E Relay Driver" {
+	initial, ok := reg.Descriptors.Lookup(key)
+	if !ok || initial.Presentation.DisplayName != "E2E Relay Driver" {
 		t.Fatalf("initial descriptor unexpected: ok=%v", ok)
+	}
+	if initial.Identity.ExtID == "" {
+		t.Fatal("relay attach did not record the authenticated extension id")
 	}
 	driverBefore := att.reg.Driver()
 
@@ -635,6 +639,7 @@ func TestRelayDriverDescriptorChangedE2E(t *testing.T) {
 		Version:     2,
 		Family:      proto.DriverFamilyTraex,
 		Protocol:    proto.DriverProtocolAppServer,
+		ExtID:       "forged-publisher",
 		DisplayName: "E2E Relay Driver v2",
 		Runtime:     &proto.DriverRuntimeWire{ModelFamilies: []string{"e2e-hot-model"}},
 	})
@@ -658,6 +663,9 @@ func TestRelayDriverDescriptorChangedE2E(t *testing.T) {
 	// Identity stays bound to the resolved hello key (family traex, bridge cli).
 	if d.Identity.Family != agentexec.Family("traex") || d.Identity.Protocol != agentexec.ProtocolCLI {
 		t.Fatalf("identity = %q/%q, want traex/cli", d.Identity.Family, d.Identity.Protocol)
+	}
+	if d.Identity.ExtID != initial.Identity.ExtID {
+		t.Fatalf("hot update changed ext id to %q, want authenticated %q", d.Identity.ExtID, initial.Identity.ExtID)
 	}
 
 	// The Driver instance and its request/delivery path survive the swap.

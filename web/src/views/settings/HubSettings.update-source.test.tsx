@@ -7,17 +7,26 @@ import type { HubUpdateStatus } from "../../lib/hub-update";
 
 let current: HubUpdateStatus;
 let checked: HubUpdateStatus | Promise<HubUpdateStatus> | undefined;
+type UpdateRequestBody = {
+  source?: HubUpdateStatus["source"];
+  preview?: boolean;
+  check_interval_minutes?: number;
+};
 let onCheck: ((opts?: { json?: { preview?: boolean } }) => HubUpdateStatus | Promise<HubUpdateStatus>) | undefined;
-let onSettings: ((opts?: { json?: { source?: HubUpdateStatus["source"] } }) => HubUpdateStatus | Promise<HubUpdateStatus>) | undefined;
+let onSettings: ((opts?: { json?: UpdateRequestBody }) => HubUpdateStatus | Promise<HubUpdateStatus>) | undefined;
 
-const updateApi = vi.fn(async (path: string, opts?: { json?: { source?: HubUpdateStatus["source"]; preview?: boolean } }) => {
+const updateApi = vi.fn(async (path: string, opts?: { json?: UpdateRequestBody }) => {
   switch (path) {
     case "/hub/update": return current;
     case "/hub/update/check": return onCheck ? onCheck(opts) : checked;
     case "/hub/update/backups": return { backups: [] };
     case "/hub/update/history": return { history: [] };
     case "/hub/update/settings":
-      return onSettings ? onSettings(opts) : { ...current, source: opts?.json?.source, last_check: undefined, latest: undefined };
+      if (onSettings) return onSettings(opts);
+      if (opts?.json?.check_interval_minutes !== undefined) {
+        return { ...current, check_interval_minutes: opts.json.check_interval_minutes };
+      }
+      return { ...current, source: opts?.json?.source, last_check: undefined, latest: undefined };
     default: return {};
   }
 });
@@ -338,5 +347,39 @@ describe("Settings › Hub update source", () => {
     expect(updateCard().textContent).toContain(cannotTitle);
     expect(updateCard().textContent).toContain("server reason");
     expect(versionCard().textContent).toContain(checkHint);
+  });
+});
+
+describe("Settings › Hub check frequency", () => {
+  it("renders the presets and saves a new interval", async () => {
+    await mount(status({ check_interval_minutes: 60 }));
+    const select = host.querySelector<HTMLSelectElement>('select[aria-label="Check frequency"]')!;
+    expect(select).not.toBeNull();
+    expect(select.value).toBe("60");
+    expect([...select.options].map(option => [option.value, option.textContent])).toEqual([
+      ["15", "15 minutes"], ["30", "30 minutes"], ["60", "1 hour"],
+      ["360", "6 hours"], ["720", "12 hours"], ["1440", "24 hours"],
+    ]);
+
+    await act(async () => {
+      select.value = "360";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(updateApi).toHaveBeenCalledWith("/hub/update/settings", { method: "PUT", json: { check_interval_minutes: 360 } });
+    expect(select.value).toBe("360");
+  });
+
+  it("stays hidden on an older hub that does not advertise the interval", async () => {
+    await mount(status({ check_interval_minutes: undefined }));
+    expect(host.querySelector('select[aria-label="Check frequency"]')).toBeNull();
+    expect(versionCard().textContent).not.toContain("Check frequency");
+  });
+
+  it("keeps a non-preset effective value visible", async () => {
+    await mount(status({ check_interval_minutes: 90 }));
+    const select = host.querySelector<HTMLSelectElement>('select[aria-label="Check frequency"]')!;
+    expect(select.value).toBe("90");
+    expect(select.selectedOptions[0].textContent).toBe("90 minutes");
+    expect([...select.options].map(option => option.value)).toContain("90");
   });
 });

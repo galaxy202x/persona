@@ -711,7 +711,11 @@ export function SidebarDerived({ route, onSearch, onNewAgent, onNavigate, worksp
     : visibleChatIds(hasDirections ? directions : hasPinnedChats ? externalDirections : [], displayedPinnedChats,
       pinnedTagGroups, isTagGroupFolded, waiting, showRecent ? recent : [], recentFolded);
   const historyRoute: Route = { name: "history" };
-  const mainCounts = mainDirectionCounts(secretary, mainWaiting, sidebarHomes(directionTree, conversationNodes, visible, background));
+  const rawMainCounts = mainDirectionCounts(secretary, mainWaiting, sidebarHomes(directionTree, conversationNodes, visible, background));
+  const mainCounts = useMemo(
+    () => rawMainCounts,
+    [rawMainCounts.running, rawMainCounts.needs_you, rawMainCounts.user_check, rawMainCounts.starting],
+  );
   const mainChat = {
     active: activeKey === "persona",
     go,

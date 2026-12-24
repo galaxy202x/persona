@@ -152,6 +152,16 @@ describe("a conversation's All tasks page (#32798)", () => {
     expect(host.textContent).not.toContain(t("todos-split.legacy_readonly"));
   });
 
+  it("joins live non-Core tasks attributed to this conversation by effective_direction_id or direction_id", async () => {
+    getState().todos = [
+      todo("eff-dir", "Effective direction follow-up", { origin: "main", effective_direction_id: conversation }),
+      todo("explicit-dir", "Explicit direction follow-up", { origin: "main", direction_id: conversation }),
+      todo("other-dir", "Other direction work", { origin: "main", effective_direction_id: "other-dir" }),
+    ];
+    await draw([going]);
+    expect(titles()).toEqual(["going", "eff-dir", "explicit-dir"]);
+  });
+
   // A hub with Core Tasks builds the store's rows from the narrow GET /api/v1/tasks summaries: no view, agents,
   // supervision or origin. These are that real shape, through the store's own adapter.
   const summary = (id: string, title: string, phase: TaskSummary["phase"], extra: Partial<TaskSummary> = {}) =>

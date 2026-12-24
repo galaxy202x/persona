@@ -33,6 +33,7 @@ export function useMainWaiting(main?: Session) {
   const sessionRows = useStore((s) => s.features.includes("sessions_list") ? s.sessionSummaries : Object.values(s.sessions).flat());
   const sessions = useStore((s) => s.sessions);
   const sessionSummaries = useStore((s) => s.sessionSummaries);
+  const agentSummaries = useStore((s) => s.agentSummaries);
   const taskRows = useStore((s) => s.taskRows);
   const interactions = useStore((s) => s.interactions);
   const answered = useStore((s) => s.answered);
@@ -51,8 +52,8 @@ export function useMainWaiting(main?: Session) {
     void loadFeed(conversation);
     return release;
   }, [conversation, manager]);
-  const lookup = useMemo(() => answeredLookup(taskSessionLookup({ sessions, sessionSummaries, taskRows }), interactions, answered),
-    [sessions, sessionSummaries, taskRows, interactions, answered]);
+  const lookup = useMemo(() => answeredLookup(taskSessionLookup({ sessions, sessionSummaries, agentSummaries, taskRows }), interactions, answered),
+    [sessions, sessionSummaries, agentSummaries, taskRows, interactions, answered]);
   const entries = useMemo(() => conversation ? assistantEntries({
     conversation, conversationMachine: main?.machine_id, main: mainId, backgroundSupervisor, manager, todos, sessions: answeredSessions(sessionRows, interactions, answered),
     interactions, plans, feed, cards: metadata, deferred, lookup, restored, now: Date.now(),

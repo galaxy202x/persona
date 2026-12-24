@@ -448,6 +448,9 @@ func TestUIQuickCreateDraftBindCheckAndCancelActions(t *testing.T) {
 	if err := wire.CheckView(resQuick.View); err != nil {
 		t.Fatalf("quick_create_bot returned invalid view: %v", err)
 	}
+	if !strings.Contains(resQuick.View.State, `"tab":"bot"`) || !strings.Contains(resQuick.View.State, `"bot_id":"quick-bot"`) {
+		t.Fatalf("expected quick_create_bot to switch state to quick-bot tab, got %s", resQuick.View.State)
+	}
 
 	// 3. Click check_register_bot -> still pending.
 	resCheck, err := uiPage.Action(ctx, &ext.UIRequest{

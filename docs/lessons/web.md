@@ -1,5 +1,16 @@
 # Lessons: web UI and interactions
 
+## A task's plan says how it started, not what it does now (#40216)
+
+- A row from `GET /tasks` has no `view` and no Agents, but its `phase` says what the task is doing. A task keeps the
+  plan that started it, so a reader that finds the plan and no Agent calls finished work "Starting". `startInFlight`
+  asks the phase first; use it, and do not test `plan_id` or the plans on their own.
+- Test a list against the same tasks written both ways, with their old plans still on the page
+  (`narrow-task-rows.test.ts`). Without the plans the wrong rows look right.
+- The manager counts In progress and the web draws the rows it does not list at the foot. When the two file a task
+  differently, the number and the rows disagree, so add the case to `spec/fixtures/entries/tray/cases.json`, which both
+  sides replay.
+
 ## Saving a chat copies what is new (#39469)
 
 - A chat at work is saved for switching back about once a second. The save sent all of it (up to 2,000 items) through

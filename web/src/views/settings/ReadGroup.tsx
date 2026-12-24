@@ -13,7 +13,7 @@ export function ReadGroup() {
   const readonly = read.known && !read.canWrite;
   const hint = !read.supported ? t("settings-manualread.old_hub") : readonly ? t("settings-manualread.readonly") : t("settings-manualread.hint");
   return (
-    <Group title={t("settings-manualread.group")} anchor="read-group">
+    <Group title={t("settings-manualread.group")} anchor="read-group" collapsible reveal={read.manual}>
       <Row label={t("settings-manualread.label")} hint={hint} wrapHint>
         {!read.known ? <Spinner /> : <Switch on={read.manual} onChange={toggle} disabled={readonly} label={t("settings-manualread.label")} />}
       </Row>

@@ -338,6 +338,7 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 	entries := map[string][]prompts.SuperviseEntry{}
 	for i, g := range signals {
 		signals[i] = s.currentSupervisorSignal(g)
+		signals[i].queuedCopy = true
 	}
 	if !tried {
 		signals, _ = supervisequeue.CompactSignals(signals, superviseSignalMeta, mergeTwoSignals)
@@ -719,8 +720,8 @@ func (s *Service) queuedDigestSignals(to string) []superviseSignal {
 	if !s.relayLocked(context.Background()) {
 		return nil
 	}
-	for _, msg := range b.st.Queue[to] {
-		if msg.Tool != superviseTool {
+	for i, msg := range b.st.Queue[to] {
+		if msg.Tool != superviseTool || i == 0 && b.draining[to] { // on its way: replaceQueuedSupervise leaves it too
 			continue
 		}
 		var list []superviseSignal

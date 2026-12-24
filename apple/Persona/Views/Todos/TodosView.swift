@@ -941,14 +941,14 @@ struct TodoRow: View {
         let view = TodoStore.shared.views[todo.id]
         let supersededInfo = TodoTriageLogic.supersededSummary(
             view: view,
-            superseded: triage?.rule == .superseded || supersededTarget != nil,
+            superseded: todo.isSuperseded(view: view) || triage?.rule == .superseded || supersededTarget != nil,
             target: supersededTarget,
             titleOf: { TodoStore.shared.byID[$0]?.title }
         )
         let effectiveSubtaskState = !todo.isDone && !todo.isCancelled
             ? (activeSubtaskState ?? view?.activeStepTaskState) : nil
         let hasActiveSubtasks = effectiveSubtaskState != nil
-        let rawStatus = TodosLogic.todoStatus(todo, lookup: lookup)
+        let rawStatus = TodosLogic.todoStatus(todo, lookup: lookup, view: view)
         let computedStatus: TaskState = (rawStatus == .notStarted && hasActiveSubtasks) ? (effectiveSubtaskState ?? .working) : rawStatus
         let status: TaskState = supersededInfo != nil ? .done : computedStatus
         let urgent = TodosLogic.mostUrgentAgent(todo, lookup: lookup)
@@ -957,7 +957,7 @@ struct TodoRow: View {
         let ultracode = Ultracode.todoShown(todo, lookup: lookup)
         // a failed start waiting on the owner reads open, not done, and says why in red (#3713, DESIGN_SYSTEM 5.6)
         let shownDone = !TodoTriageLogic.checksAsOpen(todo, triage, view: view)
-        let failedOpen = !shownDone && todo.failedToStart && supersededInfo == nil
+        let failedOpen = !shownDone && todo.failedToStart(view: view, lookup: lookup) && supersededInfo == nil
 
         HStack(alignment: .top, spacing: Theme.Space.m) {
             if let picked {

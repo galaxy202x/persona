@@ -293,6 +293,53 @@ struct TasksTests {
         #expect(TaskState(todo: pureInitial, agents: []) == .failed)
     }
 
+    @Test func sessionStartErrorDoesNotCountAsPriorRound() throws {
+        let todo = try decode(#"""
+        {"id":"todo_session_initial","title":"Initial launch","start_error":"launcher_missing",
+         "agents":[{"machine_id":"box","session_id":"round-1"}]}
+        """#, as: TodoItem.self)
+        let session = try decode(#"""
+        {"machine_id":"box","session_id":"round-1","state":"offline","start_error":"launcher_missing"}
+        """#, as: Session.self)
+        let lookup = TodosLogic.makeSessionLookup([session])
+        let view = TodoSummary(phase: .working, section: .working, reason: .personaWorking)
+
+        #expect(TodosLogic.todoStatus(todo, lookup: lookup) == .failed)
+        #expect(TodosLogic.todoStatus(todo, lookup: lookup, view: view) == .failed)
+        #expect(TodoTriageLogic.agentsStatus(todo, lookup: lookup, view: view) == .failed)
+        #expect(TaskState(todo: todo, sessions: [session], view: view) == .failed)
+
+        var continued = todo
+        continued.agents.insert(.init(machineID: "box", sessionID: "prior"), at: 0)
+        let prior = try decode(#"{"machine_id":"box","session_id":"prior","state":"idle"}"#, as: Session.self)
+        let continuedLookup = TodosLogic.makeSessionLookup([prior, session])
+        #expect(TodosLogic.todoStatus(continued, lookup: continuedLookup, view: view) == .followup)
+    }
+
+    @Test func supersededInitialCoreStartFailureStaysCalmWithoutItsCover() throws {
+        let detail = try decode(#"""
+        {"id":"todo_superseded_initial","title":"Initial launch","phase":"idle","idle":{"reason":"start_failed"},
+         "failed_start_superseded":true,"done_at":"2026-12-01T00:01:00Z",
+         "updated_at":"2026-12-01T00:01:00Z","start_error":"launcher_missing","agents":[]}
+        """#, as: TodoItem.self)
+        let narrow = try decode(#"""
+        {"id":"todo_superseded_initial","title":"Initial launch","phase":"idle","idle":{"reason":"start_failed"},
+         "failed_start_superseded":true,"done_at":"2026-12-01T00:01:00Z",
+         "updated_at":"2026-12-01T00:01:00Z"}
+        """#, as: CoreTaskSummaryWire.self).todo()
+        let merged = detail.mergingCoreSummary(narrow)
+        let now = try #require(merged.doneAt)
+        let superseded = TodoTriageLogic.supersededFailedStarts([merged], now: now)
+        let triage = TodoTriageLogic.triage(merged, lookup: nil, now: now)
+
+        #expect(merged.startError == "launcher_missing" && merged.failedStartSuperseded == true)
+        #expect(TodosLogic.todoStatus(merged) == .done)
+        #expect(triage.section == .done && triage.rule == .superseded)
+        #expect(superseded.contains(merged.id))
+        #expect(TodoTriageLogic.supersededSummary(view: nil, superseded: superseded.contains(merged.id)) != nil)
+        #expect(!TodoTriageLogic.checksAsOpen(merged, triage))
+    }
+
     private func user(_ seq: Int, _ minutesAgo: Double) -> ChatLine {
         .row(.user(Item(id: "\(seq)#0", seq: seq, ts: Date(timeIntervalSinceNow: -minutesAgo * 60), role: "user", kind: .text,
                         text: "m\(seq)", toolUseID: nil, toolName: nil, toolInput: nil, isError: nil, image: nil)))

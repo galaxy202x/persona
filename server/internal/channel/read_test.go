@@ -1296,12 +1296,9 @@ func TestReadTurnInFlightTurnIsNotAnswered(t *testing.T) {
 	if res := r.Decide(rd, Look{Now: now, Exists: true}); res != nil {
 		t.Fatalf("an in-flight turn was answered: %+v", res)
 	}
-	// A failed or offline conversation still ends the run as before, and a stopped turn is not held either.
+	// A failed conversation can still end the run immediately.
 	if res := r.Decide(rd, Look{Now: now, Exists: true, Failed: true}); res == nil || res.End != EndError {
 		t.Fatalf("a failed turn: %+v", res)
-	}
-	if res := r.Decide(rd, Look{Now: now, Exists: true, Offline: true}); res == nil {
-		t.Fatal("an offline turn was held")
 	}
 	// Silence past InFlightMost, or a transcript without timestamps, falls back to the usual settle rule.
 	stale := rd
@@ -1327,6 +1324,38 @@ func TestReadTurnInFlightTurnIsNotAnswered(t *testing.T) {
 	res := r.Decide(rd, Look{Now: now, Exists: true})
 	if res == nil || res.Answer != "**结论：5 台正常，2 台负载异常。**" {
 		t.Fatalf("the real answer: %+v", res)
+	}
+}
+
+func TestReadTurnOfflineFirstTurnWaitsForRestartContinuation(t *testing.T) {
+	now := time.Now()
+	result := toolResult
+	result.TS = now.Add(-20 * time.Second)
+	src := &pagedSource{page: 50, items: numbered(userSays("", "check the build"), toolUse, result)}
+	r := &Run{Head: true, Seen: true, Started: now.Add(-2 * OfflineGrace)}
+	offline := Look{Now: now, Exists: true, Offline: true}
+	if step := r.Check(offline); step.Do != Read {
+		t.Fatalf("offline channel run must inspect the transcript: %+v", step)
+	}
+	rd, err := ReadTurn(t.Context(), src, r)
+	if err != nil || !rd.Found || !rd.InFlight {
+		t.Fatalf("interrupted first turn = %+v, %v", rd, err)
+	}
+	if res := r.Decide(rd, offline); res != nil {
+		t.Fatalf("the channel run ended before restart recovery: %+v", res)
+	}
+	if res := r.Decide(rd, Look{Now: now.Add(InFlightMost), Exists: true, Offline: true}); res == nil || res.End != EndOffline {
+		t.Fatalf("the offline turn must still end after the grace period: %+v", res)
+	}
+	src.items = numbered(userSays("", "check the build"), toolUse, result,
+		userSays(AutoResumeClientIDPrefix+"token", "continue"), agentSays("The build passed."),
+		proto.Item{Role: "system", Kind: "turn_duration", TS: now})
+	rd, err = ReadTurn(t.Context(), src, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := r.Decide(rd, Look{Now: now, Exists: true}); res == nil || res.End != EndDone || res.Answer != "The build passed." {
+		t.Fatalf("the channel run missed the continued answer: %+v", res)
 	}
 }
 

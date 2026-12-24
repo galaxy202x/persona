@@ -31,8 +31,8 @@ const (
 	maxHandoffTitleRunes = 120
 	// handoffTranscriptRunes is the most of the transcript a hand-off carries when asked: its start and its end.
 	handoffTranscriptRunes = 40000
-	// handoffSendWait is how long the send to the Agent's computer may take.
-	handoffSendWait = 20 * time.Second
+	// handoffSendWait is how long the send to the Agent's computer may take (covers cold Antigravity MCP preload recovery).
+	handoffSendWait = 90 * time.Second
 )
 
 // A hand-off's problems, kept with a failed one (the page says them in the owner's words).

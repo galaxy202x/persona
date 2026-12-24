@@ -1260,8 +1260,10 @@ func TestRegistrySnapshotsAreIndependent(t *testing.T) {
 	if copy == p || copy.Manifest != p.Manifest || copy.Full != p.Full || copy.Schema != p.Schema {
 		t.Fatal("snapshot must clone the entry and share immutable parsed definitions")
 	}
+	if &copy.Record.Manifest[0] != &p.Record.Manifest[0] {
+		t.Fatal("snapshot must share the raw manifest, which the registry replaces and never writes into")
+	}
 	copy.Record.Enabled = false
-	copy.Record.Manifest[0] = ' '
 	copy.Record.Config[0] = ' '
 	copy.Record.Aliases[0] = "changed"
 	copy.Record.Granted.Network[0] = "changed"

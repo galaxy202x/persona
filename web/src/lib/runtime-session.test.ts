@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "./api";
 import { AGENT_ARCHIVES_FEATURE, archivedNow, noteArchived, noteArchivedList } from "./agent-archives";
 import { SESSIONS_LOOKUP_FEATURE } from "./runtime-list";
-import { exactSession, MISSING_RETRIES, SessionDetailLoader, UnsupportedSessionLookup, useRuntimeSession, type DetailState } from "./runtime-session";
-import { getState, reset, upsertSession } from "./store";
+import { deliverySession, exactSession, MISSING_RETRIES, SessionDetailLoader, UnsupportedSessionLookup, useRuntimeSession, type DetailState } from "./runtime-session";
+import { getSession, getState, reset, upsertSession } from "./store";
 import type { Session } from "./types";
 import { t } from "../i18n";
 
@@ -283,6 +283,82 @@ describe("a lookup that finds no row", () => {
       await vi.advanceTimersByTimeAsync(10 * 60_000);
       expect(api).toHaveBeenCalledTimes(1);
     } finally { vi.useRealTimers(); }
+  });
+});
+
+describe("a live session confirmed by /info while sessions.list lags", () => {
+  it("does not mark missing, retries gently past MISSING_RETRIES, and converges when the full row arrives", async () => {
+    vi.useFakeTimers();
+    Object.assign(getState(), { features: [AGENT_ARCHIVES_FEATURE, SESSIONS_LOOKUP_FEATURE] });
+    const liveInfo = { session_id: "row/with/slashes", cwd: "/demo/.persona/assistant", model: "claude-opus", launcher: "claude", turns: 1 };
+    let listed = false;
+    vi.mocked(api).mockImplementation(async (path) => {
+      if (path.startsWith("/sessions?")) return listed ? page([row("Synced row")]) : page([]);
+      if (path.endsWith("/info")) return liveInfo;
+      return {};
+    });
+    const model = loader(true, row("Seeded start row"));
+    try {
+      await model.load();
+      expect(commit).not.toHaveBeenCalled();
+      expect(states.at(-1)).toMatchObject({ loading: false, missing: false, error: "", legacy: false, ready: false });
+
+      // Retries continue past MISSING_RETRIES (2s + 4s + 8s + 16s + 32s + 60s = 122s) while /info confirms liveness.
+      for (const wait of [2_000, 4_000, 8_000, 16_000, 32_000, 60_000]) {
+        await vi.advanceTimersByTimeAsync(wait);
+        expect(states.at(-1)).toMatchObject({ loading: false, missing: false, error: "" });
+      }
+      const callsBeforeSync = vi.mocked(api).mock.calls.length;
+      expect(callsBeforeSync).toBe(2 * 7);
+
+      // Once sessions.list catches up, the full row commits and polling stops.
+      listed = true;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(commit).toHaveBeenCalledWith(row("Synced row"));
+      expect(states.at(-1)).toMatchObject({ loading: false, missing: false, error: "", ready: true });
+      const callsAfterSync = vi.mocked(api).mock.calls.length;
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(vi.mocked(api).mock.calls.length).toBe(callsAfterSync);
+    } finally {
+      vi.useRealTimers();
+      vi.mocked(api).mockReset();
+      reset();
+    }
+  });
+
+  it("still marks missing when /info returns 404 and stops on conversation_deleted", async () => {
+    Object.assign(getState(), { features: [AGENT_ARCHIVES_FEATURE, SESSIONS_LOOKUP_FEATURE] });
+    vi.mocked(api)
+      .mockResolvedValueOnce(page([]))
+      .mockRejectedValueOnce(new ApiError(404, "Not found", {}));
+    const model = loader(true, null);
+    try {
+      await model.load();
+      expect(states.at(-1)).toMatchObject({ loading: false, missing: true, error: t("runtime-session.missing") });
+
+      vi.mocked(api)
+        .mockResolvedValueOnce(page([]))
+        .mockRejectedValueOnce(new ApiError(410, "Deleted", { code: "conversation_deleted" }));
+      await model.retry();
+      expect(getSession("demo", "row/with/slashes")?.deleted).toBe(true);
+    } finally {
+      vi.mocked(api).mockReset();
+      reset();
+    }
+  });
+
+  it("keeps deliverySession strict without falling back to /info", async () => {
+    Object.assign(getState(), { features: [AGENT_ARCHIVES_FEATURE, SESSIONS_LOOKUP_FEATURE] });
+    vi.mocked(api).mockResolvedValueOnce(page([]));
+    try {
+      expect(await deliverySession("demo", "row/with/slashes", "assistant")).toBeUndefined();
+      expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual([
+        "/sessions?summary=0&limit=50&machine_id=demo&session_id=row%2Fwith%2Fslashes&include_archived=1",
+      ]);
+    } finally {
+      vi.mocked(api).mockReset();
+      reset();
+    }
   });
 });
 

@@ -96,3 +96,40 @@ func TestWithProvisionalKeepsUnseededViewsAndPrefersTheSeed(t *testing.T) {
 		t.Fatalf("an empty seed with no cache: %+v", empty)
 	}
 }
+
+func TestSeedTodoLinksSeedsOnceAndPreservesExistingSnapshot(t *testing.T) {
+	report := &assistantwire.TodoReport{
+		Links:     []assistantwire.TodoLink{{MachineID: "box", SessionID: "s1", TodoID: "t1", Title: "Open task"}},
+		Completed: []assistantwire.TodoLink{{MachineID: "box", SessionID: "s2", TodoID: "t2", Title: "Closed task"}},
+		Quiet:     []assistantwire.SessionRef{{MachineID: "box", SessionID: "s1"}},
+		Origins:   map[string]proto.WorkState{"conv": {Running: 1}},
+	}
+	links, completed, quiet, origins, seeded := fleetinventory.SeedTodoLinks(report, nil, nil, nil, nil)
+	if !seeded {
+		t.Fatal("expected SeedTodoLinks to seed empty maps")
+	}
+	if got := links[[2]string{"box", "s1"}]; got.TodoID != "t1" || got.Title != "Open task" {
+		t.Fatalf("seeded active link = %+v, want t1", got)
+	}
+	if got := completed[[2]string{"box", "s2"}]; got.TodoID != "t2" || got.Title != "Closed task" {
+		t.Fatalf("seeded completed link = %+v, want t2", got)
+	}
+	if !quiet[[2]string{"box", "s1"}] {
+		t.Fatal("seeded quiet mark missing")
+	}
+	if origins["conv"].Running != 1 {
+		t.Fatalf("seeded origins = %+v", origins)
+	}
+
+	// Once populated, a later seed must not overwrite existing snapshot data.
+	later := &assistantwire.TodoReport{
+		Links: []assistantwire.TodoLink{{MachineID: "box", SessionID: "s3", TodoID: "t3", Title: "Other"}},
+	}
+	links2, completed2, quiet2, origins2, seeded2 := fleetinventory.SeedTodoLinks(later, links, completed, quiet, origins)
+	if seeded2 {
+		t.Fatal("expected SeedTodoLinks to be a no-op when maps are already populated")
+	}
+	if len(links2) != 1 || links2[[2]string{"box", "s1"}].TodoID != "t1" || len(completed2) != 1 || len(quiet2) != 1 || origins2["conv"].Running != 1 {
+		t.Fatalf("existing snapshot maps altered: links=%+v completed=%+v", links2, completed2)
+	}
+}

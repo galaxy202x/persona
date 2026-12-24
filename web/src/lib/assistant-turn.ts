@@ -20,8 +20,21 @@ type TurnReceipt = {
 
 type Started = { session: Session; launcher_note?: string };
 
-function uncertain(): ApiError {
-  return new ApiError(502, t("lib-api.computer_dropped"), { code: "assistant_in_doubt", delivered: "unknown" });
+function receiptMessage(error: Record<string, unknown> | undefined, fallback: string): string {
+  for (const value of [error?.user_message, error?.error, error?.detail]) {
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  if (error?.code === "node_unreachable") {
+    return t(error.delivered === "none" || error.operation_state === "failed" ? "lib-api.computer_offline" : "lib-api.computer_dropped");
+  }
+  return fallback;
+}
+
+function uncertain(receiptError?: Record<string, unknown>): ApiError {
+  const body: Record<string, unknown> = { ...receiptError, code: "assistant_in_doubt", delivered: "unknown" };
+  if (receiptError?.code === "node_unreachable" && !body.action) body.action = "wake_computer";
+  const message = receiptMessage(receiptError, t("lib-api.turn_outcome_uncertain"));
+  return new ApiError(502, message, body);
 }
 
 function scopedTurnRequest(headers?: HeadersInit) {
@@ -41,19 +54,25 @@ async function waitForAssistantTurn(first: TurnReceipt, id: string, request: Ret
   const deadline = Date.now() + 4 * 60_000;
   for (;;) {
     request.check();
+    if (receipt.state === "failed") {
+      const error: Record<string, unknown> = {
+        ...(receipt.error?.code === "node_unreachable" ? { delivered: "none" } : {}),
+        ...receipt.error,
+        operation_state: "failed",
+      };
+      throw new ApiError(409, receiptMessage(error, t("lib-api.turn_failed")), error);
+    }
     if (receipt.session && receipt.state !== "unknown") {
       showLauncherNote(`${receipt.session.machine_id}/${receipt.session.session_id}`, receipt.launcher_note);
       return receipt as Started;
     }
-    if (receipt.state === "failed") {
-      const error: Record<string, unknown> = { ...receipt.error, operation_state: "failed" };
-      throw new ApiError(409, typeof error.detail === "string" ? error.detail : String(error.error ?? t("lib-api.computer_dropped")), error);
-    }
-    if ((receipt.state === "unknown" && receipt.operation_id) || !id || Date.now() >= deadline) throw uncertain();
+    if (receipt.state === "unknown" && receipt.operation_id) throw uncertain(receipt.error);
+    if (!id || Date.now() >= deadline) throw uncertain();
     await new Promise((resolve) => setTimeout(resolve, 600));
     try {
       receipt = await request.read(id);
     } catch (e) {
+      request.check();
       if (e instanceof ApiError && e.status === 404) throw uncertain();
       if (!isTransient(e) && !(e instanceof ApiError && [502, 503, 504].includes(e.status))) throw uncertain();
     }

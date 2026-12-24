@@ -173,7 +173,7 @@
   "nav_rail_side_right": "右側",
   "nav_rail_side_left": "左側",
   "sidebar_conversation_tree": "サイドバーでタスクとエージェントを展開",
-  "sidebar_conversation_tree_hint": "オンにすると、メインチャットや固定していない会話でも進捗リングや内部タスク・エージェントの展開、ホバー時の進捗プレビューを表示します。既定はオフで、このブラウザのみに保存されます。",
+  "sidebar_conversation_tree_hint": "メインチャットや固定していない会話でも進捗リングや内部タスク・エージェントの展開、ホバー時の進捗プレビューを表示します。既定はオンで、いつでもオフにしてコンパクトなサイドバーに戻せます。このブラウザのみに保存されます。",
   "sidebar_conversation_tree_preview": "サイドバーのプレビュー",
   "sidebar_conversation_tree_preview_pinned": "コミュニティガーデン",
   "sidebar_conversation_tree_preview_recent": "週末のハイキング計画",

@@ -63,7 +63,7 @@ func TestUpdateSettingsReadFailureIsRetried(t *testing.T) {
 func TestUpdateSettingsMissingRowIsLoaded(t *testing.T) {
 	u, st, _ := updaterWithStoredSettings(t)
 	delete(st.vals, updateSettingsKey)
-	if err := u.load(context.Background()); err != nil || !u.loaded || !u.settings.auto() {
+	if err := u.load(context.Background()); err != nil || !u.loaded || !u.settings.AutoEnabled() {
 		t.Fatalf("missing row: err = %v, loaded = %v, settings = %+v", err, u.loaded, u.settings)
 	}
 	st.readErr = errors.New("database unavailable")
@@ -125,7 +125,7 @@ func TestUpdateSettingsWriteAfterRecoveryPreservesHistory(t *testing.T) {
 	if _, err := st.Setting(context.Background(), updateSettingsKey, &got); err != nil {
 		t.Fatal(err)
 	}
-	if !got.auto() || !got.AutoNoticeSeen || !reflect.DeepEqual(got.History, want.History) || !slices.Equal(got.Bad, want.Bad) {
+	if !got.AutoEnabled() || !got.AutoNoticeSeen || !reflect.DeepEqual(got.History, want.History) || !slices.Equal(got.Bad, want.Bad) {
 		t.Fatalf("saved settings lost history or bad builds: %+v", got)
 	}
 }

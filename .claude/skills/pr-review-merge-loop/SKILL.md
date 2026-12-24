@@ -48,10 +48,11 @@ HEAD. None of those limits narrows L3: semantic review still covers correctness,
 security, rolling-upgrade compatibility and domain invariants in full, including ordinary logic defects
 such as duplicate delivery on retry, even when no guard was bypassed and no test changed, and also looks
 for semantic bypasses and diff-visible test credibility and coverage gaps. Under the shared standard P0
-blocks merge with bounded repair and P1 blocks automatic merge. The currently shipped `pr_watch.py` still
-blocks only on P0 and treats P1/P2 as published notes, and `pr_watch_review.py` still uses its own inline
-prompt rather than loading `REVIEW.md`; trusted-base guide loading and P1 parity are #39657 follow-ups
-(stacked PRs 2–3), so the watcher's note policy is never evidence that P1 is resolved. Architecture,
+blocks merge with bounded repair and P1 blocks automatic merge. `pr_watch_review.py` now loads the root and
+applicable ancestor `REVIEW.md` guides from the trusted base commit and fails closed when an applicable
+guide is unavailable or exceeds the guide budget. The shipped `pr_watch.py` still blocks only on P0 and
+treats P1/P2 as published notes; P1 blocking parity remains a planned #39657 follow-up, not landed, so the
+watcher's note policy is never evidence that P1 is resolved. Architecture,
 admission or product P1 findings stop for the author or maintainers and are never waived. Report at most
 two non-blocking P2 suggestions per PR (`P2 <= 2`).
 
@@ -156,7 +157,12 @@ They never contain a real username, host, token, proxy, repository checkout or r
 
 - `python3 -I <trusted-checkout>/.claude/skills/pr-review-merge-loop/scripts/herdr_review.py CONFIG -- <watcher CLI args>` runs one read-only reviewer in its own tab of the configured existing
   Herdr session, inside a uniquely named `systemd-run --user` scope, and returns only the reviewer's final marked result.
-  It never starts or stops Herdr and closes only its own tab and scope. Its transport bounds, result acceptance, startup
+  It never starts or stops Herdr and closes only its own tab and scope. It accepts the watcher's current read-only
+  flags including `--tools Read,Grep,Glob` and `--settings {"verbose":false}`, and rejects duplicate, missing or
+  option-like values and unknown or wider options. Before allocating a slot it validates the JSON Schema object
+  (a required `findings` array plus recursive nested-schema meta validation: schema-object `items`, legal
+  `type`/`properties`/`required`, non-negative count constraints) and requires an empty `--setting-sources`.
+  Its transport bounds, result acceptance, startup
   grace, blocked-state allowance and scope ownership are defined in the script's docstrings and pinned by
   `scripts/test_helpers.py` (command below); transcript text is transport, never approval by itself.
   Config keys are those in `herdr-review.example.json`; the script rejects out-of-range values and wrong units.

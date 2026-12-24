@@ -111,14 +111,14 @@ Use `scope: "device"` for per-device preferences and browser-local Labs. No devi
 ## Device-local preferences and Hub settings
 
 An owner or coding Agent with a full credential can also list connected browser/desktop targets and preview, apply, or reset
-device-local preferences (including browser-local Labs such as `device.labs.staged_new_agent`) and Hub settings (`account.language`,
+device-local preferences (including browser-local Labs such as `device.labs.terminal_local_output`) and Hub settings (`account.language`,
 `sessions.manual_read`). All writes preview by default unless `--apply` is passed, verify the applied value via read-back, and
 refuse protected safety settings (`device.confirm_outward_actions`, red-line manager switches) and gesture-only browser controls:
 
 ```sh
 personad settings device ls [query] [--json]
-personad settings device get device.labs.staged_new_agent --target <target-id> [--json]
-personad settings device set device.labs.staged_new_agent on --target <target-id> [--apply] [--json]
+personad settings device get device.labs.terminal_local_output --target <target-id> [--json]
+personad settings device set device.labs.terminal_local_output on --target <target-id> [--apply] [--json]
 personad settings device reset device.theme --target <target-id> [--apply] [--json]
 personad settings get account.language
 personad settings set account.language zh-Hans [--apply]

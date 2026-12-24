@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -266,8 +267,9 @@ class CloseSpaceUiTest {
         var dark by mutableStateOf(false)
         rule.setContent {
             PersonaTheme(style = AppStyle.Glass, darkTheme = dark, reduceMotion = true) {
+                val pending by registry.pendingUndo.collectAsState()
                 val actions = CloseSpaceActions(ops, registry).apply {
-                    pendingUndo = registry.pendingUndo.value
+                    pendingUndo = pending
                 }
                 Column(
                     Modifier.fillMaxWidth().background(PersonaTheme.palette.background)

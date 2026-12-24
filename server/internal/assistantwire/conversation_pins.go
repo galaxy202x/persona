@@ -29,6 +29,7 @@ type ConversationPinReceipt struct {
 	ConversationID wireids.ConversationID `json:"conversation_id"`
 	Pinned         bool                   `json:"pinned"`
 	Changed        bool                   `json:"changed"`
+	Ended          bool                   `json:"ended,omitempty"`
 }
 
 type EndAndPinReceipt struct {

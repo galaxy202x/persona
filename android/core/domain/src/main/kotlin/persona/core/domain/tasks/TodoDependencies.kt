@@ -78,7 +78,7 @@ fun resolveUnmetTodoPrerequisites(
     todo: Todo,
     todosById: Map<String, Todo>,
 ): List<TodoPrerequisiteItem> {
-    if (todo.isDone || todo.isCancelled) return emptyList()
+    if (todo.isClosedForHistory() || todo.isCancelled) return emptyList()
     val afterSet = todo.after.map(String::trim).filter(String::isNotEmpty).toSet()
     val serverPrereqs = todo.prerequisites
     if (serverPrereqs != null) {
@@ -129,7 +129,7 @@ fun resolveTodoDependents(
         .asSequence()
         .filter { other ->
             other.id != targetId &&
-                !other.isDone &&
+                !other.isClosedForHistory() &&
                 !other.isCancelled &&
                 other.title.isNotBlank() &&
                 (
@@ -184,7 +184,7 @@ fun eligibleAfterCandidates(
     return todos
         .asSequence()
         .filter { candidate ->
-            !candidate.isDone &&
+            !candidate.isClosedForHistory() &&
                 !candidate.isCancelled &&
                 candidate.id !in excluded &&
                 candidate.title.isNotBlank() &&

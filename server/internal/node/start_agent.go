@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/agentdesc"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/agentexec"
@@ -17,11 +16,8 @@ import (
 // launcher the hub says runs Codex or a compatible CLI (hub.json machines[].launchers, a wrapper the login shell's list does not
 // show as one). A Codex launcher the login shell lists starts through codex_start.go instead.
 
-// agentLauncher is a launcher as launchers.list answers: with the agent it starts, for hubs that read agent_type.
-type agentLauncher struct {
-	proto.Launcher
-	AgentType string `json:"agent_type,omitempty"`
-}
+// agentLauncher is the launchers.list row shared with the hub.
+type agentLauncher = agentexec.LauncherView
 
 func ompOptionsRefusal(ctx context.Context) error {
 	return refusal("omp_options", i18n.T(i18n.From(ctx), "rpc-errors.omp_options"), nil)
@@ -79,21 +75,12 @@ func (n *Node) startAgentType(launcher, declared string) string {
 	return launcherAgentType(launcher)
 }
 
-func typedLaunchers(list []proto.Launcher) []agentLauncher {
-	out := make([]agentLauncher, 0, len(list))
-	seen := map[string]bool{}
-	for _, l := range list {
-		if !seen[l.Name] {
-			t := l.Agent
-			if t == "" {
-				t = launcherAgentType(l.Name)
-			}
-			l.Driver = agentdesc.WireForLauncher(l) // strict family, refined by this launcher's first-message fact
-			out = append(out, agentLauncher{Launcher: l, AgentType: t})
-			seen[l.Name] = true
-		}
+func typedLaunchers(list []proto.Launcher, registries ...*agentexec.Registry) []agentLauncher {
+	var registry *agentexec.Registry
+	if len(registries) > 0 {
+		registry = registries[0]
 	}
-	return out
+	return agentexec.TypedLaunchers(list, registry)
 }
 
 // otherAgentCommand is the launcher's command line, with the first message as its argument (typedArg), for a pane whose

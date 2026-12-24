@@ -31,12 +31,13 @@ type listeningHub struct {
 
 type heardLists struct {
 	sync.Mutex
-	rows     map[string]string                  // the title of the to-do each session is on, by to-do
-	named    map[string]map[wireids.TodoID]bool // by computer: the to-dos extensions may be told of
-	taken    map[wireids.TodoID]int             // how many times each was taken back
-	kept     map[wireids.TodoID]bool            // the ones the test put out of the extensions' sight
-	mistakes []string                           // what was named although it is kept
-	cards    []assistantwire.FleetInteraction
+	rows      map[string]string                  // the title of the to-do each session is on, by to-do
+	completed map[string]string                  // the title of each session's completed_todo, by to-do
+	named     map[string]map[wireids.TodoID]bool // by computer: the to-dos extensions may be told of
+	taken     map[wireids.TodoID]int             // how many times each was taken back
+	kept      map[wireids.TodoID]bool            // the ones the test put out of the extensions' sight
+	mistakes  []string                           // what was named although it is kept
+	cards     []assistantwire.FleetInteraction
 }
 
 func (h listeningHub) Hello(ctx context.Context) (assistant.Hello, error) {
@@ -91,6 +92,12 @@ func (h listeningHub) Tell(event string, params any) error {
 		}
 		if s.Todo != nil {
 			l.rows[s.Todo.ID] = s.Todo.Title
+		}
+		if ct := s.CompletedTodo(); ct != nil {
+			if l.completed == nil {
+				l.completed = map[string]string{}
+			}
+			l.completed[ct.ID] = ct.Title
 		}
 	}
 	if told == nil {
@@ -322,5 +329,44 @@ func TestATodoIsTakenBackWithTheAgentThatFollowsItUp(t *testing.T) {
 	}
 	if body := archived("extension"); strings.Contains(body, work) || strings.Contains(body, "todo") {
 		t.Errorf("an extension reads that it was on a to-do: %s", body)
+	}
+}
+
+// FleetUp seeds durable todo links before publishing initial fleet.sessions, so an open or closed task's
+// Session.todo / Session.completed_todo is present on the very first publication after restart/reconnect even
+// before Resync runs.
+func TestFleetUpSeedsTodoLinksBeforeFirstSessionListPublish(t *testing.T) {
+	const openTodo, closedTodo = "todo_fleetup_open", "todo_fleetup_closed"
+	now := time.Now().UTC().Truncate(time.Second)
+	doneAt := now.Add(-10 * time.Minute)
+	svc, hub := newToldManager(t, func(database *db.DB) {
+		mustSeedSetting(t, database.CreateTodo(t.Context(), db.TodoRow{
+			ID: openTodo, Title: "Open task", CreatedAt: now.Add(-time.Hour), UpdatedAt: now, ItemType: db.ItemTypeTask,
+		}))
+		_, err := database.LinkTodoAgent(t.Context(), openTodo, "box", "worker-open", "Open run", "/code/app", "claude", "", now.Add(-time.Hour))
+		mustSeedSetting(t, err)
+		mustSeedSetting(t, database.CreateTodo(t.Context(), db.TodoRow{
+			ID: closedTodo, Title: "Closed task", CreatedAt: now.Add(-2 * time.Hour), UpdatedAt: doneAt, DoneAt: &doneAt, ItemType: db.ItemTypeTask,
+		}))
+		_, err = database.LinkTodoAgent(t.Context(), closedTodo, "box", "worker-closed", "Closed run", "/code/app", "claude", "", now.Add(-2*time.Hour))
+		mustSeedSetting(t, err)
+	})
+	hub.setSessions("box",
+		proto.Session{SessionID: "worker-open", MachineID: "box", Cwd: "/code/app", Status: proto.StatusWorking, State: proto.StateWorking, Agent: "claude"},
+		proto.Session{SessionID: "worker-closed", MachineID: "box", Cwd: "/code/app", Status: proto.StatusDone, State: proto.StateIdle, Agent: "claude"},
+	)
+
+	// Run FleetUp directly (before Resync) as afterHelloStageB does on startup/reconnect.
+	svc.FleetUp(t.Context())
+
+	hub.heard.Lock()
+	gotOpen := hub.heard.rows[openTodo]
+	gotClosed := hub.heard.completed[closedTodo]
+	hub.heard.Unlock()
+	if gotOpen != "Open task" {
+		t.Fatalf("first FleetUp fleet.sessions open todo link = %q, want %q", gotOpen, "Open task")
+	}
+	if gotClosed != "Closed task" {
+		t.Fatalf("first FleetUp fleet.sessions completed_todo link = %q, want %q", gotClosed, "Closed task")
 	}
 }

@@ -97,9 +97,10 @@ type PurposeHealthAlert struct {
 
 // PurposeHealthResponse is the named response payload for GET /api/v1/model-config/health.
 type PurposeHealthResponse struct {
-	Records   []PurposeModelHealth                `json:"records"`
-	Alerts    []PurposeHealthAlert                `json:"alerts"`
-	Fallbacks map[string][]PurposeFallbackBinding `json:"fallbacks"`
+	Records           []PurposeModelHealth                `json:"records"`
+	Alerts            []PurposeHealthAlert                `json:"alerts"`
+	Fallbacks         map[string][]PurposeFallbackBinding `json:"fallbacks"`
+	CapacityCooldowns []ModelCapacityCooldown             `json:"capacity_cooldowns,omitempty"`
 }
 
 // PurposeFallbacksRequest is the named request payload for PUT /api/v1/model-config/purpose-fallbacks.

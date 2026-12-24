@@ -101,6 +101,7 @@
   "err_development_backup": "このプログラムバックアップは利用できません。バックアップ一覧を更新してください。",
   "err_development_backup_path": "このバックアップフォルダーは使えません：{error}",
   "err_development_backup_retain": "スナップショットの保持数は1〜{max}にしてください。",
+  "err_check_interval": "確認頻度は{min}〜{max}分の範囲で指定してください。",
   "err_development_backup_recovery": "現在のスナップショットフォルダーは、変更する前に復旧が必要です：{error}",
   "err_quiesced": "Persona サーバーはバックアップのために書き込みを停止しています。少し待ってからもう一度お試しください。",
   "err_restarting": "Persona サーバーを再起動しています。少し待ってからもう一度お試しください。",

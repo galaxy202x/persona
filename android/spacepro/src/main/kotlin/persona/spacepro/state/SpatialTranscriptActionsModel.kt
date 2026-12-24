@@ -93,8 +93,8 @@ object SpatialTranscriptActionsModel {
     private val HTML_ENTITY_REGEX = Regex("""&(quot|apos|lt|gt|amp|#\d+|#[xX][0-9a-fA-F]+);""")
     private val LEGACY_COMPACTION_RECOVERY_TITLES = setOf(
         "Compaction recovery",
-        "压缩恢复块",
-        "圧縮後の復元",
+        "压缩恢复块", // i18n-ignore: legacy hub title to match
+        "圧縮後の復元", // i18n-ignore: legacy hub title to match
     )
     private val SUMMARY_FIELDS = listOf(
         "command",
@@ -113,7 +113,7 @@ object SpatialTranscriptActionsModel {
     }
     private val EXPORT_REDACT_OPTIONS = ShareRedact.Options(preservePairingLinks = false)
     private val DISPLAY_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
-    private const val HUB_CUT_MARK = "\n…（已截断"
+    private const val HUB_CUT_MARK = "\n…（已截断" // i18n-ignore: hub cut marker to match
     private const val EXPORT_INPUT_MAX_CODEPOINTS = 4000
     private const val EXPORT_RESULT_MAX_CODEPOINTS = 4000
     internal const val DEFAULT_TRUNCATED_NOTICE = "_Some text was not included._"

@@ -95,6 +95,16 @@ describe("the same state says the same words in the side panel and on the Tasks 
     expect(page({ phase: "needs_you", needs: { kind: "retry" }, start_error: "refused" }).state).toBe("start_failed");
   });
 
+  it("keeps a legacy needs_you initial failure summary without prior-round evidence", () => {
+    for (const needs of [undefined, { kind: "retry" as const }]) {
+      const got = page({ phase: "needs_you", needs, start_error: "launcher_missing" }, { failure: "The launcher is unavailable" });
+      expect(got.state).toBe("start_failed");
+      expect(got.status.text).toBe("没启动起来：The launcher is unavailable");
+    }
+    expect(page({ phase: "needs_you", start_error: "launcher_missing", failed_start_superseded: true }).state).toBe("needs_you");
+    expect(page({ phase: "needs_you", needs: { kind: "question" }, start_error: "launcher_missing" }).state).toBe("needs_you");
+  });
+
   it("completed and cancelled say when, and have no deadline", () => {
     const at = iso(60);
     for (const got of [panel({ done_at: at, due_at: iso(120) }), page({ phase: "done", done_at: at, due_at: iso(120) })]) {

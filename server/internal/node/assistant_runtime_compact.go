@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/node/compactbeforeinput"
+	"github.com/nwverse/persona/server/internal/node/localext"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -188,6 +189,9 @@ func (n *Node) startRuntimeCompactionLocked(ctx context.Context, host *runtimeCo
 	compaction, err := n.runtimes.beginCompaction(ctx, host, id, silent, onlyRunning)
 	if err != nil {
 		return nil, err
+	}
+	if host != nil && host.agent() == agyAgent && id != "" && !noOwnerData {
+		n.prewarmMCPDiscovery(id, isAssistant || isInbox, localext.AgyPrewarmQuery(id, isAssistant || isInbox))
 	}
 	var agyCompaction *agyCompactionCursor
 	localAgy := localAgyCompactionRuntime(host)

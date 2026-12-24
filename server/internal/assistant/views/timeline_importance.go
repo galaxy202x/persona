@@ -88,14 +88,16 @@ type timelineImportanceJob struct {
 	wantHistory string
 	missingIDs  []proto.UserInputItemID
 	backfill    bool
+	recover     []db.TimelineTurnJudgmentWindow
 	// first is the conversation's first visible turn, "" when not known: a backfill whose read begins later than that
 	// sees its own first two turns without all of the two before them.
 	first proto.UserInputItemID
 }
 
 type timelineImportanceSkipped struct {
-	history string
-	ids     map[proto.UserInputItemID]bool
+	history      string
+	ids          map[proto.UserInputItemID]bool
+	recoveryDone bool
 }
 
 type timelineImportanceWorkerBook struct {
@@ -192,6 +194,39 @@ func (b *timelineImportanceWorkerBook) isSkipped(machine wireids.MachineID, sess
 	return ok && entry.history == history && entry.ids[id]
 }
 
+func (b *timelineImportanceWorkerBook) timelineRecoveryDone(machine wireids.MachineID, session wireids.SessionID, history string) bool {
+	key := timelineImportanceWorkerKey(machine, session)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	entry, ok := b.skipped[key]
+	return ok && entry.history == history && entry.recoveryDone
+}
+
+// noteTimelineRecovery records a completed old-mark scan without retaining every old turn ID. A later history gets
+// one fresh scan; a failed scan never calls this and is retried after the ordinary cooldown.
+func (b *timelineImportanceWorkerBook) noteTimelineRecovery(machine wireids.MachineID, session wireids.SessionID, history string) bool {
+	if history == "" {
+		return false
+	}
+	key := timelineImportanceWorkerKey(machine, session)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.skipped == nil {
+		b.skipped = map[string]timelineImportanceSkipped{}
+	}
+	if _, exists := b.skipped[key]; !exists && len(b.skipped) >= timelineImportanceSkippedMaxSes {
+		clear(b.skipped)
+	}
+	entry := b.skipped[key]
+	if entry.history != history {
+		entry = timelineImportanceSkipped{history: history}
+	}
+	changed := !entry.recoveryDone
+	entry.recoveryDone = true
+	b.skipped[key] = entry
+	return changed
+}
+
 // markSkipped records turn IDs that could not be judged during backfill for this history
 // (outside the bounded read window, empty/image-only turns, silent rounds, or omitted by the
 // batch model) so subsequent highlights=1 reads stop re-enqueuing backfill in a loop.
@@ -251,6 +286,18 @@ func mergeTimelineImportanceJobs(prev, next timelineImportanceJob) timelineImpor
 	out := next
 	out.backfill = prev.backfill || next.backfill
 	out.first = cmp.Or(next.first, prev.first)
+	if prev.wantHistory == next.wantHistory {
+		out.recover = slices.Clone(next.recover)
+		seen := make(map[proto.UserInputItemID]bool, len(out.recover)+len(prev.recover))
+		for _, w := range out.recover {
+			seen[w.ItemID] = true
+		}
+		for _, w := range prev.recover {
+			if !seen[w.ItemID] {
+				out.recover = append(out.recover, w)
+			}
+		}
+	}
 	if len(prev.missingIDs) > 0 {
 		seen := make(map[proto.UserInputItemID]bool, len(prev.missingIDs)+len(next.missingIDs))
 		merged := make([]proto.UserInputItemID, 0, len(prev.missingIDs)+len(next.missingIDs))
@@ -349,11 +396,17 @@ func (c *Component) TimelineImportanceTurnSettled(ctx context.Context, machine, 
 // maybeEnqueueTimelineBackfill schedules async batched judgment for up to the most recent 40 unjudged turns.
 // first is the conversation's first visible turn. Returns true if backfill is currently active (already running or just
 // enqueued).
-func (c *Component) maybeEnqueueTimelineBackfill(ctx context.Context, machine, sid, history string, first proto.UserInputItemID, missing []proto.UserInputItemID) bool {
-	if len(missing) == 0 || history == "" || !c.host.TimelineHighlightsEnabled(ctx) {
+func (c *Component) maybeEnqueueTimelineBackfill(ctx context.Context, machine, sid, history string, first proto.UserInputItemID, missing []proto.UserInputItemID, recover []db.TimelineTurnJudgmentWindow) bool {
+	if len(missing) == 0 && len(recover) == 0 || history == "" || !c.host.TimelineHighlightsEnabled(ctx) {
 		return false
 	}
 	if _, durable := c.host.Store().(timelineTurnJudgmentStore); !durable {
+		return false
+	}
+	if _, ok := c.host.Store().(timelineJudgmentRecoverer); !ok {
+		recover = nil // lightweight and older stores keep their previous backfill-only behavior
+	}
+	if len(missing) == 0 && len(recover) == 0 {
 		return false
 	}
 	if !c.host.IsTimelineImportanceEligible(ctx, machine, sid) {
@@ -381,6 +434,7 @@ func (c *Component) maybeEnqueueTimelineBackfill(ctx context.Context, machine, s
 		wantHistory: history,
 		missingIDs:  slices.Clone(missing),
 		backfill:    true,
+		recover:     slices.Clone(recover),
 		first:       first,
 	})
 }
@@ -439,8 +493,13 @@ func (c *Component) executeTimelineImportanceJob(ctx context.Context, job timeli
 		startIdx = max(0, len(turns)-timelineImportanceBackfillMax)
 	}
 	valid := timelineCacheRows(turns, cached, modelFP)
+	recovered, failed := c.recoverTimelineJudgments(ctx, jst, job, history, modelFP, cached)
+	if recovered {
+		valid = timelineCacheRows(turns, cached, modelFP)
+	}
 	cut := job.first != "" && !slices.ContainsFunc(items, func(it proto.Item) bool { return it.ID == string(job.first) })
-	lent, failed := c.takeOverTimelineJudgments(ctx, jst, job, history, modelFP, turns, startIdx, cut, cached, valid)
+	lent, takeOverFailed := c.takeOverTimelineJudgments(ctx, jst, job, history, modelFP, turns, startIdx, cut, cached, valid)
+	failed = failed || takeOverFailed
 	matches := func(i int) bool {
 		r, ok := valid[turns[i].item]
 		return ok && timelineContextMatches(turns, i, valid, r.ContentHash)
@@ -499,7 +558,7 @@ func (c *Component) executeTimelineImportanceJob(ctx context.Context, job timeli
 		}
 		todo = append(todo, i)
 	}
-	wroteAny := false
+	wroteAny := recovered
 	asked := map[int]bool{}
 	var batchErr error
 	for len(todo) > 0 {
@@ -550,7 +609,9 @@ func (c *Component) executeTimelineImportanceJob(ctx context.Context, job timeli
 		newlySkipped = c.timelineImportanceWorkers.markSkipped(job.machine, job.session, history, unresolved)
 	}
 	if wroteAny {
-		c.timelineImportanceWorkers.clearCooldown(job.machine, job.session)
+		if !failed {
+			c.timelineImportanceWorkers.clearCooldown(job.machine, job.session)
+		}
 		c.timelineHighlightsChanged(string(job.session))
 	} else if newlySkipped {
 		// Broadcast once so clients holding highlights_pending=true refresh and clear the pending indicator.

@@ -102,7 +102,7 @@ func FingerprintFields(m Execution, turn bool) Execution {
 	} else {
 		m.Source = AssistantModelSource(m.IsMain, m.Strict, m.Origin)
 	}
-	m.Source.Session = ""
+	m.Source = ProcessSource(m.Source)
 	m.Origin = AssistantOriginToolPolicy(m.Origin)
 	if !turn {
 		m.Model, m.Effort, m.UseEffort = "", "", false

@@ -32,7 +32,10 @@ describe("Desktop options", () => {
     const openLocalSettings = vi.fn();
     vi.stubGlobal("personaDesktop", { version: 1, openLocalSettings });
     act(() => root.render(<DesktopSettings />));
-    const button = host.querySelector<HTMLButtonElement>("button")!;
+    const toggle = host.querySelector<HTMLButtonElement>('[data-group-title] button[aria-expanded="false"]')!;
+    expect(toggle).not.toBeNull();
+    act(() => toggle.click());
+    const button = host.querySelector<HTMLButtonElement>("[data-row]")!;
     expect(button.textContent).toContain(t("settings-desktop.open"));
     expect(host.textContent).toContain(t("settings-desktop.hint"));
     act(() => button.click());

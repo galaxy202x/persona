@@ -15,7 +15,7 @@ import { clearAssistantSnapshot, filterOrdinaryPins, normalizeConversationPins, 
 import { trackDefaultAssistantRead } from "./dictation-config";
 import { useRef, useSyncExternalStore } from "react";
 import { AGENTS_PAGE_COUNTS_FEATURE, agentsChanged, refreshAgentPrefs, refreshAgentSessionsOnHello, resetAgents, setAgentListMode, setPersonalPageCounts } from "./agents";
-import { onRuntimeChanges, runtimeAgents, runtimeIdentity, runtimeRemoval, runtimeSessions, SESSIONS_LOOKUP_FEATURE, SESSIONS_PAGE_COUNTS_FEATURE, setRuntimePageCounts, supportsPagedAgents } from "./runtime-list";
+import { onRuntimeAgentChanges, onRuntimeChanges, runtimeAgents, runtimeIdentity, runtimeRemoval, runtimeSessions, SESSIONS_LOOKUP_FEATURE, SESSIONS_PAGE_COUNTS_FEATURE, setRuntimePageCounts, supportsPagedAgents } from "./runtime-list";
 import { isHeldLevel } from "./attention-reads";
 import { sameValue } from "./stable-lines";
 import { carryGroupPreview, withRuntimeConversations, withSidebarCount } from "./conversation-groups";
@@ -140,6 +140,8 @@ export interface State {
   sessions: Record<string, Session[]>;
   /** Compact list rows never overwrite a chat's complete details in sessions. */
   sessionSummaries: Session[];
+  /** Scoped Agents-only list rows (`runtimeAgents`), included in task agent linking and lookup. */
+  agentSummaries: Session[];
   sessionCounts: ListCounts | null;
   /** The last accepted counts view of each hub and manager (lib/counts-view.ts). */
   countsViews: KeptCountsViews;
@@ -260,6 +262,7 @@ let state: State = {
   machines: [],
   sessions: {},
   sessionSummaries: [],
+  agentSummaries: [],
   sessionCounts: null,
   countsViews: readCountsViews(),
   taskRows: {},
@@ -317,11 +320,12 @@ function set(patch: Partial<State>) {
       if (!list.every(availableConversation)) next.sessions = { ...next.sessions, [mid]: list.filter(availableConversation) };
     }
     if (patch.sessionSummaries?.every(availableConversation) === false) next.sessionSummaries = next.sessionSummaries.filter(availableConversation);
+    if (patch.agentSummaries?.every(availableConversation) === false) next.agentSummaries = next.agentSummaries.filter(availableConversation);
     if (patch.assistant?.conversations.every(availableConversation) === false) next.assistant = { ...patch.assistant, conversations: patch.assistant.conversations.filter(availableConversation) };
   }
   state = holdSeen(next, patch);
   state = settleLaunchState(state, patch);
-  if ("todos" in patch || "sessions" in patch || "sessionSummaries" in patch || "taskRows" in patch) state = linkTaskAgents(state);
+  if ("todos" in patch || "sessions" in patch || "sessionSummaries" in patch || "agentSummaries" in patch || "taskRows" in patch) state = linkTaskAgents(state);
   if (viewed.size && ("sessions" in patch || "sessionSummaries" in patch || "assistant" in patch)) seeViewed(false);
   if ("sessions" in patch || "sessionSummaries" in patch) {
     holdNotedSeen(changedSessionRows(state, patch));
@@ -333,6 +337,7 @@ function set(patch: Partial<State>) {
 function* linkSessions(next: State) {
   for (const rows of Object.values(next.sessions)) yield* rows;
   yield* next.sessionSummaries;
+  yield* next.agentSummaries;
   yield* Object.values(next.taskRows);
 }
 
@@ -379,11 +384,12 @@ registerLaunchRowObserver((rows) => {
  *  sidebar's own list may not have read since); one whose agent moved on (a new turn, work, a question) goes
  *  (lib/seen-outbox.ts). */
 function holdSeen(next: State, patch: Partial<State>): State {
-  if (!Object.keys(next.seen).length || !("sessions" in patch || "sessionSummaries" in patch || "assistant" in patch || "seen" in patch)) return next;
+  if (!Object.keys(next.seen).length || !("sessions" in patch || "sessionSummaries" in patch || "agentSummaries" in patch || "assistant" in patch || "seen" in patch)) return next;
   const now = Date.now();
   let marks = liveMarks(next.seen, now);
   for (const rows of Object.values(next.sessions)) marks = settleMarks(rows, marks, now);
   marks = settleMarks(next.sessionSummaries, marks, now);
+  marks = settleMarks(next.agentSummaries, marks, now);
   const sessions: Record<string, Session[]> = {};
   let changed = false;
   for (const [mid, rows] of Object.entries(next.sessions)) {
@@ -391,6 +397,7 @@ function holdSeen(next: State, patch: Partial<State>): State {
     changed ||= sessions[mid] !== rows;
   }
   const summaries = heldRows(next.sessionSummaries, marks, now);
+  const agentSummaries = heldRows(next.agentSummaries, marks, now);
   const assistant = next.assistant;
   const conversations = assistant ? heldRows(assistant.conversations, marks, now) : undefined;
   return {
@@ -398,6 +405,7 @@ function holdSeen(next: State, patch: Partial<State>): State {
     seen: marks,
     ...(changed ? { sessions } : {}),
     ...(summaries !== next.sessionSummaries ? { sessionSummaries: summaries } : {}),
+    ...(agentSummaries !== next.agentSummaries ? { agentSummaries } : {}),
     ...(assistant && conversations && conversations !== assistant.conversations ? { assistant: { ...assistant, conversations } } : {}),
   };
 }
@@ -415,11 +423,26 @@ runtimeSessions.subscribe(() => {
   if (rows !== state.sessionSummaries || counts !== state.sessionCounts) set({ sessionSummaries: rows, sessionCounts: counts });
 });
 // readFirst / rebaseline rows never reach onDelta; follow them too so a conversation the held /assistant answer does
-// not list is read again (same-manager machines included), instead of waiting for a reload (#31841).
-runtimeSessions.setBaselineListener((rows) => followConversations(rows));
+// not list is read again (same-manager machines included), instead of waiting for a reload (#31841), and open task
+// rows refresh their cached session state on rebaseline as well.
+runtimeSessions.setBaselineListener((rows) => {
+  followConversations(rows);
+  keepTaskRows(rows);
+  void lookUpTaskAgents();
+});
 runtimeAgents.subscribe(() => {
   const { rows } = runtimeAgents.getSnapshot();
   if (rows.length) holdNotedSeen(rows);
+  if (rows !== state.agentSummaries) set({ agentSummaries: rows });
+});
+runtimeAgents.setBaselineListener((rows) => {
+  keepTaskRows(rows);
+  void lookUpTaskAgents();
+});
+onRuntimeAgentChanges((upsert) => {
+  for (const row of upsert) if (rowHints.has(runtimeIdentity(row))) rowHints.set(runtimeIdentity(row), row);
+  // A scoped agents_only removal can mean the row left the Agents filter while staying in /sessions, so only upsert.
+  keepTaskRows(upsert);
 });
 onRuntimeChanges((upsert, remove) => {
   for (const row of upsert) if (rowHints.has(runtimeIdentity(row))) rowHints.set(runtimeIdentity(row), row);
@@ -545,20 +568,40 @@ export function withTaskRows(base: SessionLookup, rows: Record<string, Session>)
   return (mid, sid) => base(mid, sid) ?? rows[runtimeIdentity({ machine_id: mid, session_id: sid } as Session)];
 }
 
-/** How a task's agents are now, for its status, card and pill (#3274): the newest of the list's row (the Agents window or
- *  `taskRows`, which the list's deltas keep current) and the chat's complete row, which stops being refreshed once its
- *  chat closes. The complete row stands while it says the same about the agent's state, for its subagents and steps. */
-export function taskSessionLookup(s: Pick<State, "sessions" | "sessionSummaries" | "taskRows">): SessionLookup {
+/** The newest of two list rows for the same session, comparing rev and then full-precision updated_at. */
+function newerListRow(a: Session | undefined, b: Session | undefined): Session | undefined {
+  if (!a || !b || a === b) return a ?? b;
+  const aRev = a.rev ?? 0, bRev = b.rev ?? 0;
+  if (bRev !== aRev) return bRev > aRev ? b : a;
+  const aAt = timeNs(a.updated_at) ?? 0n, bAt = timeNs(b.updated_at) ?? 0n;
+  if (bAt !== aAt) return bAt > aAt ? b : a;
+  return a;
+}
+
+/** How a task's agents are now, for its status, card and pill (#3274): the newest of the list's row (the unfiltered
+ *  window, the Agents-only window, or `taskRows`, which the list's deltas keep current) and the chat's complete row,
+ *  which stops being refreshed once its chat closes. The complete row stands while it says the same about the agent's
+ *  state, for its subagents and steps. */
+export function taskSessionLookup(s: Pick<State, "sessions" | "sessionSummaries" | "taskRows"> & { agentSummaries?: Session[] }): SessionLookup {
   const full = makeSessionLookup(s.sessions);
-  const listed = withTaskRows(s.sessionSummaries.length ? makeSessionLookup(s.sessionSummaries) : () => undefined, s.taskRows);
+  const summaries = s.sessionSummaries.length ? makeSessionLookup(s.sessionSummaries) : undefined;
+  const agents = s.agentSummaries?.length ? makeSessionLookup(s.agentSummaries) : undefined;
+  const listed: SessionLookup = (mid, sid) => {
+    const id = runtimeIdentity({ machine_id: mid, session_id: sid } as Session);
+    return newerListRow(newerListRow(summaries?.(mid, sid), agents?.(mid, sid)), s.taskRows[id]);
+  };
   return (mid, sid) => {
     const detail = full(mid, sid);
     const row = listed(mid, sid);
     if (!row || !detail || row === detail) return row ?? detail;
-    if ((detail.rev ?? 0) > (row.rev ?? 0)) return detail;
+    const detailRev = detail.rev ?? 0, rowRev = row.rev ?? 0;
+    if (detailRev > rowRev) return detail;
+    if (rowRev > detailRev) return row;
     // New summaries carry all the tray's live work metadata. A same-state update can change counts/phase/progress
     // without changing work or pending cards; never let an older open-chat snapshot hide it.
     if (row.background_tasks_count !== undefined) return row;
+    const detailAt = timeNs(detail.updated_at) ?? 0n, rowAt = timeNs(row.updated_at) ?? 0n;
+    if (rowAt > detailAt) return row;
     const same = row.state === detail.state && !!row.background_working === !!detail.background_working
       && (row.pending_interactions ?? 0) === (detail.pending_interactions ?? 0) && sameValue(row.work, detail.work);
     return same ? detail : row;
@@ -571,7 +614,7 @@ const TASK_LOOKUPS_AT_ONCE = 4;
  *  exact lookups (`sessions_lookup`), bounded in concurrency and applied as a single batch, then list deltas keep them (#3274). */
 async function lookUpTaskAgents() {
   if (!state.features.includes(SESSIONS_LOOKUP_FEATURE)) return;
-  const listed = new Set(state.sessionSummaries.map(runtimeIdentity));
+  const listed = new Set([...state.sessionSummaries, ...state.agentSummaries].map(runtimeIdentity));
   const missing = [...openTaskAgents()].filter((id) => !taskRowsAsked.has(id) && !listed.has(id) && !(id in state.taskRows)
     && !(state.sessions[JSON.parse(id)[0]] ?? []).some((s) => runtimeIdentity(s) === id)).slice(0, 20);
   if (!missing.length) return;
@@ -587,6 +630,7 @@ async function lookUpTaskAgents() {
         const page = await api<{ sessions?: Session[] }>(`/sessions?${params}`);
         const row = page?.sessions?.[0];
         if (row && runtimeIdentity(row) === id) found.push(row);
+        else taskRowsAsked.delete(id); // newly started or temporarily unlisted: retry on next todos or reconnect
       } catch {
         taskRowsAsked.delete(id); // asked again with the next todos or connection
       }
@@ -768,6 +812,7 @@ export function getSession(mid: string, sid: string): Session | undefined {
   return deletedConversation(mid, sid) ?? (state.sessions[mid] ?? []).find((s) => s.session_id === sid)
     ?? state.assistant?.conversations.find((s) => s.machine_id === mid && s.session_id === sid)
     ?? state.sessionSummaries.find((s) => s.machine_id === mid && s.session_id === sid)
+    ?? state.agentSummaries.find((s) => s.machine_id === mid && s.session_id === sid)
     ?? rowHints.get(runtimeIdentity({ machine_id: mid, session_id: sid } as Session));
 }
 
@@ -1937,7 +1982,7 @@ export function markConversationDeleted(mid: string, sid: string) {
     ? { ...state.assistant, pinned_conversations: state.assistant.pinned_conversations.filter((pin) => pin.conversation_id !== sid) }
     : state.assistant;
   if (nextAssistant !== state.assistant) assistantRoleRev++;
-  set({ outbox, taskRows, sessions: state.sessions, sessionSummaries: state.sessionSummaries, assistant: nextAssistant });
+  set({ outbox, taskRows, sessions: state.sessions, sessionSummaries: state.sessionSummaries, agentSummaries: state.agentSummaries, assistant: nextAssistant });
 }
 
 // A deleted conversation leaves the list right away; the hub's next sessions push agrees (docs/protocol/protocol.md DELETE /sessions).
@@ -2893,7 +2938,13 @@ function publishTodoCache(patch: Partial<State>) {
 
 function directConversationIds(todo: Todo): Set<string> {
   const ids = new Set<string>();
-  for (const value of [todo.origin, todo.conversation_id, todo.supervision?.supervisor]) {
+  for (const value of [
+    todo.origin,
+    todo.conversation_id,
+    todo.supervision?.supervisor,
+    todo.effective_direction_id,
+    todo.direction_id,
+  ]) {
     const id = value?.trim();
     if (id) ids.add(id);
   }
@@ -3710,6 +3761,7 @@ export function reset() {
     machines: [],
     sessions: {},
   sessionSummaries: [],
+  agentSummaries: [],
   sessionCounts: null,
     countsViews: {},
     taskRows: {},

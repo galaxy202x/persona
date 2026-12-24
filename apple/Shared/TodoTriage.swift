@@ -143,8 +143,9 @@ nonisolated enum TodoTriageLogic {
     }
 
     static func agentsStatus(_ todo: TodoItem, lookup: TodosLogic.SessionLookup?, view: TodoSummary? = nil) -> AgentsStatus {
-        if todo.failedToStart(view: view) { return .failed }
-        if todo.effectiveDoneAt(view: view) != nil { return .done }
+        if todo.isSuperseded(view: view) { return .done }
+        if todo.failedToStart(view: view, lookup: lookup) { return .failed }
+        if todo.effectiveDoneAt(view: view, lookup: lookup) != nil { return .done }
         let active = todo.activeAgents
         if active.isEmpty {
             if !todo.isCancelled, let step = view?.activeStepTaskState {
@@ -268,7 +269,7 @@ nonisolated enum TodoTriageLogic {
                        superseded: Bool = false, calendar: Calendar = .current, view: TodoSummary? = nil) -> TodoTriage {
         let last = lastActivity(todo, lookup: lookup, restoredAt: restoredAt)
         let status = agentsStatus(todo, lookup: lookup, view: view)
-        let completedAt = todo.effectiveDoneAt(view: view)
+        let completedAt = todo.effectiveDoneAt(view: view, lookup: lookup)
         // Seen files an unsupervised finished turn (#5707), never a task that still needs acceptance (#5732).
         // Acceptance and ordinary closure are already Done; a fresh reported concern leaves Just finished once seen.
         let seen = { (at: Date) in todo.seenAt.map { $0 >= at } ?? false }
@@ -280,9 +281,9 @@ nonisolated enum TodoTriageLogic {
         func at(_ s: TodoSection, _ r: TodoTriageRule) -> TodoTriage { TodoTriage(section: s, rule: r, last: last) }
 
         if todo.isCancelled { return at(.cancelled, .cancelled) }
-        if status == .failed || view?.isSuperseded == true {
+        if status == .failed || todo.isSuperseded(view: view) {
             // the same piece of work is covered by a related active or finished to-do (`supersededFailedStarts`): history, nothing to retry
-            if superseded || view?.isSuperseded == true { return at(.done, .superseded) }
+            if superseded || todo.isSuperseded(view: view) { return at(.done, .superseded) }
             if now.timeIntervalSince(last) < shelveAfter { return at(.waiting, .failedStart) }
             return concern ? at(.other, .rest) : at(.done, .failedStart)
         }
@@ -347,7 +348,7 @@ nonisolated enum TodoTriageLogic {
     /// it (done: for a failed start the hub clears its start error, so it moves to Just finished); unticking a closed
     /// one reopens it.
     static func checksAsOpen(_ todo: TodoItem, _ t: TodoTriage?, view: TodoSummary? = nil) -> Bool {
-        if view?.isSuperseded == true { return false }
+        if todo.isSuperseded(view: view) { return false }
         if todo.failedToStart(view: view), t?.section == .done { return false }
         if todo.effectiveDoneAt(view: view) == nil { return true }
         return todo.failedToStart(view: view) && t?.rule == .failedStart && t?.section == .waiting
@@ -358,8 +359,8 @@ nonisolated enum TodoTriageLogic {
     /// have superseded it) and `lookup` read.
     static func checksAsOpen(_ todo: TodoItem, among all: () -> [TodoItem], lookup: () -> TodosLogic.SessionLookup?,
                              now: Date, calendar: Calendar = .current, views: [String: TodoSummary] = [:]) -> Bool {
-        if views[todo.id]?.isSuperseded == true { return false }
         let view = views[todo.id]
+        if todo.isSuperseded(view: view) { return false }
         guard todo.failedToStart(view: view) else { return todo.effectiveDoneAt(view: view) == nil }
         let t = triage(todo, lookup: lookup(), now: now,
                        superseded: supersededFailedStarts(all(), now: now, views: views).contains(todo.id),
@@ -477,7 +478,7 @@ nonisolated enum TodoTriageLogic {
     }
 
     private static func isFailedStartForSupersede(_ td: TodoItem, view: TodoSummary?) -> Bool {
-        td.failedToStart(view: view) || view?.isSuperseded == true
+        td.failedToStart(view: view) || td.isSuperseded(view: view)
     }
 
     private static func isFinishedReplacement(_ td: TodoItem, view: TodoSummary?) -> Bool {
@@ -601,7 +602,7 @@ nonisolated enum TodoTriageLogic {
     static func supersededFailedStarts(_ todos: [TodoItem], now: Date? = nil,
                                        views: [String: TodoSummary] = [:]) -> Set<String> {
         var out = Set(supersededFailedStartTargets(todos, now: now, views: views).keys)
-        for td in todos where !isCancelledForSupersede(td, view: views[td.id]) && views[td.id]?.isSuperseded == true {
+        for td in todos where !isCancelledForSupersede(td, view: views[td.id]) && td.isSuperseded(view: views[td.id]) {
             out.insert(td.id)
         }
         return out
@@ -650,7 +651,7 @@ nonisolated enum TodoTriageLogic {
         let superseded: Set<String>
         if let known {
             var merged = known
-            for td in list where !isCancelledForSupersede(td, view: views[td.id]) && views[td.id]?.isSuperseded == true {
+            for td in list where !isCancelledForSupersede(td, view: views[td.id]) && td.isSuperseded(view: views[td.id]) {
                 merged.insert(td.id)
             }
             superseded = merged

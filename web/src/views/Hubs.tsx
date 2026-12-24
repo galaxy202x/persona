@@ -362,6 +362,8 @@ export function HubListView({
           </Button>
         }
         footer={t("hubs.group_footer")}
+        collapsible
+        reveal={rows.some((h) => h.url !== current) || switchingUrl !== null || removingUrls.length > 0}
       >
         {actionError ? <p role="alert" className="px-4 py-2 text-submeta text-red">{actionError}</p> : null}
         {rows.length === 0 && <Row label={hostOf(current)} hint={t("hubs.this_hub")} />}

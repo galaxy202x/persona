@@ -69,3 +69,9 @@ func QuoteUntrusted(s string) string {
 	out := strings.TrimSuffix(b.String(), "\n")
 	return strings.NewReplacer("<", `\u003c`, ">", `\u003e`).Replace(out)
 }
+
+// ContextItem is ContextBody of one item in a context block: its later lines are indented under it, so a text cannot
+// pass for an item of its own (a "\n2. Chose: …" line).
+func ContextItem(s string) string {
+	return strings.ReplaceAll(strings.TrimSpace(ContextBody(s)), "\n", "\n      ")
+}

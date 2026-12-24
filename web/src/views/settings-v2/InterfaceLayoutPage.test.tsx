@@ -501,11 +501,11 @@ describe("InterfaceLayout composition-root reconciliation & pure model", () => {
       "core/navigation.conversation-direction-todos": "pinned",
       "core/navigation.conversation-direction-details": "pinned",
       "core/navigation.conversation-row-todo-tag": "pinned",
-      "core/navigation.conversation-row-machine": "pinned",
+      "core/navigation.conversation-row-machine": "hidden",
       "core/navigation.conversation-row-origin": "pinned",
       "core/navigation.conversation-row-timestamp": "pinned",
       "core/navigation.conversation-row-secondary-hints": "pinned",
-      "core/navigation.conversation-row-direction-badge": "hidden",
+      "core/navigation.conversation-row-direction-badge": "pinned",
     });
     const hoverCardRegion = WORKBENCH_REGIONS.find((r) => r.id === "core/navigation.sidebar-hover-card")!;
     expect(hoverCardRegion.items.filter((i) => !i.hostProtected).map((i) => [i.id, i.defaultVisibility])).toEqual([
@@ -2433,15 +2433,17 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     // The leader timeline retirement (#35466) leaves 13 default-hidden controls; the
     // task outcomes settings row and core/message.background-activity (default hidden =
     // folded, #36137) each add one, core/message.add-to-outline (#38708) adds one,
-    // and core/files.touched-only, the chat header tag group, core/agents.row-select and draft preview each add one.
-    expect(hiddenToggle.querySelector('[data-testid="uil-hud-hidden-count"]')?.textContent).toBe("20");
+    // core/files.touched-only, the chat header tag group, core/agents.row-select and draft preview each add one,
+    // and graduating core/agents.launch-bar (#40162) lowers its 3 secondary options to hidden by default.
+    expect(hiddenToggle.querySelector('[data-testid="uil-hud-hidden-count"]')?.textContent).toBe("23");
     expect(host.querySelector('[data-vis-btn="core/conversation.new-segment:more"]')?.getAttribute("aria-pressed")).toBe("true");
     // Auto Rename, the row direction badge, the direction view switcher, inbox hand-off images, Keep in Unread, and Select are all opt-in.
     expect(host.querySelector('[data-vis-btn="core/agents.row-promote-unread:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector('[data-vis-btn="core/agents.row-select:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector('[data-vis-btn="core/inbox.handoff-images:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector('[data-vis-btn="core/conversation.auto-rename:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
-    expect(host.querySelector('[data-vis-btn="core/navigation.conversation-row-direction-badge:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('[data-vis-btn="core/navigation.conversation-row-machine:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('[data-vis-btn="core/navigation.conversation-row-direction-badge:pinned"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector('[data-vis-btn="core/composer.follow-up-mode:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector('[data-vis-btn="core/composer.draft-preview:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector('[data-vis-btn="core/conversation.direction-handoff:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
@@ -3318,11 +3320,11 @@ describe("InterfaceLayoutPage runtime behavior", () => {
               webEntry("core/navigation.conversation-direction-todos", "pinned"),
               webEntry("core/navigation.conversation-direction-details", "pinned"),
               webEntry("core/navigation.conversation-row-todo-tag", "pinned"),
-              webEntry("core/navigation.conversation-row-machine", "pinned"),
+              webEntry("core/navigation.conversation-row-machine", "hidden"),
               webEntry("core/navigation.conversation-row-origin", "pinned"),
               webEntry("core/navigation.conversation-row-timestamp", "pinned"),
               webEntry("core/navigation.conversation-row-secondary-hints", "pinned"),
-              webEntry("core/navigation.conversation-row-direction-badge", "hidden"),
+              webEntry("core/navigation.conversation-row-direction-badge", "pinned"),
             ],
           },
           {
@@ -3372,7 +3374,7 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     });
     await flush(12);
 
-    // 1. All 11 new sidebar-conversations elements render in the 1:1 sidebar preview.
+    // 1. All 11 default-pinned sidebar-conversations elements render in the 1:1 sidebar preview.
     for (const id of [
       "core/navigation.conversation-pinned-section",
       "core/navigation.conversation-tag-groups",
@@ -3381,25 +3383,25 @@ describe("InterfaceLayoutPage runtime behavior", () => {
       "core/navigation.conversation-direction-todos",
       "core/navigation.conversation-direction-details",
       "core/navigation.conversation-row-todo-tag",
-      "core/navigation.conversation-row-machine",
+      "core/navigation.conversation-row-direction-badge",
       "core/navigation.conversation-row-origin",
       "core/navigation.conversation-row-timestamp",
       "core/navigation.conversation-row-secondary-hints",
     ]) {
       expect(host.querySelector(`[data-ui-placement="${id}"]`), `preview renders ${id}`).not.toBeNull();
     }
-    // Direction badge defaults hidden and stays absent from the 1:1 preview until Show hidden or explicit opt-in.
-    expect(host.querySelector('[data-ui-placement="core/navigation.conversation-row-direction-badge"]')).toBeNull();
+    // Machine badge defaults hidden and stays absent from the 1:1 preview until Show hidden or explicit opt-in.
+    expect(host.querySelector('[data-ui-placement="core/navigation.conversation-row-machine"]')).toBeNull();
     const showHiddenBtn = host.querySelector<HTMLButtonElement>('[data-testid="uil-show-hidden-toggle"]')!;
     expect(showHiddenBtn).not.toBeNull();
     await act(async () => showHiddenBtn.click());
     await flush();
-    const ghostDirBadge = host.querySelector<HTMLButtonElement>('[data-ui-placement="core/navigation.conversation-row-direction-badge"]')!;
-    expect(ghostDirBadge).not.toBeNull();
-    expect(ghostDirBadge.dataset.uiGhost).toBe("true");
-    await act(async () => ghostDirBadge.click());
+    const ghostMachineBadge = host.querySelector<HTMLButtonElement>('[data-ui-placement="core/navigation.conversation-row-machine"]')!;
+    expect(ghostMachineBadge).not.toBeNull();
+    expect(ghostMachineBadge.dataset.uiGhost).toBe("true");
+    await act(async () => ghostMachineBadge.click());
     await flush();
-    expect(host.querySelector<HTMLElement>('[data-ui-placement="core/navigation.conversation-row-direction-badge"]')?.dataset.uiFocused).toBe("true");
+    expect(host.querySelector<HTMLElement>('[data-ui-placement="core/navigation.conversation-row-machine"]')?.dataset.uiFocused).toBe("true");
     await act(async () => showHiddenBtn.click());
     await flush();
 

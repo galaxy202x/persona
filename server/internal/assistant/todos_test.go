@@ -15,8 +15,14 @@ import (
 	"testing"
 	"time"
 
+	"net/http/httptest"
+	"os"
+
 	"github.com/jackc/pgx/v5"
+	"github.com/nwverse/persona/server/internal/assistant/todo/statestore"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/db/dbtest"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -936,5 +942,165 @@ func TestColdTodoProgressView(t *testing.T) {
 	read("working").Evidence[0] = "changed"
 	if todoNow(s, "history").Supervision.Progress.Evidence[0] != "reference" || read(i18n.T(i18n.Langs[0], codexRouteNoticeKey)) != nil {
 		t.Fatal("progress evidence aliased or route notice exposed")
+	}
+}
+
+// After a normal restart a project to-do done more than 7 days ago keeps its notes out of memory
+// (cold history). Get, list and both handover exports must still read it, with the notes from the database. Synthetic data only.
+func TestProjectTodoColdHistoryAfterRestart(t *testing.T) {
+	ctx := context.Background()
+	base := os.Getenv("PERSONA_TEST_DATABASE_URL")
+	if base == "" {
+		t.Skip("PERSONA_TEST_DATABASE_URL not set")
+	}
+	own, drop, err := dbtest.Own(ctx, base)
+	if err != nil || own == base {
+		t.Skipf("needs a role that can create databases: %v", err)
+	}
+	t.Cleanup(drop)
+	d, err := db.Open(ctx, own, db.ManagerSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+	d.UseTodoState(statestore.Machine{})
+	d.SetProjectTodoNotesKey([]byte("fictitious-isolated-test-key-not-a-secret"))
+	const mgr = "mgr-synth"
+	f := newFakeHub()
+	start := func() *Service {
+		s := newServiceOn(t, f, d)
+		s.id = mgr
+		if _, err := s.loadTodoInventory(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := start()
+	sc, _ := d.CreateProjectTodoScope(ctx, "proj-synth", "ns-synth", mgr, "owner-synth")
+	_, wtok, _ := d.IssueProjectTodoCredential(ctx, sc.ID, db.ProjectTodoWriter, "o")
+	_, rtok, _ := d.IssueProjectTodoCredential(ctx, sc.ID, db.ProjectTodoReader, "o")
+	fr := db.FreezeRecord{FSha: db.Sha256Hex([]byte("l")), Entries: map[string]db.FreezeEntry{"1": {Sha: db.Sha256Hex([]byte("e")), State: "resolved"}}, A: []int{}, X: []int{}, O: []int{1}}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err = d.FreezeProjectTodoScope(ctx, sc.ID, fr, db.ScopeSplitDigest(fr.A, fr.X, fr.O), "o")
+	must(err)
+	seal := db.SealRecord{IdentityTail: db.Sha256Hex([]byte("i")), LocatorTail: db.Sha256Hex([]byte("l")), EvidenceListSha: db.EvidenceListDigest(nil), Floor: 1}
+	v, err := d.VerifyProjectTodoScope(ctx, sc.ID, nil, seal, nil, "o")
+	must(err)
+	must(d.ApproveProjectTodoVerification(ctx, sc.ID, v.Seq, db.Sha256Hex([]byte("r")), "o"))
+	must(d.EnableProjectTodoScope(ctx, sc.ID, nil, fr.FSha, seal, nil, "o"))
+	must(d.OpenProjectTodoDelivery(ctx, sc.ID, db.Sha256Hex([]byte("e")), "o"))
+	sc, _ = d.ProjectTodoScopeByID(ctx, sc.ID)
+	look := func(tok string) db.ProjectTodoPrincipal {
+		p, _, _ := d.LookupProjectTodoCredential(ctx, db.Sha256Hex([]byte(tok)), mgr)
+		return p
+	}
+	w, r := look(wtok), look(rtok)
+	do := func(s *Service, p *db.ProjectTodoPrincipal, method, path, body string) (int, map[string]any) {
+		t.Helper()
+		var req *http.Request
+		if p != nil {
+			req = httptest.NewRequest(method, "/api/v1/project-todos/"+sc.ActiveBinding+path, strings.NewReader(body))
+			req.Header.Set(assistantwire.RoleHeader, assistantwire.ProjectTodoRole)
+			req.Header.Set(assistantwire.ProjectTodoCredentialHeader, p.CredentialID)
+			req.Header.Set(assistantwire.ProjectTodoGenerationHeader, fmt.Sprint(p.Generation))
+			req.Header.Set(assistantwire.ProjectTodoRoleHeader, p.Role)
+			req.Header.Set(assistantwire.ProjectTodoBindingHeader, p.BindingID)
+			req.Header.Set(assistantwire.ProjectTodoManagerHeader, p.ManagerID)
+		} else {
+			req = httptest.NewRequest(method, "/api/v1/project-todos-admin/scopes/"+sc.ID+path, strings.NewReader(body))
+			req.Header.Set(assistantwire.RoleHeader, "full")
+		}
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+	const notes = "cold history synthetic notes"
+	code, out := do(s, &w, "POST", "/todos", fmt.Sprintf(`{"op_id":"00000000-0000-4000-8000-000000000001","generation":%d,"source_type":"ledger-issue","source_id":"11","origin_ref":"%s","title":"eleven","notes":%q}`, sc.Generation, db.Sha256Hex([]byte("b")), notes))
+	if code != 200 {
+		t.Fatalf("create: %d %v", code, out)
+	}
+	res := out["op"].(map[string]any)["result"].(map[string]any)
+	id, inst := res["todo_id"].(string), res["instance_ref"].(string)
+	if code, out = do(s, &w, "PATCH", "/todos/"+id, fmt.Sprintf(`{"op_id":"00000000-0000-4000-8000-000000000002","generation":%d,"source_key":"ledger-issue:11","instance_id":"%s","base_version":1,"set":{"status":"done","title":"eleven done"}}`, sc.Generation, inst)); code != 200 {
+		t.Fatalf("done: %d %v", code, out)
+	}
+	// The category refresh only logs its failures, so a run of it is never taken as fulfilled.
+	pre, _ := d.ProjectTodoIntegrity(ctx, sc.ID)
+	refresh := ""
+	for _, it := range pre {
+		if it.Kind == "category_refresh" {
+			refresh = it.State
+		}
+	}
+	if refresh != "manual" {
+		t.Fatalf("category refresh after a retitling completion: %q, want manual", refresh)
+	}
+	must(d.Transaction(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE todos SET done_at = now() - interval '8 days', updated_at = now() - interval '8 days' WHERE id = $1`, id)
+		return err
+	}))
+	s2 := start() // the restart
+	if mem, ok := s2.todoNow(id); !ok || mem.Notes != "" || !s2.todos.history.Cold(id) {
+		t.Fatalf("precondition: the restarted book keeps it as cold history (notes %q, cold %v)", mem.Notes, s2.todos.history.Cold(id))
+	}
+	if code, out = do(s2, &w, "GET", "/todos/"+id, ""); code != 200 || out["notes"] != notes || out["status"] != "done" {
+		t.Fatalf("get after restart: %d %v", code, out)
+	}
+	if code, out = do(s2, &r, "GET", "/todos", ""); code != 200 || out["count"].(float64) != 1 || out["members"].([]any)[0].(map[string]any)["notes"] != notes {
+		t.Fatalf("list after restart: %d %v", code, out)
+	}
+	_, err = d.StopProjectTodoScope(ctx, sc.ID, "o", "")
+	must(err)
+	sc, _ = d.ProjectTodoScopeByID(ctx, sc.ID)
+	fd := db.Sha256Hex([]byte("fd-1-1"))
+	_, err = d.RegisterFinalization(ctx, sc.ID, db.Finalization{Round: 1, Attempt: 1, Digest: fd, PrevSha: db.FinalizeGenesis(sc.Digest), AttemptID: db.AttemptID(sc.Digest, 1, 1, fd)}, "p")
+	must(err)
+	items, _ := d.ProjectTodoIntegrity(ctx, sc.ID)
+	for _, it := range items {
+		must(d.DecideProjectTodoIntegrity(ctx, sc.ID, it.Item, "no_action", "", "o"))
+	}
+	entryNotes := func(out map[string]any) any {
+		for _, e := range out["entries"].([]any) {
+			if e.(map[string]any)["key"] == "ledger-issue:11" {
+				return e.(map[string]any)["notes_full"]
+			}
+		}
+		return nil
+	}
+	code, out = do(s2, nil, "POST", "/handover-export", `{"kind":"E1"}`)
+	if code != 200 || entryNotes(out) != notes {
+		t.Fatalf("first export after restart: %d %v", code, out)
+	}
+	must(d.MarkProjectTodoStopped(ctx, sc.ID, out["export_digest"].(string), "o"))
+	if code, out = do(s2, nil, "POST", "/handover-export", `{"kind":"E2"}`); code != 200 || entryNotes(out) != notes {
+		t.Fatalf("final export after restart: %d %v", code, out)
+	}
+	if row, _ := d.GetTodo(ctx, id); row.Notes != notes {
+		t.Fatalf("stored notes changed: %q", row.Notes)
+	}
+	// While a catch-up claim is held, the owner's ordinary edit and delete get 409 catchup_in_progress.
+	e2 := out
+	ap, err := d.RegisterApproval(ctx, sc.ID, db.Approval{K: 1, R: 1, FinalizeDigest: fd, E2Digest: e2["export_digest"].(string),
+		FactsDigest: e2["facts_digest"].(string), PrevApproval: db.ApprovalGenesis(sc.Digest), PlanDigest: db.Sha256Hex([]byte("plan"))}, "o")
+	must(err)
+	epoch, err := d.AcquireReleaseOwnership(ctx, sc.ID, "catchup-synth")
+	must(err)
+	_, err = d.OpenCatchupClaim(ctx, sc.ID, db.ClaimOpen{OwnerID: "catchup-synth", Epoch: epoch, Mode: db.CatchupWrite, ApprovalDigest: ap.Digest,
+		PlanDigest: ap.PlanDigest, Item: 1})
+	must(err)
+	for _, req := range []*http.Request{httptest.NewRequest("PATCH", "/api/v1/todos/"+id, strings.NewReader(`{"title":"owner edit"}`)),
+		httptest.NewRequest("DELETE", "/api/v1/todos/"+id, nil)} {
+		rec := httptest.NewRecorder()
+		s2.ServeHTTP(rec, req)
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"catchup_in_progress"`) {
+			t.Fatalf("%s under a claim: %d %s", req.Method, rec.Code, rec.Body)
+		}
 	}
 }

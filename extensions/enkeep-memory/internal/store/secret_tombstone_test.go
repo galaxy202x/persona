@@ -138,3 +138,32 @@ func TestV07SecretRedactionTombstoneAndPreIngest(t *testing.T) {
 		t.Fatalf("new quote was not redacted before sidecar write: %q", gotNew)
 	}
 }
+
+// The payload sweep covers every workflow structure field, not only the flat texts.
+func TestSecretSweepCoversWorkflowStructure(t *testing.T) {
+	leak := "webhook endpoint https://example.invalid/hooks/v2/" +
+		"aB9kLm2Pq7Rs4Tu8Vw1Xy3Za6Bc0De5Fg9Hi2Jk4Mn7Op1Qr6St8Uv2Wx5Yz0Ab3Cd7Ef9Gh1Ij4Kl6Mn8OpQr" + " configured"
+	for name, set := range map[string]func(*entry.Entry){
+		"task_hint":     func(e *entry.Entry) { e.TaskHint = leak },
+		"steps":         func(e *entry.Entry) { e.Steps = []string{"prepare the catalog", leak} },
+		"anti_patterns": func(e *entry.Entry) { e.AntiPatterns = []string{leak} },
+		"exit_criteria": func(e *entry.Entry) { e.ExitCriteria = leak },
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, err := Open(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			e := &entry.Entry{ID: "e-flow", Facet: entry.Workflow, Status: entry.Stable, Text: "Move the fictional library catalog"}
+			set(e)
+			st.S.Entries[e.ID] = e
+			rep, err := st.RedactExistingSecrets(time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rep.EntryPayloadHits != 1 {
+				t.Fatalf("payload hits = %d, want 1", rep.EntryPayloadHits)
+			}
+		})
+	}
+}

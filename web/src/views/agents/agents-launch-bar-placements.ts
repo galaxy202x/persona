@@ -40,9 +40,9 @@ export const AGENTS_LAUNCH_BAR_DEFAULTS: Readonly<Record<AgentsLaunchBarEntryID,
   [AGENTS_LAUNCH_WORKSPACE]: "pinned",
   [AGENTS_LAUNCH_EMPTY_START]: "pinned",
   [AGENTS_LAUNCH_RECENT_SETUPS]: "pinned",
-  [AGENTS_LAUNCH_WORKTREE]: "more",
-  [AGENTS_LAUNCH_COMPARE_RUNS]: "more",
-  [AGENTS_LAUNCH_ENGINE_HOST]: "more",
+  [AGENTS_LAUNCH_WORKTREE]: "hidden",
+  [AGENTS_LAUNCH_COMPARE_RUNS]: "hidden",
+  [AGENTS_LAUNCH_ENGINE_HOST]: "hidden",
 };
 
 export const agentsLaunchBarPlacementBinding = {

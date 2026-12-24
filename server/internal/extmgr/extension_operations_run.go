@@ -218,12 +218,12 @@ func (h *Manager) installOp(ctx context.Context, op *extOp, upgrade, previewID, 
 // synchronous one is the one it always was.
 func (h *Manager) uninstallOp(w http.ResponseWriter, r *http.Request, id string, o uninstallOptions, async bool) {
 	ps := h.extensions
-	p := ps.reg.Get(id)
+	p := ps.reg.Snapshot(id)
 	if p == nil {
 		h.uninstallPack(w, r, id, o) // its 404
 		return
 	}
-	op := h.startOpWith(opUninstall, id, opActor(r, o.actor), h.requestLang(r), extension.FromMarket(p.Record.Origin) != "", func(op *extOp) {
+	op := h.startOpWith(opUninstall, id, opActor(r, o.actor), h.requestLang(r), deviceCanUninstall(p), func(op *extOp) {
 		op.retry = func() (*extOp, error) {
 			bg := r.Clone(context.WithoutCancel(r.Context()))
 			rec := &opRecorder{header: http.Header{}, status: http.StatusOK}

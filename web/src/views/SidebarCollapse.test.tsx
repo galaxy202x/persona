@@ -599,8 +599,8 @@ describe("the main conversation: Persona chats' first row, pinned (the owner, 20
     expect(rows.slice(1).some((a) => a.textContent?.includes("整理周报"))).toBe(true);
     // the pages come before it
     expect(host.querySelector('a[href="/overview"]')!.compareDocumentPosition(mainRow()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // a row: its name, then its pending count, in its name too
-    expect(mainRow().textContent).toBe("主对话2");
+    // a row: its name, then its pending count (direction hint with conversation trees enabled by default), in its name too
+    expect(mainRow().textContent).toBe(`主对话${t("sidebar.leader_needs_you", { count: 2 })}`);
     expect(mainRow().getAttribute("data-main-waiting")).toBe("2");
     expect(mainRow().getAttribute("aria-label")).toBe(t("sidebar.main_waiting_badge_title", { count: 2 }));
     expect(mainRow().title).toContain("主对话");

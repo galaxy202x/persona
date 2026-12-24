@@ -93,10 +93,3 @@ func (s *Service) classifyNotifyAlert(ctx context.Context, machine, session, raw
 func (s *Service) evaluatePhoneNotifyGate(ctx context.Context, machine, session, space, rawLevel, ownerQuote string, now time.Time) (allow bool, heldReason string, decision notifyGateDecision) {
 	return s.notifyGate().Reserving().EvaluatePhoneNotify(ctx, machine, session, space, rawLevel, ownerQuote, now)
 }
-
-// phoneNotifyHeldText is a held phone_notify's answer (notifygate.HeldText), as fleet_tools.go calls it.
-var phoneNotifyHeldText = notifygate.HeldText
-
-// augmentPhoneNotifyTools adds the gate's arguments to phone_notify's schema (notifygate.AugmentPhoneNotifyTools), as
-// fleet_tools.go calls it.
-var augmentPhoneNotifyTools = notifygate.AugmentPhoneNotifyTools

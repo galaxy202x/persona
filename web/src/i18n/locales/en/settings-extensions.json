@@ -80,6 +80,7 @@
   "source_flows_title": "Where its updates go",
   "source_flows_hint": "These to-dos and directions receive updates from this extension. Open one to change what it sends.",
   "market_installed_footer": "This extension came from a market. After removing it, you can install it again from the market.",
+  "local_installed_footer": "Uninstalling stops and removes this locally installed extension. To use it again later, install it again from its original source.",
   "uninstall": "Uninstall",
   "disable_dependents_title": "Turn off “{name}” and the extensions that depend on it?",
   "disable_all": "Turn off all",

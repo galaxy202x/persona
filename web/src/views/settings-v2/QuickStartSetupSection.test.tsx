@@ -464,7 +464,7 @@ describe("QuickStartSetupSection", () => {
     expect(host.querySelector('[data-onboarding-step="computer"] [data-onboarding-step-hint]')).not.toBeNull();
     expect(host.querySelector('[data-onboarding-step="model"] [data-onboarding-step-hint]')).toBeNull();
 
-    const toggle = host.querySelector<HTMLButtonElement>('[data-testid="quickstart-advanced-toggle"]');
+    const toggle = host.querySelector<HTMLButtonElement>('[data-testid="quickstart-advanced-toggle"]')!;
     expect(toggle).not.toBeNull();
     expect(toggle?.getAttribute("aria-expanded")).toBe("false");
     expect(host.querySelector("[data-quickstart-matrix]")).toBeNull();
@@ -504,6 +504,17 @@ describe("QuickStartSetupSection", () => {
     await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="preset-undo"]')!.click());
     await flush();
     expect(host.querySelector("[data-preset-applied]")).toBeNull();
+
+    // The same header folds both optional blocks away again without losing the guide.
+    await act(async () => toggle.click());
+    await flush();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    // Lazy content stays mounted during the existing closing transition, then leaves the DOM.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 500)); });
+    await flush();
+    expect(host.querySelector("[data-quickstart-matrix]")).toBeNull();
+    expect(host.querySelector("[data-quickstart-presets]")).toBeNull();
+    expect(host.querySelector('[data-onboarding-step="computer"]')?.getAttribute("aria-current")).toBe("step");
   });
 
   it("shows onboarding load errors with retry without rendering blank and keeps read-only hints outside the fold", async () => {
@@ -551,7 +562,11 @@ describe("QuickStartSetupSection", () => {
     expect(host.querySelector("[data-quickstart-presets]")).toBeNull();
   });
 
-  it.each(["en", "zh-Hans", "ja"])("localizes the collapsed advanced header and preset summary in %s", async (lang) => {
+  it.each([
+    { lang: "en", copy: enQuickStart, openWhenNeeded: /Open when needed/, jargon: /\bhub\b|coding tool|capability readiness/i },
+    { lang: "zh-Hans", copy: zhQuickStart, openWhenNeeded: /需要时再展开/, jargon: /中枢|能力就绪/ },
+    { lang: "ja", copy: jaQuickStart, openWhenNeeded: /必要な時に開きます/, jargon: /ハブ|機能の準備状況|\bPC\b/ },
+  ])("uses plain guided steps and explains the advanced fold in $lang", async ({ lang, copy, openWhenNeeded, jargon }) => {
     await initI18n(lang);
     const changes = [
       { key: "assistant.readonly_mode", before: { kind: "text", text: "prompt" }, after: { kind: "text", text: "sandbox" } },
@@ -560,22 +575,40 @@ describe("QuickStartSetupSection", () => {
       const p = new URL(String(input), "http://localhost").pathname;
       if (p.endsWith("/onboard-presets")) return json(CATALOG);
       if (p.endsWith("/capability-matrix")) return json(MATRIX_MIXED);
-      if (p.endsWith("/onboarding")) return json(onboardingReply("in_progress", "computer"));
+      if (p.endsWith("/onboarding")) return json(onboardingReply("in_progress", "claude", { computer: "completed" }));
       if (p.endsWith("/onboard-presets/preview")) return json({ preset: CATALOG.presets[3], changes });
       return json({}, 404);
     }));
 
     await act(async () => root.render(<QuickStartSetupSection manager="assistant-a" onIntegrations={() => {}} />));
     await flush();
+    expect(host.textContent).toContain(copy.title);
+    const currentStep = host.querySelector('[data-onboarding-step="claude"]');
+    expect(currentStep?.getAttribute("aria-current")).toBe("step");
+    expect(currentStep?.textContent).toContain(copy.onboarding_step_claude_title);
+    expect(currentStep?.querySelector("[data-onboarding-step-hint]")?.textContent).toBe(copy.onboarding_step_claude_hint);
+
     const toggle = host.querySelector<HTMLButtonElement>('[data-testid="quickstart-advanced-toggle"]')!;
-    expect(toggle.textContent?.trim().length).toBeGreaterThan(0);
+    expect(copy.advanced_hint).toMatch(openWhenNeeded);
+    expect(toggle.textContent).toContain(copy.advanced_hint);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
     await act(async () => toggle.click());
     await flush();
+
+    const matrix = host.querySelector("[data-quickstart-matrix]");
+    expect(matrix?.textContent).toContain(copy.matrix_title);
+    expect(matrix?.textContent).toContain(copy.matrix_hint);
+    const serverRow = host.querySelector('[data-capability-row="hub"]');
+    expect(serverRow?.textContent).toContain(copy.cap_hub);
+    expect(serverRow?.textContent).toContain(copy.reason_hub_offline);
+    expect(serverRow?.textContent).toContain(copy.action_reconnect_hub);
+
     await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="read_only"]')!.click());
     await flush();
     const summary = host.querySelector("[data-preset-preview-summary]")?.textContent ?? "";
     expect(summary.length).toBeGreaterThan(0);
     expect(summary).not.toContain("{");
+    expect(host.textContent).not.toMatch(jargon);
   });
 
   // The preview promises undo only where the applied banner can carry one (docs/design/PRINCIPLES.md, "User control":

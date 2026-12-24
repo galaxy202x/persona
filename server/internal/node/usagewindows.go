@@ -166,6 +166,9 @@ func (n *Node) refreshUsageWindowsMode(ctx context.Context, mode orchestrator.Re
 	claudeDirs := n.usageWindowClaudeDirs()
 	found := n.collectUsageWindowsWithClaudeDirs(now(), homes, claudeDirs)
 	maps.Copy(found, n.collectLocalUsageFiles(ctx, now()))
+	if n.driverRegistry != nil && n.runtimes != nil {
+		maps.Copy(found, orchestrator.CollectDriverUsage(ctx, n.driverRegistry, n.runtimes.launchers(), disabledProviders, now()))
+	}
 	collectCodexAppUsage(ctx, n.usageWin.codexCLI, homes, found)
 	probeUpdates := n.collectClaudeCLIUsage(ctx, claudeDirs, prevClaudeProbes, found)
 	agyUpdates := n.collectAgyWrapperUsage(ctx, prevAgyProbes, prevAccounts, found, mode == orchestrator.Manual)
@@ -262,7 +265,6 @@ func (n *Node) usageSnapshot() proto.UsageSnapshot {
 	n.filterAgyProfileUsage(view)
 	return formatUsageSnapshot(view, at)
 }
-
 func formatUsageSnapshot(view map[string]proto.UsageNodeAccount, at time.Time) proto.UsageSnapshot {
 	return usagequota.FormatSnapshot(view, at, claudeUsageNow().UTC())
 }
@@ -411,7 +413,6 @@ func (n *Node) runtimeUsageWindows(h *runtimeConn, params json.RawMessage, now t
 	}
 	n.persistUsageWindows()
 }
-
 func (n *Node) readableUsageCodexHomes(homes []string) []string {
 	if n.codices == nil || len(homes) == 0 {
 		return homes
@@ -516,7 +517,6 @@ func (n *Node) usageCodexHomes() []string {
 }
 
 func codexUsageKey(value string) string { return usagequota.HashKey(value) }
-
 func codexUsageAccountIn(home string, now time.Time, pass *codexListPass) (proto.UsageAccount, bool) {
 	list, ok := rolloutsIn(home, pass)
 	if !ok {

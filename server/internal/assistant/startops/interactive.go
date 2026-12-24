@@ -1,8 +1,10 @@
 package startops
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 type InteractiveStore interface {
@@ -132,6 +135,14 @@ func ReadTurn(w http.ResponseWriter, r *http.Request, st InteractiveStore, reply
 	reply(w, row, http.StatusOK)
 }
 
+// WriteTurnJSON writes the current receipt with caching disabled.
+func WriteTurnJSON(w http.ResponseWriter, status int, reply any) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	apierr.WriteJSON(w, reply)
+}
+
 // TurnReceiptTarget reads only the existing destination. Polling a receipt should
 // not decode the prompt or images, or invent an ID for a new conversation.
 func TurnReceiptTarget(row *db.AssistantTurn) *assistantwire.SessionRef {
@@ -155,18 +166,47 @@ func TurnReceiptTarget(row *db.AssistantTurn) *assistantwire.SessionRef {
 	return nil
 }
 
+// TurnTargetMachine selects the computer whose name belongs in the error receipt.
+func TurnTargetMachine(handoffMain, startMain bool, handoffSessionMachine, workspaceMachine, startMachine, mainRouteMachine, defaultMachine string) string {
+	switch {
+	case handoffMain:
+		return mainRouteMachine
+	case startMain:
+		return defaultMachine
+	default:
+		return cmp.Or(handoffSessionMachine, workspaceMachine, startMachine, defaultMachine)
+	}
+}
+
+// TurnErrorBody keeps local validation copy and node failure details in a stored receipt.
+func TurnErrorBody(lang i18n.Lang, machine string, explicitStatus int, err error) map[string]any {
+	if explicitStatus > 0 {
+		return apierr.CallStatusBodyFor(lang, machine, explicitStatus, err)
+	}
+	var msg *i18n.Message
+	var re *rpc.Error
+	if errors.As(err, &msg) && !errors.As(err, &re) && apierr.NodeCode(err) == "internal" {
+		return apierr.LocalizedBody(http.StatusConflict, "conflict", err, lang)
+	}
+	return apierr.CallBodyFor(lang, machine, err)
+}
+
 // Only retry the receipt write. A lost acknowledgement never re-enters the launcher.
-func SettleTurn(ctx context.Context, st InteractiveStore, row db.AssistantTurn, state string, raw []byte, delay time.Duration) error {
-	var err error
-	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
-	defer cancel()
-	for range 2 {
-		err = st.SettleAssistantTurn(write, row, state, raw, delay)
-		if err == nil || write.Err() != nil {
-			break
+func SettleTurn(ctx context.Context, st InteractiveStore, row db.AssistantTurn, state string, result any, delay time.Duration, logf func(string, ...any)) {
+	raw, err := json.Marshal(result)
+	if err == nil {
+		write, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
+		defer cancel()
+		for range 2 {
+			err = st.SettleAssistantTurn(write, row, state, raw, delay)
+			if err == nil || write.Err() != nil {
+				break
+			}
 		}
 	}
-	return err
+	if err != nil {
+		logf("assistant turns: could not store %s outcome: %v", state, err)
+	}
 }
 
 // TurnFailure uses the same delivery evidence as synchronous starts. Unlike

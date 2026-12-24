@@ -41,14 +41,38 @@ describe("menu placement", () => {
     expect(placeMenu({ left: 100, right: 130, top: 700, bottom: 730 }, 200, wide).top).toBe(494);
     expect(placeMenu({ left: 100, right: 130, top: 140, bottom: 160 }, 290, { ...wide, screenH: 300 }).top).toBe(8);
   });
-  it("shows a menu the window can hold whole, over its button when neither side has room for it", () => {
+  it("pins a menu the window can hold whole to the roomier side when neither side fits it, scrolling instead of covering its anchor (#40294)", () => {
     const beside = { ...wide, beside: true };
-    // a 700px menu from a button low in an 800px window (784px to use): moved up to fit, every row shows
-    expect(placeMenu({ left: 100, right: 130, top: 600, bottom: 630 }, 700, beside)).toEqual({ left: 100, top: 8, width: 208 });
-    // a right-click menu of 500px at y = 450 in a 1280 × 820 window: whole from the top margin, not cut to the 442px above
-    expect(placeMenu({ left: 300, right: 300, top: 450, bottom: 450 }, 500, { ...beside, screenH: 820, gap: 0 })).toEqual({ left: 300, top: 8, width: 208 });
-    // the session's ⋯ (about 610px) from the middle of a 1440 × 900 window: whole
-    expect(placeMenu({ left: 700, right: 726, top: 430, bottom: 456 }, 610, { ...beside, screenW: 1440, screenH: 900 })).toEqual({ left: 700, top: 8, width: 208 });
+    // a 700px menu from a button low in an 800px window (586px above, 156 below): held above the button, scrolled
+    expect(placeMenu({ left: 100, right: 130, top: 600, bottom: 630 }, 700, beside)).toEqual({ left: 100, top: 8, width: 208, maxHeight: 586 });
+    // a right-click menu of 500px at y = 450 in a 1280 × 820 window: 442px above, 362 below, pinned above
+    expect(placeMenu({ left: 300, right: 300, top: 450, bottom: 450 }, 500, { ...beside, screenH: 820, gap: 0 })).toEqual({ left: 300, top: 8, width: 208, maxHeight: 442 });
+    // the session's ⋯ (about 610px) from the middle of a 1440 × 900 window: the 430px below wins, directly under it
+    expect(placeMenu({ left: 700, right: 726, top: 430, bottom: 456 }, 610, { ...beside, screenW: 1440, screenH: 900 })).toEqual({ left: 700, top: 462, width: 208, maxHeight: 430 });
+  });
+  it("keeps a long menu under a trigger near the top at the room below it, never jumping to the top edge (#40294)", () => {
+    const beside = { ...wide, beside: true, screenH: 900 };
+    // the reported video geometry: trigger 70–100, a natural 820px menu in a 900px window (below 786, above 56)
+    expect(placeMenu({ left: 100, right: 130, top: 70, bottom: 100 }, 820, beside)).toEqual({ left: 100, top: 106, width: 208, maxHeight: 786 });
+  });
+  it("keeps a long menu above a trigger near the bottom when above is the roomier side (#40294)", () => {
+    const beside = { ...wide, beside: true, screenH: 900 };
+    // 686px above, 156 below: the menu is shorter than the whole band (884px) but fits neither side whole
+    const at = placeMenu({ left: 100, right: 130, top: 700, bottom: 730 }, 820, beside);
+    expect(at.top).toBe(8);
+    expect(at.maxHeight).toBe(686);
+    expect(at.top! + at.maxHeight!).toBeLessThanOrEqual(700 - 6); // leaves the gap and never covers the trigger
+  });
+  it("honours an optional caller maxHeight, bounded by the room on the chosen side (#40294)", () => {
+    const beside = { ...wide, beside: true, screenH: 900, maxHeight: 360 };
+    // plenty of room below: compact 360px cap directly under the trigger
+    expect(placeMenu({ left: 100, right: 130, top: 70, bottom: 100 }, 820, beside)).toEqual({ left: 100, top: 106, width: 208, maxHeight: 360 });
+    // the below room is smaller than 360: the cap is the room itself (306px), still pinned below the anchor
+    const tight = placeMenu({ left: 100, right: 130, top: 280, bottom: 310 }, 820, { ...beside, screenH: 600 });
+    expect(tight).toEqual({ left: 100, top: 316, width: 208, maxHeight: 276 });
+    // with side: "top" and a cap smaller than the room above, it hugs the trigger instead of hanging at `lo`
+    const up = placeMenu({ left: 100, right: 130, top: 700, bottom: 730 }, 820, { ...beside, side: "top" });
+    expect(up).toEqual({ left: 100, top: 334, width: 208, maxHeight: 360 });
   });
   it("opens a menu taller than the window on the roomier side of its button, as tall as that room, not over it", () => {
     const beside = { ...wide, beside: true };

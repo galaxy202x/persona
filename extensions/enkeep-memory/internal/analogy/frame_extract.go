@@ -32,6 +32,10 @@ type FrameExtractOptions struct {
 	ForbiddenNames  []string
 	PrimedBy        string
 	Now             func() time.Time
+	// Multiple reports that this position is part of a pass with at least two
+	// selected positions. The static frame prompt is large enough to benefit
+	// from a shared cache breakpoint only in that repeated case.
+	Multiple bool
 }
 
 // FrameExtractResult holds the outcome of deriving one Frame from a Position.
@@ -179,7 +183,7 @@ func ExtractFrameFromPosition(
 		Schema:       json.RawMessage(frameExtractSchemaBytes),
 		Timeout:      timeout,
 		StrictModels: true,
-		CacheSystem:  true,
+		CacheSystem:  model.BatchCache(frameExtractModelStep, opts.Multiple),
 	}
 
 	resp, err := completeNoGPT(ctx, m, rt, req)

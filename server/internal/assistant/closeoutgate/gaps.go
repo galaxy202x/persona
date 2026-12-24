@@ -93,6 +93,11 @@ func (b *FactsBuilder) FollowUp(id string, known bool, target FollowUp, ownerAba
 	})
 	return b
 }
+func (b *FactsBuilder) DeletedAbandonedFollowUp(id string) *FactsBuilder {
+	b.f.hasFollowUp = true
+	b.f.followUps = append(b.f.followUps, followUpFact{id: id, known: true, ownerAbandoned: true})
+	return b
+}
 func (b *FactsBuilder) Decision(ok bool) *FactsBuilder {
 	b.f.hasDecision, b.f.decisionOK = true, ok
 	return b

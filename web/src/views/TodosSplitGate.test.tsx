@@ -219,17 +219,35 @@ describe("saved conversation links read the Core task domain (#34745)", () => {
     expect(fetcher.mock.calls.some(([url]) => String(url).startsWith("/api/v1/todos?"))).toBe(false);
   });
 
+  it("says a finished task waits for the owner's check, not that it needs a follow-up (#40216)", async () => {
+    const check = { id: "core-check", title: "Pick the gate", phase: "pending_review", ask_pending: true, quiet: true, manager: "filtered", updated_at: "2026-12-20T00:00:00Z" };
+    fetchFor((path) => path.startsWith("/api/v1/tasks?") ? Response.json({ tasks: [check] }) : Response.json({ todos: [] }));
+    await mount("/overview");
+    await act(async () => navigate("/tasks?conversation=side-chat&manager=filtered"));
+    await settle();
+
+    expect(host.textContent).toContain("Pick the gate");
+    expect(host.textContent).toContain(t("assistant-tasks.review_user_check"));
+    expect(host.textContent).not.toContain(t("lib-state-labels.follow_up"));
+  });
+
   it("stays on /todos for a manager without the filter and keeps the local tie check", async () => {
     const fetcher = fetchFor(() => Response.json({ todos: [
       legacyRow,
+      { id: "eff-dir", title: "Effective direction task", origin: "main", effective_direction_id: "side-chat" },
+      { id: "explicit-dir", title: "Explicit direction task", origin: "main", direction_id: "side-chat" },
       { id: "other", title: "Another conversation's task", origin: "another-chat" },
+      { id: "other-dir", title: "Another direction's task", origin: "main", effective_direction_id: "another-dir" },
     ] }));
     await mount("/overview");
     await act(async () => navigate("/tasks?conversation=side-chat&manager=work"));
     await settle();
 
     expect(host.textContent).toContain("Legacy task in this conversation");
+    expect(host.textContent).toContain("Effective direction task");
+    expect(host.textContent).toContain("Explicit direction task");
     expect(host.textContent).not.toContain("Another conversation's task");
+    expect(host.textContent).not.toContain("Another direction's task");
     const reads = fetcher.mock.calls.filter(([url]) => String(url).startsWith("/api/v1/todos?"));
     expect(reads).toHaveLength(1);
     expect(new URL(reads[0]![0], location.origin).searchParams.get("related_conversation_id")).toBe("side-chat");

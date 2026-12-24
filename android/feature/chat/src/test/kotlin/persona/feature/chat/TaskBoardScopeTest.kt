@@ -177,6 +177,50 @@ class TaskBoardScopeTest {
     }
 
     @Test
+    fun directionConversationBoardIncludesEffectiveAndExplicitDirectionTasks() {
+        val byOrigin = Todo("t-origin", "Draft outline", origin = "dir-1")
+        val bySupervisor = Todo(
+            "t-sup",
+            "Review metrics",
+            origin = "main",
+            supervision = Supervision(supervisor = "dir-1", state = "accepted"),
+        )
+        val byEffectiveDir = Todo(
+            "t-eff",
+            "Approve rollout",
+            origin = "main",
+            supervision = Supervision(supervisor = "main", state = "needs_user"),
+            effectiveDirectionId = "dir-1",
+        )
+        val byExplicitDir = Todo(
+            "t-exp",
+            "Verify release",
+            origin = "other-chat",
+            directionId = "dir-1",
+        )
+        val otherDir = Todo(
+            "t-other",
+            "Another direction",
+            origin = "main",
+            effectiveDirectionId = "dir-2",
+        )
+        val all = listOf(byOrigin, bySupervisor, byEffectiveDir, byExplicitDir, otherDir)
+
+        assertEquals(
+            listOf("t-origin", "t-sup", "t-eff", "t-exp"),
+            conversationTaskBoardTodos(all, conversation = "dir-1", main = "main").map { it.id },
+        )
+        assertEquals(
+            listOf("t-other"),
+            conversationTaskBoardTodos(all, conversation = "dir-2", main = "main").map { it.id },
+        )
+        assertEquals(
+            listOf("t-origin", "t-sup", "t-eff", "t-exp", "t-other"),
+            conversationTaskBoardTodos(all, conversation = "main", main = "main").map { it.id },
+        )
+    }
+
+    @Test
     fun trayProgressIncludesSupervisedTaskInTopicConversation() {
         val now = Instant.now()
         val worker = Session(

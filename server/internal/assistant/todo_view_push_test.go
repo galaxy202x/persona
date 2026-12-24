@@ -380,7 +380,7 @@ func TestTodoViewFailedStepReadsAsTheList(t *testing.T) {
 			e.must("PATCH", "/api/v1/todos/"+id, `{"part_of":"`+parent+`"}`)
 		}
 		e.must("PUT", "/api/v1/todos/"+step+"/agents/server/s1", "")
-		e.linkUnlisted(failed, "server", "s2")
+		e.linkUnlisted(failed, "server", "s2", "the launcher is missing")
 		if err := e.s.failTodo(context.Background(), failed, "the launcher is missing"); err != nil {
 			t.Fatal(err)
 		}

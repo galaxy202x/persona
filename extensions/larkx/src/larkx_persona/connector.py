@@ -25,7 +25,8 @@ from .real import (
     HistoryUnreadableError, RateLimitedError, SendPreparationError, SendRejectedError, UploadError,
     _post_blocks, parse_markdown_rich_text,
 )
-from .routes import DIRECT_KINDS, Route
+from .render import HookConfigChanged
+from .routes import DIRECT_KINDS, Route, load_route_config, route_file_signature, routes_path
 from .wire import RpcError
 
 ID = "larkx"
@@ -132,6 +133,8 @@ HOOK_REPLY_KEY = "hook-reply:"
 CARD_SECONDS = 86400
 CARD_MOST = 64
 SIGNED_OUT_ERROR = "还没登录飞书"
+# A reply on a route whose outbound hook came from a routes.json that has since changed and could not be reloaded.
+ROUTES_CHANGED_ERROR = "routes.json 已修改但没能重新加载，这条回复没有发出；改好 routes.json 后重试。"
 SIGN_IN_GUIDE = ["在连接器设置里打开「飞书（LarkAgentX）」，用飞书 App 扫码登录。"]
 SEND_SCHEMA = {
     "type": "object",
@@ -434,6 +437,11 @@ class Connector:
         # The user's chat with themself, by account: where pushes go. Emptied at every sign-in and sign-out, so the first
         # push of each sign-in checks the chat again (_own_chat).
         self._own_chats = {}
+        self._open_chat_ids = {}
+        self._routes_stat = None
+        self._routes_stat_ready = False
+        self._routes_rejected = None
+        self._routes_lock = threading.Lock()
         # Group member/bot roster cache, keyed by chat id: (fetched_at, fetched_limit, list[member]).
         # Cleared on sign-in and sign-out; _account_gen prevents an in-flight fetch from repopulating after account change.
         self._members_cache = {}
@@ -555,6 +563,7 @@ class Connector:
             self._own_chats = {}
             self._members_cache = {}
             self._member_counts = {}
+            self._open_chat_ids = {}
             self._account_gen += 1
             self._reaction_failure = None
         if self.messaging and not self.store.get_meta("messaging_owner"):
@@ -846,12 +855,85 @@ class Connector:
         mode, chat_ids = rule
         return (str(m.get("chat") or "").strip() in chat_ids) == (mode == "allowlist")
 
+    def _routes_data_dir(self):
+        return self.private_dirs[0] if self.private_dirs else ""
+
+    def _routes_path(self):
+        return routes_path(self._routes_data_dir())
+
+    def _remember_routes_stat(self, signature=None):
+        """Record the routes.json signature the loaded routes came from. Initialization passes the signature taken
+        before it read the file, so an edit racing with startup is still picked up by the next reload check."""
+        sig, ok = signature if signature is not None else route_file_signature(self._routes_path())
+        with self._routes_lock:
+            if ok:
+                self._routes_stat = sig
+                self._routes_stat_ready = True
+            self._routes_rejected = None
+
+    def _refresh_routes_if_changed(self):
+        """Reload routes.json after an edit. A file that fails to load or is not trusted keeps the last good routes
+        (logged once per version); their outbound hooks then no longer match the file, and _current_route_hook fails
+        those replies instead of sending them raw."""
+        path = self._routes_path()
+        if not path:
+            return
+        sig, ok = route_file_signature(path)
+        if ok and self._routes_stat_ready and sig == self._routes_stat:
+            return
+        with self._routes_lock:
+            sig, ok = route_file_signature(path)
+            if not ok:
+                if self._routes_rejected != ("untrusted",):
+                    self._routes_rejected = ("untrusted",)
+                    self._log("routes.json is not a private regular file; keeping the last loaded routes")
+                return
+            if not self._routes_stat_ready:
+                self._routes_stat = sig
+                self._routes_stat_ready = True
+                return
+            if sig == self._routes_stat or self._routes_rejected == ("failed", sig):
+                return
+            try:
+                routes, chat_filters = load_route_config(self._routes_data_dir(), self.prefix)
+            except (OSError, ValueError) as error:
+                self._routes_rejected = ("failed", sig)
+                self._log("reloading routes failed: %s; keeping the last loaded routes" % type(error).__name__)
+                return
+            self.chat_filters = chat_filters
+            if routes:
+                self.configure_routes(routes)
+            else:
+                self.routes = {}
+                self._acks = set()
+                self._suffixes = ()
+            self._routes_stat = sig
+            self._routes_rejected = None
+
+    def _current_route_hook(self, route):
+        """The outbound hook to run for a reply on route. A hook bound to an older routes.json is replaced by the
+        reloaded route's hook (or by none when the reloaded file dropped the hook or the route); when the file could
+        not be reloaded the reply fails, so it can be retried rather than going out as raw text."""
+        hook = route.hook
+        if hook is None or hook.current():
+            return hook
+        self._refresh_routes_if_changed()
+        fresh = self.routes.get(route.command.lower())
+        if not isinstance(fresh, Route):
+            return None
+        if fresh.hook is None or fresh.hook.current():
+            return fresh.hook
+        raise RpcError(ROUTES_CHANGED_ERROR, CANNOT_SEND)
+
     def _resolve_agent_request(self, m, me):
         """Return the request, its trigger, and its custom routing rule, if any."""
+        self._refresh_routes_if_changed()
         resolved = self._match_agent_request(m, me)
         if resolved is None or not self.chat_filters:
             return resolved
         _, trigger, _ = resolved
+        if getattr(resolved[2], "options", {}).get("bypass_chat_filters", False):
+            return resolved
         entry = "agent" if trigger == self.prefix else "routes"
         if not self._chat_filter_allows(m, entry):
             return None
@@ -946,6 +1028,7 @@ class Connector:
         sender_rules = [r for r in self.trusted_rules if r.sender_id == sender_id]
         if not sender_rules:
             return None
+        self._refresh_routes_if_changed()
         if self._is_outgoing(m) or self.store.claimed(HOOK_KEY + msg_id):
             return None
 
@@ -987,6 +1070,7 @@ class Connector:
 
         if best is not None:
             _, task, trigger, route, scope = best
+            # A route's bypass_chat_filters never extends to trusted senders: their triggers always honor the filters.
             entry = "routes" if (route is not None and (not isinstance(route, Route) or bool(route.key))) else "agent"
             if not self._chat_filter_allows(m, entry):
                 return None
@@ -1435,7 +1519,9 @@ class Connector:
             if cached and now - cached[0] < MEMBERS_CACHE_SECONDS:
                 return cached[1]
         try:
-            count = (self.backend.chat_info(chat_id) or {}).get("members")
+            info = self.backend.chat_info(chat_id) or {}
+            count = info.get("members")
+            open_id = str(info.get("open_chat_id") or "").strip()
         except Exception as e:
             self._log("reading the chat's member count failed: %s" % type(e).__name__)
             return 0
@@ -1443,7 +1529,35 @@ class Connector:
         with self._lock:
             if self._signed_in and self._account_gen == gen:
                 self._member_counts[chat_id] = (now, count)
+                self._open_chat_ids[chat_id] = (now, open_id)
         return count
+
+    def _chat_open_id(self, chat_id):
+        chat_id = str(chat_id or "").strip()
+        if not chat_id:
+            return ""
+        now = time.time()
+        with self._lock:
+            if not self._signed_in:
+                return ""
+            cached = self._open_chat_ids.get(chat_id)
+            if cached and now - cached[0] < MEMBERS_CACHE_SECONDS:
+                return cached[1]
+            if chat_id in self._member_counts and now - self._member_counts[chat_id][0] < MEMBERS_CACHE_SECONDS:
+                return ""
+            gen = self._account_gen
+        try:
+            info = self.backend.chat_info(chat_id) or {}
+            count = info.get("members")
+            count = count if type(count) is int and count > 0 else 0
+            open_id = str(info.get("open_chat_id") or "").strip()
+        except Exception:
+            return ""
+        with self._lock:
+            if self._signed_in and self._account_gen == gen:
+                self._member_counts[chat_id] = (now, count)
+                self._open_chat_ids[chat_id] = (now, open_id)
+        return open_id
 
     def _trusted_requester_notice(self, m, trusted_scope):
         stored = self.store.message(m["id"]) if m.get("id") else None
@@ -1466,7 +1580,11 @@ class Connector:
         lines = ["会话信息：%s" % where]
         if chat_kind == "dm" and chat.get("name"):
             lines.append("私聊对象：%s" % chat["name"])
-        lines.append("chat_id=%s chat_kind=%s" % (m["chat"], routing.get("chat_kind") or ("direct" if chat_kind == "dm" else "group")))
+        open_id = self._chat_open_id(m["chat"]) if chat_kind == "group" and self._signed_in else ""
+        id_line = "chat_id=%s chat_kind=%s" % (m["chat"], routing.get("chat_kind") or ("direct" if chat_kind == "dm" else "group"))
+        if open_id:
+            id_line += " open_chat_id=%s" % open_id
+        lines.append(id_line)
         if routing.get("topic_id"):
             lines.append("topic_id=%s（话题根消息 id=%s）" % (routing["topic_id"], topic_root or routing["topic_id"]))
         if trusted_scope:
@@ -1572,9 +1690,10 @@ class Connector:
 
         def render():
             route.invalidate(self.store, request, raw)
-            if not route.hook:
+            hook = self._current_route_hook(route)
+            if not hook:
                 return {}
-            return self._render_reply(route.hook, request, me, {
+            return self._render_reply(hook, request, me, {
                 "ref": ref, "route_prefix": route.command, "command_text": command, "reply_text": raw,
                 "chat_id": request["chat"], "reply_to": request["id"], "root": target_root,
                 "is_async_reply": bool(p.get("is_async_reply")),
@@ -1608,6 +1727,7 @@ class Connector:
                 or request["sender"] == me or request.get("recalled")):
             raise RpcError("没有可以回复的 %s 消息" % self.prefix, CANNOT_SEND)
         trigger = trusted.get("trigger") or self.prefix
+        self._refresh_routes_if_changed()
         rule = self.routes.get(trigger.lower()) if self.routes else None
         command_text = request.get("text") or ""
         sources = list(_command_texts(request))
@@ -1659,6 +1779,8 @@ class Connector:
         self._sending.add(pending)
         try:
             return hook.deliver(payload)
+        except HookConfigChanged:
+            raise RpcError(ROUTES_CHANGED_ERROR, CANNOT_SEND) from None
         finally:
             self._sending.discard(pending)
 
@@ -3878,6 +4000,7 @@ class Connector:
                 self._own_chats = {}
                 self._members_cache = {}
                 self._member_counts = {}
+                self._open_chat_ids = {}
                 self._history_chats_synced_at = 0.0
                 self._account_gen += 1
                 self._reaction_failure = None

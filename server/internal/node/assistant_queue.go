@@ -156,7 +156,7 @@ func (n *Node) assistantQueueProc(id string) (*assistantProc, error) {
 	if p == nil || !p.alive() {
 		return nil, refusal("nothing_queued", "nothing is queued for the conversation any more", nil)
 	}
-	if p.agent != "claude" {
+	if p.agent != "claude" && !(p.agent == "codex" && p.cx != nil) {
 		return nil, refusal("queue_unsupported", "this conversation's agent takes messages as they come: nothing waits", nil)
 	}
 	return p, nil
@@ -176,6 +176,9 @@ func (n *Node) assistantEditQueue(ctx context.Context, id string, keep []int) (a
 	p, err := n.assistantQueueProc(id)
 	if err != nil {
 		return assistantQueueEdit{}, err
+	}
+	if p.agent == "codex" {
+		return n.assistantCodexEditQueue(ctx, p, keep)
 	}
 	p.mu.Lock()
 	queue := p.queuedLocked()
@@ -353,6 +356,9 @@ func (n *Node) assistantSendNow(ctx context.Context, id string) error {
 	p, err := n.assistantQueueProc(id)
 	if err != nil {
 		return err
+	}
+	if p.agent == "codex" {
+		return n.assistantCodexSendNow(ctx, p)
 	}
 	p.mu.Lock()
 	waiting := len(p.queuedLocked())

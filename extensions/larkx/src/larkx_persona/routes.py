@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import re
+import stat
 from dataclasses import dataclass
 
 from .command_routes import COMMAND_RE, GROUP_RE, RESERVED, _rule_fields
@@ -100,7 +101,9 @@ def _strings(values, limit):
 
 
 def _validate(rule):
-    switches = {"direct", "allow_tier_override", "allow_trace_flag", "include_context"}
+    # bypass_chat_filters applies to the owner's own commands only: agent_trusted_rules triggers always honor the
+    # chat filters (Connector._resolve_trusted_agent_request).
+    switches = {"direct", "allow_tier_override", "allow_trace_flag", "include_context", "bypass_chat_filters"}
     texts = {"ack_text", "followup_ack_text", "suffix", "tier", "session_key"}
     other = {"prefix", "prefixes", "session_mode", "ttl_seconds", "tags", "outbound_hook", "reset_on_reply"}
     if not isinstance(rule, dict) or rule.keys() - switches - texts - other:
@@ -170,12 +173,30 @@ def _chat_filters(config):
     return filters
 
 
+def routes_path(data_dir):
+    return os.environ.get("LARKX_ROUTES_FILE") or (os.path.join(data_dir, "routes.json") if data_dir else "")
+
+
+def route_file_signature(path):
+    """(signature, trusted) of the routes file: a missing file is trusted with no signature; an unreadable file, a
+    non-regular file, a foreign owner or group/world write access is untrusted and never reloaded."""
+    try:
+        info = os.stat(path)
+    except FileNotFoundError:
+        return None, True
+    except OSError:
+        return None, False
+    if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022 or info.st_uid not in (0, os.getuid()):
+        return None, False
+    return (info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mtime_ns, info.st_size), True
+
+
 def load_routes(data_dir, prefix):
     return load_route_config(data_dir, prefix)[0]
 
 
 def load_route_config(data_dir, prefix):
-    path = os.environ.get("LARKX_ROUTES_FILE") or os.path.join(data_dir, "routes.json")
+    path = routes_path(data_dir)
     try:
         with open(path, encoding="utf-8") as source:
             config = _route_fields(json.load(source, object_pairs_hook=tuple), root=True)

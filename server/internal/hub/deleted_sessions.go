@@ -171,6 +171,7 @@ func (h *Hub) deleteSession(w http.ResponseWriter, r *http.Request, m *Machine) 
 		return
 	}
 	h.sessionCache.Invalidate(m.cfg.ID, id)
+	h.listCache.RecentStarts().Forget(m.cfg.ID, id)
 	h.sessionsChanged(m) // the apps get the list without it now
 	writeJSON(w, map[string]any{"ok": true})
 }

@@ -154,4 +154,43 @@ describe("History direction assignment menu lifecycle (#38815)", () => {
     expect(document.querySelector('[role="menu"]')).toBeNull();
     expect(document.querySelector("[data-menu-leaving]")).toBeNull();
   });
+
+  it("shows a Directions filter chip with active count and filters to active directions on /history/directions (#40229)", async () => {
+    hub.fetched = [
+      conv("main", { title: "Persona" }),
+      conv("lead-1", { title: "Release direction" }),
+      conv("lead-2", { title: "Infra direction" }),
+      conv("plain", { title: "Ordinary note" }),
+    ];
+    hub.state = {
+      features: ["conversation_pins_orthogonal"],
+      assistant: {
+        machine_id: "server",
+        main: "main",
+        conversation_pins_orthogonal: true,
+        conversations: hub.fetched,
+        leaders: ["lead-1", "lead-2"],
+        pinned_conversations: [{ conversation_id: "lead-1", machine_id: "server" }],
+      },
+      sessions: { server: hub.fetched },
+    };
+
+    act(() => root.render(<History onToggleSidebar={() => {}} />));
+    await flush();
+
+    const dirChip = host.querySelector<HTMLElement>("[data-history-directions-filter]")?.closest("button");
+    expect(dirChip).not.toBeNull();
+    expect(dirChip!.textContent).toContain(t("assistant-history.directions_only"));
+    expect(dirChip!.textContent).toContain("2");
+    expect(dirChip!.getAttribute("aria-pressed")).toBe("false");
+
+    // Rendering with origin="directions" shows only the two active directions.
+    act(() => root.render(<History origin="directions" onToggleSidebar={() => {}} />));
+    await flush();
+
+    const activeDirChip = host.querySelector<HTMLElement>("[data-history-directions-filter]")?.closest("button");
+    expect(activeDirChip?.getAttribute("aria-pressed")).toBe("true");
+    const hrefs = [...host.querySelectorAll<HTMLAnchorElement>("a[href*='/persona/']")].map((a) => a.getAttribute("href"));
+    expect(hrefs).toEqual(["/persona/lead-1", "/persona/lead-2"]);
+  });
 });

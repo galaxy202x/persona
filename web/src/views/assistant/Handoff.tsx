@@ -14,16 +14,16 @@ import { field, isConfirmedInboxAutoForward, isInboxAutoForwardFeed, sentByPerso
 import { isSettledDispatchedFeed } from "../../lib/dispatched-feed";
 export { isSettledDispatchedFeed, isSettledDispatchedTodo, planTaskTodo } from "../../lib/dispatched-feed";
 import { startFailureCardLine } from "../../lib/start-failure";
-import { interruption, isSupersededFailedStart, todoStatusLabel, TODO_STATUS_INFO, type Todo, type TodoStatus } from "../../lib/todos";
+import { failedToStart, interruption, isSupersededFailedStart, todoStatus, todoStatusLabel, TODO_STATUS_INFO, type Todo, type TodoStatus } from "../../lib/todos";
 import { stateOf, when } from "../../lib/format";
-import { stateName, waitName } from "../../lib/state-labels";
+import { stateName, waitName, type StateName } from "../../lib/state-labels";
 import { ensureTodo, taskSessionLookup, useStore, type State } from "../../lib/store";
 import { PHONE, useMedia } from "../../lib/viewport";
 import type { BackgroundFoldCategory } from "../../lib/main-chat-fold";
 import { completedInternalCardReview } from "../../lib/internal-card-review";
 import { inboxForwardFallback } from "../../lib/message-source";
 import type { ChatLine } from "../../lib/turns";
-import type { Session } from "../../lib/types";
+import type { Session, StatusMarkState } from "../../lib/types";
 import { cx, useNow } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { StatusMark } from "../../ui/StatusMark";
@@ -124,6 +124,43 @@ export function lastActive(session: Pick<Session, "activity_at" | "updated_at"> 
   return words ? t("assistant-tasks.handoff_last_active", { when: words }) : undefined;
 }
 
+/** Presentation for a narrow Core Task summary row when its live Agent session is not in memory yet. */
+function narrowPhaseLook(todo: Todo): { mark: StatusMarkState; word: string; wordState: string; tone?: string; since?: string } | undefined {
+  if (todo.phase === undefined) return undefined;
+  if (failedToStart(todo)) {
+    return { mark: "error", word: stateName("failed"), wordState: "failed", tone: "font-medium text-red", since: todo.idle?.since };
+  }
+  switch (todo.phase) {
+    case "working": {
+      if (todo.working?.reason === "starting") return undefined;
+      if (todo.working?.reason === "reviewing") {
+        return { mark: "working", word: todoStatusLabel(todo, "follow_up"), wordState: "working", since: todo.working.since };
+      }
+      if (todo.working?.reason === "background") {
+        return { mark: "working", word: stateName("waiting"), wordState: "working", since: todo.working.since };
+      }
+      return { mark: "working", word: stateName("working"), wordState: "working", since: todo.working?.since };
+    }
+    case "needs_you":
+      return { mark: "needs_you", word: stateName("needs_you"), wordState: "needs_you", tone: "font-medium text-status-needs-ink" };
+    case "pending_review":
+      return { mark: "needs_you", word: todoStatusLabel(todo, "follow_up"), wordState: "needs_you", tone: "font-medium text-status-needs-ink" };
+    case "waiting":
+      return { mark: "idle", word: todoStatusLabel(todo, todoStatus(todo)), wordState: "waiting" };
+    case "idle": {
+      const r = todo.idle?.reason;
+      if (!r || r === "not_started") return undefined;
+      if (r === "queued") return { mark: "idle", word: stateName("queued"), wordState: "queued", since: todo.idle?.since };
+      if (r === "start_failed") return { mark: "error", word: stateName("failed"), wordState: "error", tone: "font-medium text-red", since: todo.idle?.since };
+      const st = todoStatus(todo);
+      const stateKey: StateName = st === "unread" ? "unread" : r === "computer_offline" ? "offline" : "idle";
+      return { mark: st === "unread" ? "unread" : r === "computer_offline" ? "offline" : "idle", word: stateName(stateKey), wordState: stateKey, since: todo.idle?.since };
+    }
+    default:
+      return undefined;
+  }
+}
+
 /** `row`: one row of a hand-off group's card (HandoffGroup.tsx), no card of its own, its open arrow on hover. */
 export function HandoffCard({ handoff, row, carriedOver }: { handoff: Handoff; row?: boolean; carriedOver?: boolean }) {
   const { mid, sid, todo, failure, wake } = handoff;
@@ -189,8 +226,9 @@ export function HandoffCard({ handoff, row, carriedOver }: { handoff: Handoff; r
   // a turn the model service cut off, while the task is open: the card says so with why (the row in Needs you continues it)
   const cut = !closed ? interruption(session) : undefined;
   const phone = useMedia(PHONE);
-  const fallbackAt = (session || closed || linkedAgent?.released_at)
-    ? [todoItem?.done_at, linkedAgent?.released_at, todoItem?.updated_at, linkedAgent?.linked_at]
+  const narrowPhase = !session && todoItem ? narrowPhaseLook(todoItem) : undefined;
+  const fallbackAt = (session || closed || linkedAgent?.released_at || narrowPhase)
+    ? [todoItem?.done_at, linkedAgent?.released_at, narrowPhase?.since, todoItem?.updated_at, linkedAgent?.linked_at]
       .find((ts): ts is string => Boolean(ts && Number.isFinite(Date.parse(ts))))
     : undefined;
   const active = lastActive(session, Date.now(), phone) ?? (fallbackAt ? lastActive({ updated_at: fallbackAt }, Date.now(), phone) : undefined);
@@ -228,6 +266,12 @@ export function HandoffCard({ handoff, row, carriedOver }: { handoff: Handoff; r
       wordState = state;
       if (state === "needs_you") wordTone = "font-medium text-status-needs-ink";
       sub = <span className="min-w-0 truncate">{time}</span>;
+    } else if (narrowPhase) {
+      mark = <StatusMark state={narrowPhase.mark} size="sm" label={false} />;
+      word = narrowPhase.word;
+      wordState = narrowPhase.wordState;
+      if (narrowPhase.tone) wordTone = narrowPhase.tone;
+      sub = active ? <span className="min-w-0 truncate">{active}</span> : null;
     } else {
       // linked, its session not in yet: the state column says what the "Started" chip used to (D1, "Starting")
       word = t("assistant-tasks.starting_agent");
@@ -250,8 +294,24 @@ export function HandoffCard({ handoff, row, carriedOver }: { handoff: Handoff; r
     word = stateName("failed");
     wordTone = "font-medium text-red";
     sub = <span data-handoff-failure className="min-w-0 break-words text-red">{startFailureCardLine(failure, interactive)}</span>;
+  } else if (todoItem && failedToStart(todoItem)) {
+    mark = errorMark;
+    word = stateName("failed");
+    wordState = "failed";
+    wordTone = "font-medium text-red";
+    sub = active ? <span className="min-w-0 truncate">{active}</span> : null;
   } else if (handoff.ended) {
-    sub = <span className="min-w-0 truncate text-ink-3">{todo ? t("assistant-tasks.handoff_closed") : t("assistant-tasks.handoff_gone")}</span>;
+    // Narrow Core task summaries omit `agents`; a closed summary row without an attached agent in memory must not claim
+    // "Closed before an Agent started" when the task completed normally — show its closed outcome instead.
+    if (todoItem && todoItem.phase !== undefined && todoItem.agents === undefined) {
+      mark = doneMark;
+      word = todoStatusLabel(todoItem, "done");
+      wordState = "done";
+      finished = true;
+      sub = active ? <span className="min-w-0 truncate">{active}</span> : null;
+    } else {
+      sub = <span className="min-w-0 truncate text-ink-3">{todo ? t("assistant-tasks.handoff_closed") : t("assistant-tasks.handoff_gone")}</span>;
+    }
   } else if (handoff.checking) {
     // its own read is on the way: no claim yet
   } else if (handoff.waitingPrerequisites) {
@@ -269,6 +329,12 @@ export function HandoffCard({ handoff, row, carriedOver }: { handoff: Handoff; r
     word = queued ? stateName("queued") : undefined;
     wordState = queued ? "queued" : undefined;
     sub = placement ? <span className="min-w-0 break-words">{placement}</span> : null;
+  } else if (narrowPhase) {
+    mark = <StatusMark state={narrowPhase.mark} size="sm" label={false} />;
+    word = narrowPhase.word;
+    wordState = narrowPhase.wordState;
+    if (narrowPhase.tone) wordTone = narrowPhase.tone;
+    sub = active ? <span className="min-w-0 truncate">{active}</span> : null;
   } else {
     word = reason === "rest" ? stateName("not_started") : t("assistant-tasks.starting_agent");
     wordState = reason === "rest" ? "not_started" : "starting";

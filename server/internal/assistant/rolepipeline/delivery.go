@@ -3,6 +3,7 @@ package rolepipeline
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -202,7 +203,11 @@ func SendClaimedStage(ctx context.Context, h DeliveryHost, op *assistantwire.Rol
 		return ErrConflict
 	}
 	target := op.Target
-	send, cancel := context.WithTimeout(ctx, 20*time.Second)
+	wait := 20 * time.Second
+	if strings.HasPrefix(string(target.SessionID), "agy-") {
+		wait = 2 * time.Minute
+	}
+	send, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	var reply struct {
 		OK     bool `json:"ok"`

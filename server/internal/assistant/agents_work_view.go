@@ -4,6 +4,7 @@ import (
 	"context"
 	"sort"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -12,14 +13,17 @@ import (
 // workView asks the hub for each thing once in a pass: the machines, a machine's sessions as the apps get them (with
 // the hub's work on them) and which of them are muted.
 type workView struct {
-	s       *Service
-	ctx     context.Context
-	devices map[string]Device // nil: not asked yet
-	lists   map[string][]proto.Session
-	muted   map[string]map[string]bool
-	rows    map[[2]string]viewRow      // the sessions read one at a time (session), while the whole list is not read
-	listed  map[string][]proto.Session // the rows the nodes list, without the archive's (listedSessions)
-	failed  map[string]bool            // the machines whose sessions the hub did not answer with: as if they were away
+	s              *Service
+	ctx            context.Context
+	devices        map[string]Device // nil: not asked yet
+	lists          map[string][]proto.Session
+	muted          map[string]map[string]bool
+	rows           map[[2]string]viewRow      // the sessions read one at a time (session), while the whole list is not read
+	listed         map[string][]proto.Session // the rows the nodes list, without the archive's (listedSessions)
+	failed         map[string]bool            // the machines whose sessions the hub did not answer with: as if they were away
+	inboxCfgLoaded bool
+	inboxCfg       assistantwire.InboxConfig
+	inboxCfgErr    error
 }
 
 func (s *Service) newWorkView(ctx context.Context) *workView {
@@ -130,4 +134,12 @@ func (v *workView) listedSessions(machine string) []proto.Session {
 	}
 	v.listed[machine] = list
 	return list
+}
+
+func (v *workView) freshInboxConfig() (assistantwire.InboxConfig, error) {
+	if !v.inboxCfgLoaded {
+		v.inboxCfg, v.inboxCfgErr = v.s.inboxConfigFresh(v.ctx)
+		v.inboxCfgLoaded = true
+	}
+	return v.inboxCfg, v.inboxCfgErr
 }

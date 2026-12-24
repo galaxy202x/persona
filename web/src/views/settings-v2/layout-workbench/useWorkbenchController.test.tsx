@@ -114,7 +114,7 @@ describe("layout workbench controller", () => {
     }
     vi.mocked(client.usePublicUIPlacements).mockReturnValue(state);
     const patch = vi.spyOn(client, "patchPublicUIPlacements").mockResolvedValue({ status: "saved", revision: uIPlacementRevision("next") });
-    localStorage.setItem("persona.sidebar-row-display", '{"machineBadge":false,"timestamp":false}');
+    localStorage.setItem("persona.sidebar-row-display", '{"machineBadge":true,"timestamp":false}');
     localStorage.setItem("persona.sidebar-usage", "0");
     localStorage.setItem("persona.conversation-topics-bar", "0");
     localStorage.setItem("persona.sidebar-recent", "15");

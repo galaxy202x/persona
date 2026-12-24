@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/managerconf"
@@ -30,7 +31,7 @@ import (
 
 // assistantCommand is the assistant's command line (tests run another): `<managerBinary> assistant`.
 var assistantCommand = func(ctx context.Context) (*exec.Cmd, error) {
-	self, err := runningBinary()
+	self, err := updateprogram.RunningBinary()
 	if err != nil {
 		return nil, err
 	}
@@ -49,7 +50,7 @@ var assistantCommand = func(ctx context.Context) (*exec.Cmd, error) {
 // the persona-manager beside it when it is the same build (what version says `version -v` prints), else the personad
 // beside it (ServerBinary). note says why a persona-manager there was passed over.
 func managerBinary(ctx context.Context, self string, version func(context.Context, string) (string, error)) (bin, note string, err error) {
-	if !isProgram(self, "persona-hub") {
+	if !updateprogram.IsProgram(self, "persona-hub") {
 		return self, "", nil
 	}
 	pm := filepath.Join(filepath.Dir(self), "persona-manager"+filepath.Ext(self))
@@ -67,7 +68,7 @@ func managerBinary(ctx context.Context, self string, version func(context.Contex
 			note = fmt.Sprintf("%s is another build (%q, the hub %q)", pm, firstLine(theirs), firstLine(mine))
 		}
 	}
-	bin, err = serverBinaryOf(self)
+	bin, err = updateprogram.ServerBinaryOf(self)
 	if err != nil {
 		return "", "", err
 	}

@@ -23,6 +23,29 @@ func TestCriterionArtifactsRejectUnsafeEvidence(t *testing.T) {
 	}
 }
 
+func TestCriterionArtifactValidationFields(t *testing.T) {
+	unlinked := func(wireids.MachineID) bool { return false }
+	for _, tc := range []struct {
+		artifact assistantwire.CriterionArtifact
+		want     string
+	}{
+		{assistantwire.CriterionArtifact{Kind: assistantwire.CriterionArtifactKindDeploy}, `checked deployment build required: set the "build" field (for example, {"kind":"deploy","build":"<version>"})`},
+		{assistantwire.CriterionArtifact{Kind: assistantwire.CriterionArtifactKindDeploy, Build: "v1", HeadOid: "abc"}, `40-character hex SHA in "head_oid"`},
+		{assistantwire.CriterionArtifact{Kind: assistantwire.CriterionArtifactKindDeploy, Build: "v1", HeadOid: strings.Repeat("z", 40)}, `40-character hex SHA in "head_oid"`},
+		{assistantwire.CriterionArtifact{Kind: assistantwire.CriterionArtifactKindFile, Path: "relative.txt"}, `"path"`},
+		{assistantwire.CriterionArtifact{Kind: assistantwire.CriterionArtifactKindImage}, `"path"`},
+		{assistantwire.CriterionArtifact{Kind: assistantwire.CriterionArtifactKindFile, Path: "/tmp/report.txt"}, `"machine_id" is required`},
+		{assistantwire.CriterionArtifact{Kind: assistantwire.CriterionArtifactKindImage, Path: "/tmp/report.png", MachineID: "other"}, `"machine_id" is not linked`},
+		{assistantwire.CriterionArtifact{Kind: assistantwire.CriterionArtifactKindURL}, `"url"`},
+		{assistantwire.CriterionArtifact{Kind: assistantwire.CriterionArtifactKindURL, URL: "file:///tmp/report.txt"}, `"url"`},
+	} {
+		_, err := CleanCriterionArtifacts([]assistantwire.CriterionArtifact{tc.artifact}, "", nil, unlinked)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%+v: got %v, want error containing %q", tc.artifact, err, tc.want)
+		}
+	}
+}
+
 func TestCriterionArtifactsNodePaths(t *testing.T) {
 	linkedMachine := func(machine wireids.MachineID) bool { return machine == "node" }
 	for _, kind := range []assistantwire.CriterionArtifactKind{assistantwire.CriterionArtifactKindFile, assistantwire.CriterionArtifactKindImage} {
@@ -126,7 +149,7 @@ func TestCleanCriterionArtifactsDefaultMachine(t *testing.T) {
 			name:    "missing machine and no caller machine is rejected",
 			kind:    assistantwire.CriterionArtifactKindFile,
 			path:    "/tmp/evidence.png",
-			wantErr: "machine_id is required",
+			wantErr: `"machine_id" is required`,
 		},
 		{
 			name:       "relative path is rejected before machine fill",
@@ -171,7 +194,7 @@ func TestCleanCriterionArtifactsSecondArtifactLocator(t *testing.T) {
 		t.Fatal("expected second artifact without machine to fail")
 	}
 	msg := err.Error()
-	for _, want := range []string{"artifacts[1]", "image", "machine_id is required"} {
+	for _, want := range []string{"artifacts[1]", "image", `"machine_id" is required`} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("error %q lacks %q", msg, want)
 		}
@@ -194,7 +217,7 @@ func TestCleanCriterionArtifactsErrorNeverLeaksPath(t *testing.T) {
 	}{
 		{"unlinked explicit machine", "bad", "agent-machine", secret, linkedFalse, "not linked"},
 		{"unlinked caller default", "", "rogue-machine", secret, linkedFalse, "not linked"},
-		{"missing machine and no caller", "", "", secret, linkedTrue, "machine_id is required"},
+		{"missing machine and no caller", "", "", secret, linkedTrue, `"machine_id" is required`},
 		{"relative path rejected before machine", "agent-machine", "agent-machine", "reports/do-not-leak-4242.png", linkedTrue, "absolute file path required"},
 	}
 	for _, tc := range cases {

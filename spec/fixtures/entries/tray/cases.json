@@ -1083,6 +1083,117 @@
           }
         }
       }
+    },
+    {
+      "name": "a_finished_check_supervised_elsewhere_is_to_verify_not_in_progress",
+      "description": "The main conversation handed two tasks to a direction. One still works and is In progress. The other is finished, quiet and waits for the owner's check with a decision open: nothing of it runs, so it is under To verify and In progress neither lists nor counts it.",
+      "source": [
+        "web/src/lib/assistant-entries.ts assistantEntries",
+        "server/internal/assistant/tray/entries.go splitAnalysis",
+        "issue #40216"
+      ],
+      "derived": true,
+      "input": {
+        "conversation": "main-chat",
+        "main": "main-chat",
+        "now": "2026-12-03T09:00:00Z",
+        "todos": [
+          {
+            "id": "t-paint",
+            "title": "Paint the fence",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "quiet": true,
+            "supervision": {
+              "supervisor": "garden-chat",
+              "state": ""
+            },
+            "agents": [
+              {
+                "machine_id": "mac",
+                "session_id": "w-paint",
+                "linked_at": "2026-12-03T08:00:00Z"
+              }
+            ]
+          },
+          {
+            "id": "t-gate",
+            "title": "Pick the gate",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "quiet": true,
+            "view": {
+              "phase": "ready",
+              "section": "just_finished",
+              "reason": "verify",
+              "rank": 0
+            },
+            "supervision": {
+              "supervisor": "garden-chat",
+              "state": "user_check",
+              "reviews": [
+                {
+                  "at": "2026-12-03T08:00:00Z",
+                  "verdict": "accepted",
+                  "user_check": true
+                }
+              ]
+            },
+            "ask": {
+              "outcome": "decide",
+              "verdict": "Two gates fit the opening",
+              "asked_at": "2026-12-03T08:00:00Z"
+            },
+            "agents": []
+          }
+        ],
+        "sessions": [
+          {
+            "machine_id": "mac",
+            "session_id": "w-paint",
+            "title": "w-paint",
+            "cwd": "/home/user/project",
+            "state": "working",
+            "status": "working",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "state_since": "2026-12-03T08:00:00Z"
+          }
+        ],
+        "interactions": [],
+        "plans": {},
+        "feed": []
+      },
+      "expected": {
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-paint"
+              }
+            ]
+          },
+          "verify": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-gate"
+              }
+            ]
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
+      }
     }
   ]
 }

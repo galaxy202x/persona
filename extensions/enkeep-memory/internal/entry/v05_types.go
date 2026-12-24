@@ -265,7 +265,7 @@ func DefaultClockKind(kind string, facet Facet, memClass MemoryClass) ClockKind 
 	if IsSkeletonPredicate(k) {
 		return ClockDeclaration
 	}
-	if memClass == ClassCoreProfile || memClass == ClassEntityDossier {
+	if memClass == ClassCoreProfile || memClass == ClassEntityDossier || memClass == ClassWorkflowPolicy {
 		return ClockDeclaration
 	}
 	if facet == Persona {
@@ -291,7 +291,15 @@ func ClockOfWithFlags(e *Entry, hasSelfFactQuote, hasDirectSelfAuth bool) ClockK
 	if e == nil {
 		return ClockEphemeral
 	}
+	effectiveClass := e.EffectiveMemoryClass()
 	if e.Clock.Valid() {
+		// Older versions persisted Clock C on workflow entries while writing the
+		// legacy ops_runbook label. A v0.6 workflow_policy is methodology on
+		// Clock B regardless of that stale explicit value; env_procedure and
+		// every other class keep their stored clock.
+		if e.Clock == ClockEphemeral && effectiveClass == ClassWorkflowPolicy {
+			return ClockDeclaration
+		}
 		return e.Clock
 	}
 	if IsGuardrailExempt(e) || strings.TrimSpace(e.LedgerRef) != "" {
@@ -321,13 +329,16 @@ func ClockOfWithFlags(e *Entry, hasSelfFactQuote, hasDirectSelfAuth bool) ClockK
 	if e.MemoryClass == ClassCoreProfile || e.MemoryClass == ClassEntityDossier {
 		return ClockDeclaration
 	}
+	if effectiveClass == ClassWorkflowPolicy {
+		return ClockDeclaration
+	}
 	if SelfFactWithFlag(e, hasSelfFactQuote) || IsSkeletonPredicate(e.Predicate) || IsTrueUserOwned(e) {
 		return ClockDeclaration
 	}
 	if e.Facet == Persona && (slices.Contains(e.Flags, "durable") || hasDirectSelfAuth) {
 		return ClockDeclaration
 	}
-	return DefaultClockKind(e.Type, e.Facet, e.MemoryClass)
+	return DefaultClockKind(e.Type, e.Facet, effectiveClass)
 }
 
 // IsDirectSelfAuthorityEvidence reports whether ev satisfies ClockOf's direct-user authority check.
@@ -358,6 +369,9 @@ func IsUntrustedAgentOnlyWithFlag(e *Entry, hasEvidence, allUntrusted bool) bool
 	if e.Origin == Seed && strings.EqualFold(strings.TrimSpace(e.TrustLevel), SeedTrustUserConfirmed) {
 		return false
 	}
+	if e.Facet == Workflow && slices.Contains(e.Flags, FlagWorkflowDirectDemo) {
+		return false
+	}
 	return allUntrusted
 }
 
@@ -373,6 +387,9 @@ func IsUntrustedAgentOnly(e *Entry) bool {
 		return false
 	}
 	if e.Origin == Seed && strings.EqualFold(strings.TrimSpace(e.TrustLevel), SeedTrustUserConfirmed) {
+		return false
+	}
+	if e.Facet == Workflow && slices.Contains(e.Flags, FlagWorkflowDirectDemo) {
 		return false
 	}
 	for _, ev := range e.Evidence {

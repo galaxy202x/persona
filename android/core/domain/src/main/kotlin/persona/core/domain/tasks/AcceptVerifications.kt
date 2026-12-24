@@ -67,7 +67,7 @@ fun acceptVerificationItem(
 ): AcceptVerificationItem? {
     val id = todo.id.trim()
     if (id.isEmpty()) return null
-    if (todo.isDone || todo.isCancelled || !todo.startError.isNullOrBlank()) return null
+    if (todo.isClosedForHistory() || todo.isCancelled || todo.failedToStart()) return null
     if (asks > 0 || awaitingRecheck) return null
     if (todo.reviewState != "user_check") return null
     if (todo.decisionDismissed()) return null

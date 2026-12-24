@@ -137,9 +137,8 @@ func TestClosedSessionArchivesItself(t *testing.T) {
 	}
 }
 
-// The automatic archive of a Codex thread (here the App's, #25286) or a runtime session is Persona's alone: the tool is
-// asked nothing when the pass archives it, when a list comes in, nor when new activity or the user restores it. The
-// user's own archive still reaches the tool (#25036).
+// Auto-archive takes closed non-desktop Codex CLI and runtime sessions Persona-only (#25036) and leaves desktop app
+// sessions (Codex App, Claude Desktop) untouched (#8408, #40213); the user's archive still reaches Codex natively.
 func TestAutoArchiveLeavesOtherToolsAlone(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
@@ -152,11 +151,15 @@ func TestAutoArchiveLeavesOtherToolsAlone(t *testing.T) {
 		}
 		nn := playNativeNode(ft, "mac")
 		old := time.Now().Add(-5 * 24 * time.Hour).UTC()
+		closed := func(id, agent, src, surf string) proto.Session {
+			return proto.Session{MachineID: "mac", SessionID: id, Agent: agent, SourceKind: src, Title: id,
+				AgentSurface: surf, Status: proto.StatusOffline, State: proto.StateOffline, UpdatedAt: old}
+		}
 		list := []proto.Session{
-			{MachineID: "mac", SessionID: "codex-thread", Agent: "codex", SourceKind: "codex_history", Title: "codex",
-				AgentSurface: transcript.SurfaceDesktop, Status: proto.StatusOffline, State: proto.StateOffline, UpdatedAt: old},
-			{MachineID: "mac", SessionID: "agy-1", Agent: "agy", SourceKind: proto.SourceRuntime, Title: "agy",
-				Status: proto.StatusOffline, State: proto.StateOffline, UpdatedAt: old},
+			closed("codex-thread", "codex", "codex_history", transcript.SurfaceCLI),
+			closed("agy-1", "agy", proto.SourceRuntime, ""),
+			closed("codex-app", "codex", "codex_history", transcript.SurfaceDesktop),
+			closed("claude-app", "claude", "", transcript.SurfaceDesktop),
 		}
 		ft.d.setSessions("mac", slices.Clone(list))
 		// Archived and restored by hand once: Codex followed both, and its record says restored.
@@ -167,21 +170,18 @@ func TestAutoArchiveLeavesOtherToolsAlone(t *testing.T) {
 			t.Fatalf("the user's archive and restore: %v", asked)
 		}
 		later := time.Now().Add(4 * 24 * time.Hour) // past the restore's own idle time
-		if n := ft.s.archiveClosedSessions(ctx, later); n != 2 {
-			t.Fatalf("archived %d sessions, want 2", n)
+		if n, got := ft.s.archiveClosedSessions(ctx, later), archivedIDs(t, ft.s); n != 2 || got["codex-app"] || got["claude-app"] {
+			t.Fatalf("archived %d (%v), want 2 non-desktop", n, got)
 		}
-		nativeArchiveList(ft, list...) // Persona has it archived and Codex not: that stays so
+		nativeArchiveList(ft, list...) // Persona has CLI archived and Codex not: that stays so
 		if c := nn.calls(); len(c) != len(asked) {
 			t.Fatalf("the automatic archive asked the tools: %v", c[len(asked):])
 		}
 		// New activity restores it, and the tool is not asked to restore what it never archived.
 		list[0].UpdatedAt = time.Now().UTC().Add(time.Second)
 		nativeArchiveList(ft, list...)
-		if archivedIDs(t, ft.s)["codex-thread"] {
-			t.Fatal("new activity did not restore the archive")
-		}
-		if c := nn.calls(); len(c) != len(asked) {
-			t.Fatalf("restoring the automatic archive asked the tool: %v", c[len(asked):])
+		if archivedIDs(t, ft.s)["codex-thread"] || len(nn.calls()) != len(asked) {
+			t.Fatalf("activity restore failed or asked tool: archived=%v calls=%v", archivedIDs(t, ft.s), nn.calls()[len(asked):])
 		}
 		// Nor when the user restores one by hand.
 		archiveNative(t, ft.s, "agy-1", false)
@@ -189,9 +189,9 @@ func TestAutoArchiveLeavesOtherToolsAlone(t *testing.T) {
 		if c := nn.calls(); len(c) != len(asked) {
 			t.Fatalf("restoring an automatic archive by hand asked the tool: %v", c[len(asked):])
 		}
-		// The user's archive is an ordinary one: Codex follows it.
-		archiveNative(t, ft.s, "codex-thread", true)
-		if c := nn.calls(); len(c) != len(asked)+1 || c[len(asked)] != deviceSessionArchive+" codex-thread" {
+		// The user's own archive on a Codex App thread reaches Codex natively.
+		archiveNative(t, ft.s, "codex-app", true)
+		if c := nn.calls(); len(c) != len(asked)+1 || c[len(asked)] != deviceSessionArchive+" codex-app" {
 			t.Fatalf("the user's archive: %v", c)
 		}
 	})

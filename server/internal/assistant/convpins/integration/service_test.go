@@ -150,12 +150,17 @@ func view(t *testing.T, service http.Handler, role string, trusted, supported bo
 
 func edit(t *testing.T, service http.Handler, method, path string, changed bool) {
 	t.Helper()
+	editWithEnded(t, service, method, path, changed, strings.HasSuffix(path, "/end-and-pin"))
+}
+
+func editWithEnded(t *testing.T, service http.Handler, method, path string, changed, ended bool) {
+	t.Helper()
 	trace := new(g.Trace)
 	result := trace.Do(t, service, method, path, "", 200)
 	var receipt w.EndAndPinReceipt
 	id := strings.Split(path, "/")[5]
-	if json.Unmarshal(result.Body.Bytes(), &receipt) != nil || string(receipt.ConversationID) != id || receipt.Changed != changed || receipt.Pinned != (method == "POST") || receipt.Ended != strings.HasSuffix(path, "/end-and-pin") {
-		t.Fatalf("%s %s = %s", method, path, result.Body)
+	if json.Unmarshal(result.Body.Bytes(), &receipt) != nil || string(receipt.ConversationID) != id || receipt.Changed != changed || receipt.Pinned != (method == "POST") || receipt.Ended != ended {
+		t.Fatalf("%s %s = %s (want changed=%v ended=%v)", method, path, result.Body, changed, ended)
 	}
 	if changed {
 		trace.WantEvents(t, 1, w.AssistantID)
@@ -321,10 +326,15 @@ func TestDirectionTransitions(t *testing.T) {
 			new(g.Trace).Do(t, service, "POST", direction+"/"+method, "", 200)
 			wantPins(t, profile(t, store), second, g.Other)
 			edit(t, service, "POST", pin, false)
-			edit(t, service, "DELETE", pin, true)
+			// Unpinning an active direction atomically removes its pin and ends the direction.
+			editWithEnded(t, service, "DELETE", pin, true, true)
 			wantPins(t, profile(t, store), second)
-			edit(t, service, "POST", pin, true)
+			wantActiveDirection(t, service, g.Other, false)
+			wantStoredDirectionIDs(t, store)
+			// Promote again, then verify legacy end-and-pin conversion keeps the pin and ends the direction.
+			new(g.Trace).Do(t, service, "POST", direction+"/make", "", 200)
 			wantActiveDirection(t, service, g.Other, true)
+			wantPins(t, profile(t, store), g.Other, second)
 			edit(t, service, "POST", convert, true)
 			edit(t, service, "POST", convert, false)
 			after := profile(t, store)
@@ -359,9 +369,10 @@ func TestMigrationOnFirstProfileReadOrWrite(t *testing.T) {
 				t.Fatal("migration marker missing")
 			}
 			wantPins(t, saved, g.Other)
-			edit(t, service, "DELETE", pin, true)
+			editWithEnded(t, service, "DELETE", pin, true, true)
 			restarted, _ := manager(store)
 			wantPins(t, view(t, restarted, "full", true, true))
+			wantStoredDirectionIDs(t, store)
 		})
 	}
 }
@@ -373,15 +384,18 @@ func TestPromotionPinsOnceAndEndPreservesChoice(t *testing.T) {
 	trace := new(g.Trace)
 	trace.Do(t, service, "POST", direction+"/make", "", 200)
 	wantPins(t, profile(t, store), g.Other)
+	// Unpinning an active direction ends it and drops its pin; making it a direction again pins it anew.
+	editWithEnded(t, service, "DELETE", pin, true, true)
+	wantPins(t, profile(t, store))
+	wantStoredDirectionIDs(t, store)
+	new(g.Trace).Do(t, service, "POST", direction+"/make", "", 200)
+	wantPins(t, profile(t, store), g.Other)
+	// Ending via /directions/{id}/end preserves the current pin state.
+	new(g.Trace).Do(t, service, "POST", direction+"/end", "", 200)
+	wantPins(t, profile(t, store), g.Other)
+	// Unpinning an ordinary pinned chat drops only the pin without ending any direction.
 	edit(t, service, "DELETE", pin, true)
-	new(g.Trace).Do(t, service, "POST", direction+"/make", "", 200)
 	wantPins(t, profile(t, store))
-	new(g.Trace).Do(t, service, "POST", direction+"/end", "", 200)
-	wantPins(t, profile(t, store))
-	new(g.Trace).Do(t, service, "POST", direction+"/make", "", 200)
-	wantPins(t, profile(t, store), g.Other)
-	new(g.Trace).Do(t, service, "POST", direction+"/end", "", 200)
-	wantPins(t, profile(t, store), g.Other)
 }
 
 func fullProfile(leads ...string) assistant.Settings {
@@ -472,7 +486,7 @@ func TestMenuSaveRacingFirstUnpin(t *testing.T) {
 		}, settings.ProfileKey)
 		first.WantEvents(t, 0, w.AssistantID)
 		wantPins(t, profile(t, store), g.Other)
-		edit(t, peer, "DELETE", pin, true)
+		editWithEnded(t, peer, "DELETE", pin, true, true)
 	}}
 	trace.Refusal(t, service, "PUT", g.Root, body)
 	if saved := profile(t, store); !saved.PinnedDirectionsMigrated || saved.MainContextMenu != w.LabOff {
@@ -544,5 +558,59 @@ func TestDirectionLimit100AndLocalizedHTTPResponses(t *testing.T) {
 	}
 	if !reply.IsError || !strings.Contains(replyText, wantDefault) {
 		t.Fatalf("persona_settings assistant.leaders over limit = %+v, want error containing %q", reply, wantDefault)
+	}
+}
+
+type outsideDirStore struct {
+	*g.Store
+	outside map[string]db.OutsideDirection
+}
+
+func (s *outsideDirStore) OutsideDirections(context.Context) (map[string]db.OutsideDirection, error) {
+	return s.outside, nil
+}
+
+func TestUnpinEndsActiveDirectionRecordsEndedAtAndRejectsOutside(t *testing.T) {
+	store := &outsideDirStore{
+		Store:   new(g.Store),
+		outside: map[string]db.OutsideDirection{"dir-outside": {MachineID: "mac", SessionID: "agent-1"}},
+	}
+	seed(t, store, assistant.Settings{
+		Leaders:             []string{g.Other, "dir-outside"},
+		PinnedConversations: []w.ConversationPin{{ConversationID: wireids.ConversationID(g.Other), MachineID: "mac"}},
+	})
+	g.Put(t, store, settings.DirectionsKey, map[string]any{
+		g.Other:       map[string]any{"machine_id": "mac", "name": "Release Direction"},
+		"dir-outside": map[string]any{"name": "Outside Direction"},
+	})
+	service, _ := manager(store)
+
+	// Profile exposes direction_limit = 100.
+	resp := new(g.Trace).Do(t, service, "GET", g.Root, "", 200)
+	var meta struct {
+		DirectionLimit int `json:"direction_limit"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &meta); err != nil || meta.DirectionLimit != 100 {
+		t.Fatalf("GET %s direction_limit = %d (err=%v), want 100", g.Root, meta.DirectionLimit, err)
+	}
+
+	// Unpinning an outside direction is refused with 409 conversation_role_conflict without mutating leaders.
+	refusal := new(g.Trace).Do(t, service, "DELETE", g.Root+"/conversations/dir-outside/pin", "", 409)
+	if !strings.Contains(refusal.Body.String(), "conversation_role_conflict") {
+		t.Fatalf("unpin outside direction = %s, want conversation_role_conflict", refusal.Body.String())
+	}
+	wantStoredDirectionIDs(t, store, g.Other, "dir-outside")
+
+	// Unpinning a conversation-backed active direction atomically drops pin, ends direction, and records EndedAt.
+	editWithEnded(t, service, "DELETE", pin, true, true)
+	wantPins(t, profile(t, store))
+	wantStoredDirectionIDs(t, store, "dir-outside")
+	wantActiveDirection(t, service, g.Other, false)
+
+	dirs := g.Read[map[string]struct {
+		EndedAt *time.Time `json:"ended_at"`
+	}](t, store, settings.DirectionsKey)
+	if dirs[g.Other].EndedAt == nil {
+		t.Fatalf("direction %s EndedAt was not persisted on unpin", g.Other)
 	}
 }

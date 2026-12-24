@@ -641,10 +641,19 @@ func selfCheck(u *Unit, ev []obsEvidence) ([]obsEvidence, string) {
 }
 
 // obsFields are an observation's own words, by name: what the language checks read and the rewrite gets.
+// The process structure's list items are fields of their own ("step_0", "anti_pattern_1"): the wording check,
+// the secret scan, the length check and the rewrite all see every step and warning, not only the joined choice.
 func obsFields(o *schema.Observation) map[string]*string {
-	return map[string]*string{"text": &o.Text, "situation": &o.Situation, "choice": &o.Choice, "rejected": &o.Rejected,
+	fields := map[string]*string{"text": &o.Text, "situation": &o.Situation, "choice": &o.Choice, "rejected": &o.Rejected,
 		"why": &o.Why, "exception": &o.Exception, "pitfall": &o.Pitfall, "fix": &o.Fix, "action": &o.Impact.Action,
-		"principle": &o.Principle, "hint": &o.Hint}
+		"principle": &o.Principle, "hint": &o.Hint, "task_hint": &o.TaskHint, "exit_criteria": &o.ExitCriteria}
+	for i := range o.Steps {
+		fields[fmt.Sprintf("step_%d", i)] = &o.Steps[i]
+	}
+	for i := range o.AntiPatterns {
+		fields[fmt.Sprintf("anti_pattern_%d", i)] = &o.AntiPatterns[i]
+	}
+	return fields
 }
 
 func factFields(it *schema.Item) map[string]*string {
@@ -875,6 +884,16 @@ func inferObservationDomain(u *Unit, f entry.Facet, sessionCls entry.SessionClas
 func (c *Curator) checkObservation(w *verify.Window, u *Unit, k *known, tier string, o schema.Observation) observation {
 	f := entry.Facet(strings.TrimSpace(o.Facet))
 	bad := func(code string) observation { return observation{rej: code} }
+	if f == entry.Workflow {
+		if !normalizeWorkflowObservation(&o) {
+			return bad(verify.Schema)
+		}
+		applyWorkflowFallbacks(&o)
+	} else {
+		// The structure belongs to process observations only.
+		o.WorkflowKind, o.TaskType, o.TaskHint, o.ExitCriteria = "", "", "", ""
+		o.Steps, o.AntiPatterns = nil, nil
+	}
 	if o.Confidence == "" {
 		o.Confidence = "medium" // a smaller model leaves it out now and then; the schema count still says so
 	}
@@ -924,9 +943,11 @@ func (c *Curator) checkObservation(w *verify.Window, u *Unit, k *known, tier str
 		(f == entry.Persona || f == entry.Workflow || f == entry.People || f == entry.Judgement):
 		// Dispatched tasks and meta-dev sessions block supervisor hallucination and software-spec bleed.
 		return bad(obsFacetNotAllowed)
-	case isAgentOrTools && sessionCls != entry.SessionDirectHuman && (f == entry.Persona || f == entry.Workflow || f == entry.People):
-		// Coding-agent / tool-segment sessions may never write persona, workflow, or people cards;
-		// SessionDirectHuman S3 sessions are allowed and still enforce selfCheck / speaker attribution below.
+	case isAgentOrTools && sessionCls != entry.SessionDirectHuman &&
+		(f == entry.Persona || f == entry.Workflow && sessionCls != entry.SessionCodingAgent || f == entry.People):
+		// Coding-agent workflow has a narrow direct-user-demonstration exception,
+		// applied after attribution below. Persona and people cards, and workflow
+		// from every other non-direct session class, stay blocked.
 		return bad(obsFacetNotAllowed)
 	case tier == triage.TierBackground && f != entry.People && f != entry.Persona:
 		return bad(verify.TierNotAllowed)
@@ -971,6 +992,8 @@ func (c *Curator) checkObservation(w *verify.Window, u *Unit, k *known, tier str
 		Situation: strings.TrimSpace(o.Situation), Choice: strings.TrimSpace(o.Choice), Rejected: strings.TrimSpace(o.Rejected),
 		Why: strings.TrimSpace(o.Why), Exception: strings.TrimSpace(o.Exception), Object: strings.TrimSpace(o.Object),
 		Pitfall: strings.TrimSpace(o.Pitfall), Fix: strings.TrimSpace(o.Fix), Inferred: o.Inferred, Domain: o.Domain,
+		WorkflowKind: o.WorkflowKind, TaskType: o.TaskType, TaskHint: o.TaskHint,
+		Steps: slices.Clone(o.Steps), AntiPatterns: slices.Clone(o.AntiPatterns), ExitCriteria: o.ExitCriteria,
 		Impact: entry.Impact{Moment: strings.TrimSpace(o.Impact.Moment), Action: strings.TrimSpace(o.Impact.Action), Object: strings.TrimSpace(o.Impact.Object)},
 		Origin: origin, OriginVersion: schema.DailyPrompt + "@" + schema.Ruleset,
 		Scopes: scopesOf(f, o.Scope, o.Object, k), Flags: flags}
@@ -988,6 +1011,7 @@ func (c *Curator) checkObservation(w *verify.Window, u *Unit, k *known, tier str
 		if kept, rej = selfCheck(u, ev); rej != "" {
 			return bad(rej)
 		}
+		groundOn := kept // the lines the observation must stand on
 		directCorrection := hasDirectUserCorrection(w, kept, o)
 		if isAgentOrTools && sessionCls == entry.SessionCodingAgent && f == entry.Judgement {
 			// Coding-agent S3/S4 may only write judgement when the user directly typed a non-relayed correction.
@@ -1002,6 +1026,27 @@ func (c *Curator) checkObservation(w *verify.Window, u *Unit, k *known, tier str
 				return bad(obsFacetNotAllowed)
 			}
 		}
+		if f == entry.Workflow {
+			if sessionCls == entry.SessionCodingAgent {
+				if !codingAgentWorkflowAllowed(w, kept, o) {
+					return bad(obsFacetNotAllowed)
+				}
+				e.Flags = appendFlag(e.Flags, entry.FlagWorkflowDirectDemo)
+			}
+			// A discussion may cite the proposal from another person or the
+			// assistant as stimulus, but the user's own modification or ruling
+			// must remain substantive primary evidence.
+			if len(ev) > len(kept) && !hasSubstantiveWorkflowRuling(w, kept, o) {
+				return bad(obsNotSelf)
+			}
+			// Grounding reads the user's own lines only in a coding-agent session: the assistant's
+			// wording never grounds (nor exempts) a workflow there. Stimulus rows are attached after.
+			groundOn = kept
+			kept = withWorkflowStimulus(kept, ev)
+			if sessionCls != entry.SessionCodingAgent {
+				groundOn = kept
+			}
+		}
 		if f != entry.Persona {
 			if (f == entry.Judgement || f == entry.Workflow || f == entry.Interaction) && e.Choice == "" {
 				return bad(verify.Schema)
@@ -1010,7 +1055,7 @@ func (c *Curator) checkObservation(w *verify.Window, u *Unit, k *known, tier str
 				return bad(judgementGeneric)
 			}
 			var quotes []string
-			for _, x := range kept {
+			for _, x := range groundOn {
 				quotes = append(quotes, x.Quote)
 			}
 			switch grounded(e.Text+e.Situation+e.Choice+e.Rejected+e.Why, strings.Join(quotes, ""), minGrounded) {
@@ -1410,6 +1455,11 @@ func (c *Curator) ingestObservations(w *verify.Window, u *Unit, k *known, tier s
 		if r.rej == "" {
 			co := o
 			co.Text = r.e.Text // checkObservation may have synthesized Text from Object/Pitfall/Fix; check that text
+			// The same for the choice (synthesized from the steps when absent) and the process structure as kept
+			// (trimmed and clipped; cleared for facets without one).
+			co.Choice = r.e.Choice
+			co.TaskHint, co.ExitCriteria = r.e.TaskHint, r.e.ExitCriteria
+			co.Steps, co.AntiPatterns = slices.Clone(r.e.Steps), slices.Clone(r.e.AntiPatterns)
 			if rej := wordingCheck(obsFields(&co), lang, owner); rej != "" {
 				r = observation{rej: rej}
 			} else {

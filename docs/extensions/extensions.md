@@ -2583,8 +2583,8 @@ Installing an extension means running a new program on the hub machine, so packa
 - **Admin UI** (the **Extensions** page in `/admin`, [admin.md](../operations/admin.md) ("Extensions")): a session signed in with the admin password, subject to the access scope, CSRF and preview rate limits; endpoints under `/api/v1/admin/extensions…`.
   The admin UI can already add computers and hand out credentials, which matters as much as installing extensions, so it uses the same password; the audit log records it as `admin UI`.
 
-The phone (device credentials) can see the list, toggle, change config and fill in secrets; install, upgrade, roll back and uninstall only work for **extensions from a registered extension marketplace** (see "Extension marketplace").
-Arbitrary sources (directories, files, URLs, uploads, running elsewhere) still go only through the two ways above.
+The phone (device credentials) can see the list, toggle, change config and fill in secrets; install, upgrade and roll back only work for **extensions from a registered extension marketplace** (see "Extension marketplace"), while uninstall works for any installed package that is neither attached/remote nor read-only (both marketplace and local `file:` / `dir:` / `https:` / `upload:` installs).
+Arbitrary sources (directories, files, URLs, uploads, running elsewhere) still require the two owner-only paths above for install, upgrade, roll back, attach/detach, and purging retained data for an already-removed extension.
 
 Every install, upgrade and uninstall is a step-by-step operation (download → verify → unpack → check → consent → install command-line programs → install → start → sync to computers), and clients can see the progress and which step it's stuck on; see [protocol.md](../protocol/protocol.md) ("Extension install, upgrade and uninstall progress") (#3277).
 
@@ -3784,7 +3784,7 @@ The `-` endpoints below exist only when `features` in `/health` and hello includ
 | `POST /api/v1/extensions/{id}/-/upgrade` `{preview_id, permissions_digest?}` | Same as above | Needs the digest when permissions grow |
 | `POST /api/v1/extensions/{id}/-/rollback` | Same as above | Restores the previous package version, or the yielded compiled-in built-in predecessor on the anchored and anchor-less hand-off paths (#16263); 400 `rollback_failed` when no rollback is accepted (no previous version, `remote:` source, attached package, identity problem, or a build without the built-in). The detail's `rollback` object reports the same decision and the target version (#21926) |
 | `POST /api/v1/extensions/{id}/-/attach` `{source}`, `POST …/{id}/-/detach` | Same as above | Returns the details; a refusal is 400 `attach_failed` / `detach_failed` with the reason. See "Attaching an installed package" |
-| `DELETE /api/v1/extensions/{id}/-/` `?keep_data=1` | Same as above | Omit or send `1`/`true` to keep data. Explicit `0`/`false` purges. |
+| `DELETE /api/v1/extensions/{id}/-/` `?keep_data=1` | Master token over loopback, or full-access devices for installed non-attached, non-read-only packages | Omit or send `1`/`true` to keep data. Explicit `0`/`false` purges (purging retained data after removal remains loopback-only). |
 | `/api/v1/admin/extensions…` | Admin UI sessions | The same preview / install / upgrade / rollback / uninstall / switch, plus browser upload; see [admin.md](../operations/admin.md) ("API") |
 | Any `/api/v1/extensions/{id}/{path…}` | Full-access devices | HTTP forwarded to the extension (WebSocket too), with the app's `Authorization` and `token` removed and the caller's identity added (see below); on-demand extensions are started first |
 

@@ -26,7 +26,6 @@ import { verifyDrawerLabsSource } from "../../lib/labs-verify-drawer";
 import { uiLabSource } from "../../lib/ui-lab-source";
 import { reviewReportLabsSource } from "../../lib/labs-review-report";
 import { sessionInsightsLabsSource } from "../../lib/labs-session-insights";
-import { stagedNewAgentLabsSource } from "../../lib/labs-staged-new-agent";
 import { graphNarrowLabsSource } from "../../lib/labs-graph-narrow";
 import { readableWorkRowsLabsSource } from "../../lib/labs-readable-work-rows";
 import { timelineHighlightsLabsSource } from "../../lib/labs-timeline-highlights";
@@ -66,7 +65,6 @@ export interface LabsModule {
 }
 
 const terminalLocalOutput = terminalLocalOutputLabsSource();
-const stagedNewAgent = stagedNewAgentLabsSource();
 const graphNarrow = graphNarrowLabsSource();
 const selectionAutofocus = selectionAutofocusLabsSource();
 const directionOutline = directionOutlineLabsSource();
@@ -502,7 +500,6 @@ function LabCards({ manager, newIds = [], labCard }: { manager: string; newIds?:
     side_workspace: anchored("side-workspace-lab", form(workspaceLabsSource(manager), { fieldBadge: badge("side_workspace", "enabled") })),
     review_report: anchored("review-report-lab", form(reviewReportLabsSource(manager), { fieldBadge: badge("review_report") })),
     session_insights: anchored("session-insights-lab", form(sessionInsightsLabsSource(manager), { fieldBadge: badge("session_insights") })),
-    staged_new_agent: anchored("staged-new-agent-lab", form(stagedNewAgent)),
     graph_narrow: anchored("graph-narrow-lab", <GraphNarrowLab labCard={labCard} />),
     selection_menu: anchored("selection-menu-lab", form(selectionMenuLabsSource(manager), { fieldBadge: badge("selection_menu", "enabled") })),
     selection_autofocus: anchored("selection-autofocus-lab", form(selectionAutofocus)),
@@ -524,7 +521,7 @@ function LabCards({ manager, newIds = [], labCard }: { manager: string; newIds?:
     assistant: ["timeline_highlights", "switch_reference_handoff", "main_context_menu", "session_insights", "selection_menu", "selection_autofocus", "direction_outline"],
     knowledge: ["kb_topic_tree"],
     automation: ["collaboration_workspace", "covered_by_task", "review_report"],
-    agents: ["agents_highlights", "staged_new_agent", "terminal_local_output"],
+    agents: ["agents_highlights", "terminal_local_output"],
     integrations: ["meeting_auto_join", "online_meetings", "health_main_chat", "health_workspace", "health_dashboard", "health_strength_atlas"],
   };
   return (

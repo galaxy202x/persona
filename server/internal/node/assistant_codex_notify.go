@@ -126,6 +126,12 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 		return // a subagent's thread: its items are in the main rollout's events anyway
 	}
 	switch method {
+	case "thread/queue/changed":
+		// The persistent queue changed out of band (TUI, another client, auto-drain). Refresh the
+		// projection cache so the next session list shows the new queue without a wire read on it.
+		if ev.ThreadID == "" || ev.ThreadID == thread {
+			n.refreshAssistantCodexQueue(c, thread)
+		}
 	case "turn/plan/updated":
 		c.mu.Lock()
 		applied := ev.ThreadID != "" && ev.ThreadID == c.threadID &&

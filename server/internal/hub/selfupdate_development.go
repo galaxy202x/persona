@@ -118,7 +118,7 @@ func (u *updater) autoLocked() bool {
 	if u.developmentLocked() {
 		return u.settings.DevelopmentAuto
 	}
-	return u.settings.auto()
+	return u.settings.AutoEnabled()
 }
 
 func (u *updater) selectedDevelopment() bool {
@@ -356,8 +356,8 @@ func (u *updater) buildDevelopment(ctx context.Context, r *update.Published) err
 		Preflight json.RawMessage `json:"hub_preflight"`
 	}
 	source := u.h.updateSource()
-	releaseURL := source.url
-	if releaseURL == "" && source.urlErr == nil && !u.h.cfg.Security.PrivateNetworkOnly {
+	releaseURL := source.URL
+	if releaseURL == "" && source.URLErr == nil && !u.h.cfg.Security.PrivateNetworkOnly {
 		// The first Web development build can also start from a hub with no release source.
 		releaseURL = officialReleaseUpdateURL
 	}

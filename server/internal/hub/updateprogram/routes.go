@@ -55,6 +55,8 @@ type settingsBody struct {
 	AutoNoticeSeen   *bool   `json:"auto_notice_seen"`
 	AutoUpdateNodes  *bool   `json:"auto_update_nodes"`
 	HideUpdateNotice *bool   `json:"hide_update_notice"`
+	// Nil keeps the current interval; otherwise it must be within [MinCheckIntervalMinutes, MaxCheckIntervalMinutes].
+	CheckIntervalMinutes *int `json:"check_interval_minutes,omitempty"`
 	// Declarative snapshot settings only: a folder and a count, never a
 	// command. An empty folder restores the recommended default.
 	DevelopmentBackupDirectory *string `json:"development_backup_directory"`

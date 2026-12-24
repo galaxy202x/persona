@@ -33,6 +33,8 @@
   "relay_setup_held_title": "Messages paused: launcher unavailable",
   "relay_setup_held_launcher": "Messages to “{conversation}” are held because launcher “{launcher}” is missing or unavailable. Fix the launcher or choose another one for this conversation to resume delivery.",
   "relay_setup_held_generic": "Messages to “{conversation}” are held until its computer or launcher setup is fixed.",
+  "relay_supervision_model_held_title": "Supervision messages paused",
+  "relay_supervision_model_held": "The supervision model (assistant.supervise) is incompatible with the engine for “{conversation}”. In Settings, change or clear the Background supervisor model. Queued messages will resume automatically.",
   "relay_tools_held_title": "Messages paused: tools not loading",
   "relay_tools_held": "Messages to “{conversation}” are held because it could not load Persona's tools. Persona keeps trying and delivers them once the tools load.",
   "relay_auth_held_title": "Messages paused: sign-in required",

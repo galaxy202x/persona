@@ -256,7 +256,8 @@ export function PreviewSidebar({
 
   const localRowMaskCount = isDefaultRowDisplay(localRowDisplay)
     ? 0
-    : (localRowDisplay.machineBadge ? 0 : 1) +
+    : (localRowDisplay.todoTag ? 0 : 1) +
+      (localRowDisplay.directionBadge ? 0 : 1) +
       (localRowDisplay.originMark ? 0 : 1) +
       (localRowDisplay.timestamp ? 0 : 1) +
       (localRowDisplay.secondaryHints ? 0 : 1);

@@ -20,6 +20,14 @@ describe("connector profiles", () => {
     expect(startup).not.toContain("lib-connectors");
   });
 
+  it("keep the connector pages' strings out of the early catalog, though an opener's mark there asks for a brand", () => {
+    expect(read("./opener-icons.ts")).not.toMatch(importsConnectors);
+    const eager = startupMatcher([...startup, ...early]);
+    const pages = [...read("./connectors.ts").matchAll(/\bt\("(lib-connectors\.[a-z_]+)"/g)].map((m) => m[1]);
+    expect(pages.length).toBeGreaterThan(0);
+    expect(pages.filter(eager)).toEqual([]);
+  });
+
   it("have every string the table reads at load loaded before the page that reads them", () => {
     const keys = [...read("./connector-profiles.ts").matchAll(/\bt\("(lib-connectors\.[a-z_]+)"/g)].map((m) => m[1]);
     expect(keys.length).toBeGreaterThan(0);

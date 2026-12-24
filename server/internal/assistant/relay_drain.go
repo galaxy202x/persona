@@ -176,7 +176,7 @@ func (b *relayBook) msgBackoffLocked(to string, msg relayMsg, now time.Time) tim
 	last, stuck := b.stuck[to]
 	msgID := relayMsgID(to, msg)
 	return supervisequeue.MsgBackoff(
-		max(b.setup.Remaining(to, now), b.offline.Remaining(to, now)), relayRetryGap, b.msgBackoff[to][msgID],
+		max(b.setup.RemainingForRelay(to, now, msg.holdsSupervisionTurn()), b.offline.Remaining(to, now)), relayRetryGap, b.msgBackoff[to][msgID],
 		stuck && msg == last, b.failedAt[to], b.msgFailedAt[to][msgID], now,
 	)
 }
@@ -907,9 +907,8 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 				delete(b.msgFailedAt, id)
 				delete(b.msgBackoff, id)
 				delete(b.permanentFails, relayMsgID(id, msg))
-				b.setup.Clear(id)
 				b.offline.Clear(id)
-				if next, cleared := supervisequeue.ClearSetupNotice(b.st.SetupNotified, id); cleared {
+				if next, cleared := b.setup.Delivered(b.st.SetupNotified, id, msg.holdsSupervisionTurn()); cleared {
 					b.st.SetupNotified = next
 					if !leaves {
 						s.saveRelayRowsLocked(id)

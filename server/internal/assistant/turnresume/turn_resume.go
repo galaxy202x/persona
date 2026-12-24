@@ -217,8 +217,8 @@ func (c *Component) RecoverOne(ctx context.Context, t db.TurnExecution) {
 		case proto.ExecutionRunning, proto.ExecutionStarting, proto.ExecutionUnknown:
 			return
 		case proto.ExecutionOffline:
-			if execution.Source == "runtime" {
-				return // runtime companion (e.g. AGY) is still reconnecting; wait for next scan without burning budget
+			if execution.Source == "runtime" && !execution.RuntimeConnected {
+				return // wait for the owning runtime without spending the resume budget
 			}
 		case proto.ExecutionStopped:
 		default:

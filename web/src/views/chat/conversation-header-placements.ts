@@ -180,6 +180,9 @@ export interface ChatHeaderAction extends HeaderMenuTrigger {
   disabled?: boolean;
   danger?: boolean;
   detail?: string;
+  confirm?: string;
+  confirmDetail?: string;
+  inline?: boolean;
   testId?: string;
   tooltip?: { text: string; testId?: string };
   attentionDot?: { title?: string; terminalWaits?: boolean };
@@ -207,6 +210,9 @@ export interface ChatHeaderOfferedAction extends HeaderMenuTrigger {
   disabled?: boolean;
   danger?: boolean;
   detail?: string;
+  confirm?: string;
+  confirmDetail?: string;
+  inline?: boolean;
   testId?: string;
   tooltip?: { text: string; testId?: string };
   attentionDot?: { title?: string; terminalWaits?: boolean };

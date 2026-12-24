@@ -437,9 +437,14 @@ type streamingRecallPlan struct {
 	top     int
 	actions []*entry.Entry
 	accs    map[string]*streamingRecallAcc
+	// planHot records the hot entry IDs present when the plan's cold scan ran. Any entry absent from planHot
+	// that later appears in s.Entries during the same round was either newly created or faulted in from cold.
+	// Keeping only this hot-tier ID snapshot stays O(|hot|) and never retains cold-corpus IDs.
+	planHot map[string]struct{}
 	lookup  *store.ColdEntryBatchLookup
-	// needsRescan is set by recalledFor when a previously ranked cold candidate became ineligible after an
-	// earlier batch's decisions and the bounded top lists cannot supply the next-best replacement.
+	// needsRescan is set by recalledFor when an earlier batch's decisions invalidate a cold candidate and the
+	// bounded top lists can no longer prove full-corpus equivalence (either a ranked cold candidate became
+	// ineligible, or an unranked cold promotion could have lowered the real pool across the recallAll boundary).
 	needsRescan bool
 }
 
@@ -447,6 +452,10 @@ func buildStreamingRecallPlan(s *store.State, actions []*entry.Entry, top int) *
 	p := &streamingRecallPlan{s: s, top: top, actions: slices.Clone(actions), accs: make(map[string]*streamingRecallAcc, len(actions))}
 	if s == nil || len(actions) == 0 || !s.HasColdStore() {
 		return p
+	}
+	p.planHot = make(map[string]struct{}, len(s.Entries))
+	for id := range s.Entries {
+		p.planHot[id] = struct{}{}
 	}
 	byFacet := map[entry.Facet][]*streamingRecallAcc{}
 	for _, a := range actions {
@@ -492,14 +501,29 @@ func (p *streamingRecallPlan) recalledFor(actions []*entry.Entry) map[string][]*
 		byFacet[a.Facet] = append(byFacet[a.Facet], acc)
 	}
 	// Hot entries are cheap to rescan and may have changed since the previous batch's decisions.
-	for _, e := range s.Entries {
+	// Also collect newly hot entries (absent from planHot) per facet: an unranked cold candidate that was
+	// faulted in after the plan scan is not listed in acc.removed, so if it was invalidated (or became
+	// double-counted as a live hot entry while still counted in acc.total), its missing decrement could
+	// otherwise skew acc.total across the recallAll boundary.
+	var newHotByFacet map[entry.Facet][]*entry.Entry
+	for id, e := range s.Entries {
 		feedStreamingRecall(s, byFacet, e)
+		if p.planHot != nil && e != nil {
+			if _, existed := p.planHot[id]; !existed {
+				if newHotByFacet == nil {
+					newHotByFacet = map[entry.Facet][]*entry.Entry{}
+				}
+				newHotByFacet[e.Facet] = append(newHotByFacet[e.Facet], e)
+			}
+		}
 	}
 	for _, acc := range accs {
 		if !acc.scanLarge {
 			continue
 		}
+		removedSet := map[string]struct{}{}
 		for _, sc := range acc.removed {
+			removedSet[sc.entryID()] = struct{}{}
 			e := s.Entries[sc.entryID()]
 			if e == nil || !isCandidateFor(e, acc.a) {
 				acc.needsRescan = true
@@ -507,6 +531,44 @@ func (p *streamingRecallPlan) recalledFor(actions []*entry.Entry) map[string][]*
 				break
 			}
 		}
+		if acc.needsRescan {
+			continue
+		}
+		if promoted := newHotByFacet[acc.a.Facet]; len(promoted) > 0 && acc.total > recallAll {
+			// Upper bound on unranked cold candidates that could have belonged to acc's pool when the plan
+			// was built and have since been faulted into s.Entries (either invalidated, or live and therefore
+			// counted once in acc.total from the cold scan and once from the hot scan above).
+			// Only when subtracting those possible duplicate/invalidated cold counts could cross the <= recallAll
+			// boundary does finalizeIDs risk taking the ranked truncation branch instead of returning the full pool.
+			untracked := 0
+			for _, e := range promoted {
+				if _, seen := removedSet[e.ID]; seen {
+					continue
+				}
+				if isCandidateFor(e, acc.a) {
+					// Live newly-hot entry: if it came from cold (unranked), acc.total counted it twice.
+					untracked++
+					continue
+				}
+				// No longer eligible: re-check structural eligibility ignoring invalidation fields
+				// (MergedInto/ValidTo/Status) so unrelated subjects/people/scopes do not trigger rescans.
+				probe := *e
+				probe.MergedInto = ""
+				probe.ValidTo = ""
+				probe.Status = entry.Stable
+				if isCandidateFor(&probe, acc.a) {
+					untracked++
+				}
+			}
+			if untracked > 0 && acc.total-untracked <= recallAll {
+				acc.needsRescan = true
+				p.needsRescan = true
+			}
+		}
+	}
+	if p.needsRescan {
+		// refreshFor will rebuild the plan and call recalledFor again; skip pointless cold lookups here.
+		return out
 	}
 	ids := make(map[string][]string, len(accs))
 	needed := map[string]bool{}
@@ -570,7 +632,8 @@ func (p *streamingRecallPlan) recalledFor(actions []*entry.Entry) map[string][]*
 }
 
 // refreshFor is recalledFor plus one causal-invalidations rebuild. The rebuild performs another cold scan only
-// when an earlier batch invalidated a ranked cold entry; ordinary promotions of still-live entries need none.
+// when an earlier batch invalidated a ranked cold entry or an unranked cold promotion could have lowered the real
+// candidate pool to or below recallAll; ordinary promotions of still-live entries need none.
 // It must be called with the store lock held.
 func (p *streamingRecallPlan) refreshFor(actions []*entry.Entry) map[string][]*entry.Entry {
 	out := p.recalledFor(actions)
@@ -582,6 +645,7 @@ func (p *streamingRecallPlan) refreshFor(actions []*entry.Entry) map[string][]*e
 	fresh := buildStreamingRecallPlan(p.s, roundActions, p.top)
 	p.accs = fresh.accs
 	p.actions = fresh.actions
+	p.planHot = fresh.planHot
 	p.lookup = nil
 	out = p.recalledFor(actions)
 	return out

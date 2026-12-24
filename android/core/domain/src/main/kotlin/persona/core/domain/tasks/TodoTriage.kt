@@ -57,8 +57,8 @@ fun Todo.triageStatus(
     now: Long = System.currentTimeMillis(),
     pendingCards: Map<SessionKey, List<Interaction>> = emptyMap(),
 ): TriageStatus {
-    if (!startError.isNullOrEmpty()) return TriageStatus.Failed
-    if (isDone) return TriageStatus.Done
+    if (failedToStart(lookup)) return TriageStatus.Failed
+    if (isClosedForHistory(lookup)) return TriageStatus.Done
     val active = currentAgents
     if (active.isEmpty()) {
         val summary = view
@@ -120,7 +120,7 @@ fun activeSubtaskStatus(
 ): TriageStatus? {
     var rolled: TriageStatus? = null
     for (child in todos) {
-        if (child.partOf != parentId || child.id == parentId || child.isDone || child.isCancelled || child.id.startsWith("todo_od_")) continue
+        if (child.partOf != parentId || child.id == parentId || child.isClosedForHistory(lookup) || child.isCancelled || child.id.startsWith("todo_od_")) continue
         when (child.triageStatus(lookup, now, pendingCards)) {
             TriageStatus.Working -> return TriageStatus.Working
             TriageStatus.Waiting -> rolled = TriageStatus.Waiting
@@ -221,8 +221,8 @@ fun Todo.restStatus(
     now: Long = System.currentTimeMillis(),
     pendingCards: Map<SessionKey, List<Interaction>> = emptyMap(),
 ): TodoRestStatus? {
-    if (isDone || isCancelled || !startError.isNullOrEmpty()) return null
-    if (supervision?.state == "user_check" || acceptedAtRest(lookup, now, pendingCards) || waitsForOwner() || deliveredAwaitingReview(lookup, now, pendingCards)) return null
+    if (isClosedForHistory(lookup) || isCancelled || failedToStart(lookup)) return null
+    if (supervision?.state == "user_check" || acceptedAtRest(lookup, now, pendingCards) || waitsForOwner(lookup) || deliveredAwaitingReview(lookup, now, pendingCards)) return null
     val st = triageStatus(lookup, now, pendingCards)
     if (st != TriageStatus.NotStarted && st != TriageStatus.FollowUp) return null
     openPRRestStatus(now)?.let { return it }
@@ -280,6 +280,7 @@ fun Todo.triage(
 ): Triage {
     val last = lastActivity(lookup, restoredAt)
     val status = triageStatus(lookup, now, pendingCards)
+    val closed = isClosedForHistory(lookup)
     // Seen files an unsupervised finished turn (#5707), never a task that still needs acceptance (#5732).
     // Explicit closure and acceptance are already Done; Seen does not move them through awaiting review.
     val seenMs = ms(this.seenAt)
@@ -289,25 +290,25 @@ fun Todo.triage(
     fun at(section: TriageSection, rule: TriageRule) = Triage(section, rule, last)
     val review = reviewState
     // Only its report closes a concern: no other signal files an open one with finished work or shelves it.
-    val concern = kind == "concern" && !isDone
+    val concern = kind == "concern" && !closed
 
     if (isCancelled) return at(TriageSection.Cancelled, TriageRule.Cancelled)
+    if (superseded || isSupersededFailedStart()) return at(TriageSection.Done, TriageRule.Superseded)
     if (status == TriageStatus.Failed) {
-        // the same piece of work finished in a related to-do ([supersededFailedStarts]): history, nothing to retry
-        if (superseded) return at(TriageSection.Done, TriageRule.Superseded)
+        // A genuinely covered first start is history; an unrelated follow-up diagnostic never enters this rule.
         if (now - last < SHELVE_AFTER_MS) return at(TriageSection.Waiting, TriageRule.FailedStart)
         if (concern) return at(TriageSection.Other, TriageRule.Rest)
         return at(TriageSection.Done, TriageRule.FailedStart)
     }
     if (status == TriageStatus.NeedsYou || status == TriageStatus.Interrupted) return at(TriageSection.Waiting, TriageRule.AgentAsks)
     val ownerDelivery = hold?.unblock == HoldUnblock.User
-    val ownerReview = review == "user_check" ||
+    val ownerReview = supervision?.state == "user_check" ||
         !decisionDismissed() && (review == "needs_user" || ask?.outcome == "decide" || ask?.outcome == "cannot")
-    if (!isDone && (ownerDelivery || ownerReview)) {
+    if (!closed && (ownerDelivery || ownerReview)) {
         return at(TriageSection.Waiting, TriageRule.OwnerDecides)
     }
     if (status == TriageStatus.Working || status == TriageStatus.Waiting) return at(TriageSection.Working, TriageRule.AgentRunning)
-    if (isDone) return at(if (kind == "concern" && fresh(ms(doneAt))) TriageSection.JustDone else TriageSection.Done, TriageRule.Closed)
+    if (closed) return at(if (kind == "concern" && fresh(ms(doneAt))) TriageSection.JustDone else TriageSection.Done, TriageRule.Closed)
     if (!concern && acceptanceStands) return at(TriageSection.Done, TriageRule.Accepted)
     // Live is delivery, not acceptance: an unreviewed live task stays open and awaiting review, however old (#5732).
     if (!concern && delivery?.state == "live") return at(TriageSection.JustDone, TriageRule.FinishedUnseen)
@@ -339,10 +340,10 @@ fun Todo.showsJustFinished(t: Triage, now: Long): Boolean {
  * Whether a to-do counts toward the header's open count: not closed, accepted or shelved. An unaccepted delivery
  * still counts after being seen, as does a finished turn filed under Check and close (#19378).
  */
-fun Todo.countsAsOpen(t: Triage): Boolean {
-    // a failed start has done_at too (the hub ends it), yet while it waits on the owner it is theirs to retry: open
+fun Todo.countsAsOpen(t: Triage, sessionLookup: ((SessionKey) -> Session?)? = null): Boolean {
+    // A failed start has done_at too; a follow-up failure also stays open with its prior round.
     if (t.rule == TriageRule.FailedStart) return t.section == TriageSection.Waiting
-    if (isDone || t.section == TriageSection.Cancelled || t.section == TriageSection.Shelved || t.section == TriageSection.Done) return false
+    if (isClosedForHistory(sessionLookup) || t.section == TriageSection.Cancelled || t.section == TriageSection.Shelved || t.section == TriageSection.Done) return false
     return t.rule != TriageRule.Accepted && t.rule != TriageRule.Deployed
 }
 
@@ -370,7 +371,7 @@ enum class TodoBucket { Open, Shelved, Closed }
 fun Todo.bucket(lookup: (SessionKey) -> Session?, now: Long, restoredAt: Long = 0, superseded: Boolean = false): TodoBucket {
     val t = triage(lookup, now, restoredAt, superseded = superseded)
     return when {
-        countsAsOpen(t) -> TodoBucket.Open
+        countsAsOpen(t, lookup) -> TodoBucket.Open
         t.section == TriageSection.Shelved -> TodoBucket.Shelved
         else -> TodoBucket.Closed
     }
@@ -381,8 +382,11 @@ fun Todo.bucket(lookup: (SessionKey) -> Session?, now: Long, restoredAt: Long = 
  * owner (rule 1), which the hub closed itself and the page counts as open (#3713). Ticking an open one closes it (done:
  * for a failed start the hub clears its start error, so it moves to Just finished); unticking a closed one reopens it.
  */
-fun Todo.checksAsOpen(t: Triage?): Boolean =
-    !isDone || !startError.isNullOrEmpty() && t?.rule == TriageRule.FailedStart && t.section == TriageSection.Waiting
+fun Todo.checksAsOpen(t: Triage?, sessionLookup: ((SessionKey) -> Session?)? = null): Boolean {
+    if (isSupersededFailedStart()) return false
+    if (failedToStart(sessionLookup) && t?.section == TriageSection.Done) return false
+    return !isClosedForHistory(sessionLookup)
+}
 
 /** An accepted task its hub reopened with more work, with nothing of it running or asking: it reads Accepted, not Follow up.
  * An open concern still waits for its report, so neither Accepted nor its done styling applies (#3582). */
@@ -391,7 +395,7 @@ fun Todo.acceptedAtRest(
     now: Long = System.currentTimeMillis(),
     pendingCards: Map<SessionKey, List<Interaction>> = emptyMap(),
 ): Boolean =
-    kind != "concern" && !isDone && (!waitsForOwner() || decisionDismissed()) && acceptanceStands && triageStatus(lookup, now, pendingCards).let {
+    kind != "concern" && !isClosedForHistory(lookup) && (!waitsForOwner(lookup) || decisionDismissed()) && acceptanceStands && triageStatus(lookup, now, pendingCards).let {
         it == TriageStatus.FollowUp || it == TriageStatus.Unread || it == TriageStatus.NotStarted || it == TriageStatus.UsageLimit
     }
 
@@ -471,7 +475,7 @@ data class TriageResult(
 
 /** The row each to-do is in: the root of its related to-dos (union of shared keys), open and closed kept apart.
  * An open concern always has its own row: it neither joins a related row nor lets another to-do join through its keys. */
-fun relatedRoots(list: List<Todo>): Map<String, String> {
+fun relatedRoots(list: List<Todo>, sessionLookup: ((SessionKey) -> Session?)? = null): Map<String, String> {
     val parent = HashMap<String, String>().apply { list.forEach { put(it.id, it.id) } }
     fun find(id: String): String {
         var r = id
@@ -481,8 +485,13 @@ fun relatedRoots(list: List<Todo>): Map<String, String> {
     }
     val owner = HashMap<String, String>()
     for (td in list) {
-        if (td.kind == "concern" && !td.isDone) continue
-        val side = if (td.isCancelled) "x" else if (td.isDone) "c" else "o"
+        if (td.kind == "concern" && !td.isClosedForHistory(sessionLookup)) continue
+        val side = when {
+            td.isCancelled -> "x"
+            td.failedToStart(sessionLookup) && td.doneAt != null -> "c"
+            td.isClosedForHistory(sessionLookup) -> "c"
+            else -> "o"
+        }
         for (k in td.relatedKeys()) {
             val key = "$side|$k"
             val other = owner[key]
@@ -497,12 +506,22 @@ fun relatedRoots(list: List<Todo>): Map<String, String> {
  * done another way; the failed start goes to Just finished / Done and counts as closed, on the page and in the
  * assistant's entries alike (the web's `supersededFailedStarts`).
  */
-fun supersededFailedStarts(todos: List<Todo>): Set<String> {
-    if (todos.none { !it.startError.isNullOrEmpty() }) return emptySet()
-    if (todos.none { it.isDone && it.startError.isNullOrEmpty() }) return emptySet()
-    val roots = relatedRoots(todos)
-    val finished = todos.filter { it.isDone && it.startError.isNullOrEmpty() && !it.isCancelled }.mapTo(HashSet()) { roots.getValue(it.id) }
-    return todos.filter { !it.startError.isNullOrEmpty() && roots.getValue(it.id) in finished }.mapTo(HashSet()) { it.id }
+fun supersededFailedStarts(
+    todos: List<Todo>,
+    sessionLookup: ((SessionKey) -> Session?)? = null,
+): Set<String> {
+    val authoritative = todos.filter { it.isSupersededFailedStart() }.mapTo(HashSet()) { it.id }
+    val failed = todos.filter { it.failedToStart(sessionLookup) && !it.isSupersededFailedStart() }
+    if (failed.isEmpty()) return authoritative
+    val finished = todos.filter {
+        it.isDone && !it.isCancelled && !it.isSupersededFailedStart() && !it.failedToStart(sessionLookup) &&
+            it.startError.isNullOrEmpty()
+    }
+    if (finished.isEmpty()) return authoritative
+    val roots = relatedRoots(todos, sessionLookup)
+    val finishedRoots = finished.mapTo(HashSet()) { roots.getValue(it.id) }
+    failed.filter { roots.getValue(it.id) in finishedRoots }.mapTo(authoritative) { it.id }
+    return authoritative
 }
 
 /**
@@ -523,20 +542,20 @@ fun triageTodos(
     pendingCards: Map<SessionKey, List<Interaction>> = emptyMap(),
 ): TriageResult {
     val list = if (quiet) todos else todos.filter { !it.quiet }
-    val superseded = known ?: supersededFailedStarts(list)
+    val superseded = known ?: supersededFailedStarts(list, lookup)
     val placed = list.associate { it.id to it.triage(lookup, now, restored[it.id] ?: 0, zone, superseded = it.id in superseded, pendingCards = pendingCards) }.toMutableMap()
     // Roll up running part_of subtasks onto an open idle parent so it moves into Working even without a server view.
     val workingChildLast = HashMap<String, Long>()
     for (td in list) {
         val parentId = td.partOf?.trim().orEmpty()
-        if (parentId.isEmpty() || parentId == td.id || td.isDone || td.isCancelled || td.id.startsWith("todo_od_")) continue
+        if (parentId.isEmpty() || parentId == td.id || td.isClosedForHistory(lookup) || td.isCancelled || td.id.startsWith("todo_od_")) continue
         val tr = placed[td.id] ?: continue
         if (tr.section == TriageSection.Working) {
             workingChildLast[parentId] = maxOf(workingChildLast[parentId] ?: 0L, tr.last)
         }
     }
     for (td in list) {
-        if (td.isDone || td.isCancelled) continue
+        if (td.isClosedForHistory(lookup) || td.isCancelled) continue
         val childLast = workingChildLast[td.id] ?: continue
         val own = placed[td.id] ?: continue
         if (own.section == TriageSection.Other && own.rule == TriageRule.Rest) {
@@ -544,7 +563,7 @@ fun triageTodos(
         }
     }
 
-    val roots = relatedRoots(list)
+    val roots = relatedRoots(list, lookup)
     val byRoot = LinkedHashMap<String, MutableList<Todo>>()
     for (td in list) byRoot.getOrPut(roots.getValue(td.id)) { mutableListOf() }.add(td)
 
@@ -553,7 +572,7 @@ fun triageTodos(
     for (td in list) {
         val tr = placed.getValue(td.id)
         counts[tr.section] = counts.getValue(tr.section) + 1
-        if (td.countsAsOpen(tr)) open++
+        if (td.countsAsOpen(tr, lookup)) open++
     }
     val shelved = counts.getValue(TriageSection.Shelved)
     val cancelled = counts.getValue(TriageSection.Cancelled)

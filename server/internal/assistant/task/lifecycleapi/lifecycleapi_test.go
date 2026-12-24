@@ -117,6 +117,50 @@ func TestServeCancelRoleAndValidation(t *testing.T) {
 			t.Fatalf("unexpected investigation guard reply: %+v", reply)
 		}
 	})
+
+	t.Run("catchup_in_progress maps to 409 on cancel and patch", func(t *testing.T) {
+		for _, target := range []string{"/api/v1/todos/t1/cancel", "/api/v1/tasks/t1/cancel"} {
+			h := &stubCancelHost{readable: true, err: db.ErrCatchupInProgress}
+			req := httptest.NewRequest(http.MethodPost, target, strings.NewReader(`{"reason":"handback"}`))
+			req.SetPathValue("id", "t1")
+			rec := httptest.NewRecorder()
+			lifecycleapi.ServeCancel(h)(rec, req)
+			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"catchup_in_progress"`) {
+				t.Fatalf("%s: got status=%d body=%s, want 409 catchup_in_progress", target, rec.Code, rec.Body.String())
+			}
+		}
+		for _, target := range []string{"/api/v1/todos/t1", "/api/v1/tasks/t1"} {
+			req := httptest.NewRequest(http.MethodPatch, target, nil)
+			rec := httptest.NewRecorder()
+			if !lifecycleapi.WriteEditCommonError(rec, req, db.ErrCatchupInProgress) {
+				t.Fatalf("%s: WriteEditCommonError did not handle ErrCatchupInProgress", target)
+			}
+			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"catchup_in_progress"`) {
+				t.Fatalf("%s: got status=%d body=%s, want 409 catchup_in_progress", target, rec.Code, rec.Body.String())
+			}
+		}
+	})
+
+	t.Run("catchup_in_progress maps to 409 on delete", func(t *testing.T) {
+		for _, target := range []string{"/api/v1/todos/t1", "/api/v1/tasks/t1"} {
+			req := httptest.NewRequest(http.MethodDelete, target, nil)
+			req.SetPathValue("id", "t1")
+			rec := httptest.NewRecorder()
+			handler := lifecycleapi.ServeDelete(
+				func(context.Context, http.ResponseWriter) bool { return true },
+				func(context.Context, http.ResponseWriter, *http.Request, string) error {
+					return db.ErrCatchupInProgress
+				},
+				func(error) bool { return false },
+				func(error) bool { return false },
+				func(context.Context, string, error) {},
+			)
+			handler(rec, req)
+			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"catchup_in_progress"`) {
+				t.Fatalf("DELETE %s: got status=%d body=%s, want 409 catchup_in_progress", target, rec.Code, rec.Body.String())
+			}
+		}
+	})
 }
 
 func TestCollectCommitmentBlockersAndAutoClose(t *testing.T) {

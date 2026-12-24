@@ -13,6 +13,9 @@ import (
 // the same chat-day is digested again only when the prompt actually changed (and raw answers stay comparable).
 const (
 	TriagePrompt = "triage/2"
+	// DailyPrompt daily/24 adds the three workflow kinds, coarse task types,
+	// ordered steps, anti-patterns and completion criteria, and states the
+	// dual-track citation and coding-agent direct-demonstration rules.
 	// DailyPrompt daily/23 adjusts the wording of two extraction-rule headings; the rules
 	// themselves are unchanged.
 	// DailyPrompt daily/22 rewords two example sentences in the prompt with neutral ones; the
@@ -24,7 +27,7 @@ const (
 	// the main behavior (empty scope -> global default); the transitional
 	// entry.ScopeDefaulted marker records that default for daily/21+ answers. daily/20
 	// answers stay readable and replayable with their own version (DailyAtLeast).
-	DailyPrompt  = "daily/23"
+	DailyPrompt  = "daily/24"
 	WeeklyPrompt = "weekly/2"
 	// MemoryPrompt memory/4 refreshes illustrative examples in the prompt with neutral ones; the rules are unchanged.
 	// MemoryPrompt memory/3 rewords the example pair in the profile section with neutral ones.
@@ -187,6 +190,14 @@ type Observation struct {
 	Object  string `json:"object,omitempty"`
 	Pitfall string `json:"pitfall,omitempty"`
 	Fix     string `json:"fix,omitempty"`
+	// Workflow-only structure (daily/24 and later). All fields stay optional so
+	// answers produced by older prompts validate and replay unchanged.
+	WorkflowKind string   `json:"workflow_kind,omitempty"`
+	TaskType     string   `json:"task_type,omitempty"`
+	TaskHint     string   `json:"task_hint,omitempty"`
+	Steps        []string `json:"steps,omitempty"`
+	AntiPatterns []string `json:"anti_patterns,omitempty"`
+	ExitCriteria string   `json:"exit_criteria,omitempty"`
 	// ⑤′: whom the card line is about (a known id or the name as written), which part of the card, and whether the
 	// lines are by others talking about them (reported).
 	Person     string         `json:"person,omitempty"`

@@ -13,7 +13,7 @@ export function About() {
   const others = mesh.filter((h) => !h.self);
   const disconnect = useDisconnect();
   return (
-    <Group title={t("settings.this_browser")} footer={t("settings.this_browser_footer")} anchor="this-browser">
+    <Group title={t("settings.this_browser")} footer={t("settings.this_browser_footer")} anchor="this-browser" collapsible reveal={others.length > 0}>
       <Row label={t("settings.hub_address")} mono anchor="hub-address">
         {location.host}
       </Row>

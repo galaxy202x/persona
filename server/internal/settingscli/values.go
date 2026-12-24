@@ -70,7 +70,7 @@ func access(key string, v any) string {
 		return "read-only"
 	}
 	switch key {
-	case "manager", "cwd", "notes_effective", "conversation_groups_conditional", "conversation_pins_supported", "conversation_pins_orthogonal", "pinned_conversations", "pinned_directions_migrated", "workspace_naming_version",
+	case "manager", "cwd", "notes_effective", "direction_limit", "conversation_groups_conditional", "conversation_pins_supported", "conversation_pins_orthogonal", "pinned_conversations", "pinned_directions_migrated", "workspace_naming_version",
 		"background_supervisor", "background_supervisor_announced", "background_supervisor_at", "background_supervisor_machine_id",
 		"chat_reply_hinted", "dictation_transcription_ready", "meeting_transcription_ready", "former_main", "limit_fallbacks_off",
 		"machine_handoffs", "main_machine_id", "main_rotated_from", "orchestration_policy_notice", "settings_revision":

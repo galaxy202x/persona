@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/mcpdedup"
 	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/phonetools"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -534,7 +535,7 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			}
 			return out, true, nil
 		}
-		out := s.sessionMCPToolsSince(ctx, machine, session, p.Assistant, p.Guest, p.Revision)
+		out := s.sessionMCPToolsSince(phonetools.ForQuery(ctx, p), machine, session, p.Assistant, p.Guest, p.Revision)
 		visibility, _ := out["tool_visibility"].(assistantwire.ToolVisibilityDecision)
 		if exttools.PrepareDiscoveryReply(out, p) {
 			return out, true, nil

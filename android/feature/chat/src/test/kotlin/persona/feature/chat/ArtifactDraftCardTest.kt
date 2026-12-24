@@ -504,7 +504,7 @@ class ArtifactDraftCardTest {
             val (tag, locale, dark) = active
             val suffix = if (dark) "dark" else "light"
             val baseCtx = LocalContext.current
-            val cfg = Configuration(baseCtx.resources.configuration).apply { setLocale(locale) }
+            val cfg = Configuration(LocalConfiguration.current).apply { setLocale(locale) }
             val localizedCtx = baseCtx.createConfigurationContext(cfg)
             key(tag, dark) {
                 CompositionLocalProvider(
@@ -593,7 +593,7 @@ class ArtifactDraftCardTest {
             val (tag, locale, dark) = active
             val suffix = if (dark) "dark" else "light"
             val baseCtx = LocalContext.current
-            val cfg = Configuration(baseCtx.resources.configuration).apply { setLocale(locale) }
+            val cfg = Configuration(LocalConfiguration.current).apply { setLocale(locale) }
             val localizedCtx = baseCtx.createConfigurationContext(cfg)
             key(tag, dark) {
                 CompositionLocalProvider(

@@ -55,7 +55,7 @@ nonisolated enum TodoListLogic {
                      views: [String: TodoSummary] = [:]) -> TodoFilteredList {
         let supersededTargets = TodoTriageLogic.supersededFailedStartTargets(all, now: now, views: views)
         var superseded = Set(supersededTargets.keys)
-        for td in all where !td.isCancelled && views[td.id]?.reason != .canceled && views[td.id]?.isSuperseded == true {
+        for td in all where !td.isCancelled && views[td.id]?.reason != .canceled && td.isSuperseded(view: views[td.id]) {
             superseded.insert(td.id)
         }
         let activeSubtasks = TodosLogic.activeSubtaskStatuses(in: all, lookup: lookup, views: views)

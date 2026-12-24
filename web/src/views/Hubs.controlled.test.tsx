@@ -285,6 +285,28 @@ describe("Controlled Hubs helpers, fresh-array snapshot caching, and bridge iden
     expectNoDefaultSingletons();
   });
 
+  it("keeps a current-only server list folded and reveals it when another hub arrives", async () => {
+    const listeners = new Set<() => void>();
+    let currentList = [HUB_A];
+    await act(async () => root.render(
+      <HubList deps={{
+        current: HUB_A.url,
+        hubs: () => currentList.map(h => ({ ...h })),
+        subscribeHubs: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      }} />,
+    ));
+
+    const group = host.querySelector('[data-settings-group="hubs"]')!;
+    const toggle = () => group.querySelector<HTMLButtonElement>('[data-group-title] button[aria-expanded]')!;
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(group.querySelector(".rounded-card")!.closest("[inert]")).not.toBeNull();
+
+    currentList = [HUB_A, HUB_B];
+    await act(async () => listeners.forEach(listener => listener()));
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    expect(group.querySelector(".rounded-card")!.closest("[inert]")).toBeNull();
+  });
+
   it("preserves open dialog and typed draft when switching HubList from direct props to fresh-array getter + subscribe on the same scope", async () => {
     const hubListeners = new Set<() => void>();
     const scopeListeners = new Set<() => void>();

@@ -66,6 +66,14 @@ func WakePending(c proto.Session) bool {
 	return c.Work != nil && (c.Work.Phase == proto.WorkBlocked || !c.Work.WakeAt.IsZero())
 }
 
+// DesktopSidebarOwned reports a session whose active list and archive lifecycle are owned by a desktop app's sidebar
+// (such as Claude Desktop or the Codex App). Automatic archiving never hides such a session behind a Persona-only
+// archive regardless of SourceKind: only an archive in that desktop app (which the node honors) or an explicit archive
+// by the user in Persona (which syncs natively where supported) removes it from the list (#8408, #40213).
+func DesktopSidebarOwned(c proto.Session) bool {
+	return c.AgentSurface == transcript.SurfaceDesktop
+}
+
 // AutoArchivable says whether c may be archived by itself now: closed, idle for idle since its last step, since its
 // latest to-do was done (lastDone) and since its archive state last changed (a session the user restored is not taken
 // straight back), and none of the cases below (filed: the owner filed it under a current direction).
@@ -75,9 +83,7 @@ func AutoArchivable(c proto.Session, now time.Time, idle time.Duration, onOpenTo
 		return false
 	case c.Assistant || c.IsSubagent || !AutoArchiveSource(c.SourceKind):
 		return false
-	case c.AgentSurface == transcript.SurfaceDesktop && c.SourceKind == "":
-		// The Claude desktop app's offline rows (node/sessions_offline.go) say just the surface; a Codex App thread
-		// says codex_history and goes like a command-line one, Persona-only, its sidebar untouched (#25286).
+	case DesktopSidebarOwned(c):
 		return false
 	case !SessionClosed(c) || c.UpdatedAt.IsZero():
 		return false
@@ -98,8 +104,9 @@ func AutoArchivable(c proto.Session, now time.Time, idle time.Duration, onOpenTo
 	return now.Sub(last) >= idle
 }
 
-// AutoArchiveSource reports whether rows of sourceKind may archive themselves: Persona's own (none), a Codex thread the
-// node reads from Codex's records, a runtime's session. Their automatic archive stays Persona's (Record.PersonaOnly).
+// AutoArchiveSource reports whether non-desktop rows of sourceKind may archive themselves: Persona's own (none), a
+// Codex CLI thread the node reads from Codex's records, or a runtime's session. Desktop-surface sessions are always
+// excluded by DesktopSidebarOwned regardless of SourceKind; eligible automatic archives stay Persona's (Record.PersonaOnly).
 func AutoArchiveSource(kind string) bool {
 	return kind == "" || kind == "codex_history" || kind == proto.SourceRuntime
 }

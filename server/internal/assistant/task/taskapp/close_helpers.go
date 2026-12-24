@@ -128,3 +128,12 @@ func TaskDecisionSend(ctx context.Context) (time.Time, bool) {
 func DecisionSendClientMsgID(todoID string, askedAt time.Time, sessionID, text string) string {
 	return fmt.Sprintf("task-decision:%s:%s:%s:%x", todoID, askedAt.UTC().Format(time.RFC3339Nano), sessionID, sha256.Sum256([]byte(text)))
 }
+
+// AnswerPoll is how often a closed task's answer is read again while it is awaited: often while an answer usually lands
+// (usual), then less often for background work that can run up to channel.HeldMost.
+func AnswerPoll(sinceDone, usual time.Duration) time.Duration {
+	if sinceDone < usual {
+		return 5 * time.Second
+	}
+	return 30 * time.Second
+}

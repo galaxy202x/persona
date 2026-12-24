@@ -232,8 +232,26 @@ export async function updateTodoReply(id: string, patch: TodoPatch, manager?: st
   // relations still named by the known row and the requested target.
   if (owner === credentialOwner() && Object.prototype.hasOwnProperty.call(patch, "conversation_id")) {
     const requested = (patch as { conversation_id?: string | null }).conversation_id?.trim();
-    const keep = [known?.origin, known?.supervision?.supervisor, requested].filter((id): id is string => Boolean(id));
+    const keep = [
+      known?.origin,
+      known?.supervision?.supervisor,
+      known?.effective_direction_id,
+      known?.direction_id,
+      requested,
+    ].filter((cid): cid is string => Boolean(cid));
     invalidateScopedTaskMembership(id, keep);
+  }
+  if (owner === credentialOwner() && Object.prototype.hasOwnProperty.call(patch, "direction_id")) {
+    const requested = (patch as { direction_id?: string | null }).direction_id?.trim() || "";
+    const retained = new Set(
+      [known?.origin, known?.conversation_id, known?.supervision?.supervisor, requested]
+        .map((cid) => cid?.trim())
+        .filter((cid): cid is string => Boolean(cid)),
+    );
+    const removed = [known?.effective_direction_id, known?.direction_id]
+      .map((cid) => cid?.trim())
+      .filter((cid): cid is string => typeof cid === "string" && cid.length > 0 && !retained.has(cid));
+    if (removed.length) forgetScopedTaskMembership(id, removed);
   }
   // The write may change projections that do not move `updated_at`; drop the enriched detail before the next read.
   invalidateDomainDetailCache(id);

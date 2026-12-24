@@ -246,7 +246,7 @@
     },
     {
       "name": "phone_look_sidebar_conversation_tree_hint",
-      "value": "开启后，主对话与未置顶对话也会在侧栏显示进度环，并可原位展开任务与 Agent。默认关闭，仅保存在此设备。"
+      "value": "主对话与未置顶对话也会在侧栏显示进度环，并可原位展开任务与 Agent。默认开启，可随时关闭以恢复紧凑侧栏。仅保存在此设备。"
     },
     {
       "name": "phone_look_sidebar_conversation_tree_preview_task",

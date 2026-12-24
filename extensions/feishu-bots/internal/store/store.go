@@ -43,6 +43,12 @@ const (
 	RegStatusExpired   = "expired"
 	RegStatusDenied    = "denied"
 	RegStatusFailed    = "failed"
+
+	CalAuthStatusPending   = "pending"
+	CalAuthStatusCompleted = "completed"
+	CalAuthStatusExpired   = "expired"
+	CalAuthStatusDenied    = "denied"
+	CalAuthStatusFailed    = "failed"
 )
 
 // BotConfig defines one independent Feishu bot instance.
@@ -73,13 +79,16 @@ type BotConfig struct {
 // MeetingConfig controls how a bot joins Feishu VC meetings automatically or on invite,
 // and optionally answers explicit wake-triggered in-meeting questions in read-only mode.
 type MeetingConfig struct {
-	AutoJoin          bool     `json:"auto_join,omitempty"`
-	AcceptInvites     bool     `json:"accept_invites,omitempty"`
-	TitleKeywords     []string `json:"title_keywords,omitempty"`
-	ExcludeKeywords   []string `json:"exclude_keywords,omitempty"`
-	CalendarUserToken string   `json:"calendar_user_token,omitempty"`
-	Greeting          string   `json:"greeting,omitempty"`
-	SummaryPrompt     string   `json:"summary_prompt,omitempty"`
+	AutoJoin               bool      `json:"auto_join,omitempty"`
+	AcceptInvites          bool      `json:"accept_invites,omitempty"`
+	TitleKeywords          []string  `json:"title_keywords,omitempty"`
+	ExcludeKeywords        []string  `json:"exclude_keywords,omitempty"`
+	CalendarUserToken      string    `json:"calendar_user_token,omitempty"`
+	CalendarRefreshToken   string    `json:"calendar_refresh_token,omitempty"`
+	CalendarTokenExpiresAt time.Time `json:"calendar_token_expires_at,omitzero"`
+	CalendarAuthError      string    `json:"calendar_auth_error,omitempty"`
+	Greeting               string    `json:"greeting,omitempty"`
+	SummaryPrompt          string    `json:"summary_prompt,omitempty"`
 
 	// Live wake-triggered in-meeting Q&A settings (opt-in, default disabled).
 	QAEnabled     bool     `json:"qa_enabled,omitempty"`
@@ -90,6 +99,11 @@ type MeetingConfig struct {
 	Model         string   `json:"model,omitempty"`
 	Effort        string   `json:"effort,omitempty"`
 	AckReaction   string   `json:"ack_reaction,omitempty"`
+}
+
+// HasCalendarAuth reports whether any calendar user token or refresh token is stored.
+func (m MeetingConfig) HasCalendarAuth() bool {
+	return strings.TrimSpace(m.CalendarUserToken) != "" || strings.TrimSpace(m.CalendarRefreshToken) != ""
 }
 
 // EffectiveQACooldown returns the per-meeting Q&A cooldown in seconds (default 10s).
@@ -109,6 +123,9 @@ func (m *MeetingConfig) Validate() error {
 	if len(m.AckReaction) > 64 {
 		return fmt.Errorf("meeting_ack_reaction exceeds 64 characters")
 	}
+	m.CalendarUserToken = strings.TrimSpace(m.CalendarUserToken)
+	m.CalendarRefreshToken = strings.TrimSpace(m.CalendarRefreshToken)
+	m.CalendarAuthError = strings.TrimSpace(m.CalendarAuthError)
 	m.Greeting = strings.TrimSpace(m.Greeting)
 	m.SummaryPrompt = strings.TrimSpace(m.SummaryPrompt)
 	m.Space = strings.TrimSpace(m.Space)
@@ -310,12 +327,9 @@ var validID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$`)
 // Redacted returns a copy of BotConfig with secrets stripped for display / tool output.
 func (b BotConfig) Redacted() BotConfig {
 	cp := b
-	if cp.AppSecret != "" {
-		cp.AppSecret = ""
-	}
-	if cp.Meeting.CalendarUserToken != "" {
-		cp.Meeting.CalendarUserToken = ""
-	}
+	cp.AppSecret = ""
+	cp.Meeting.CalendarUserToken = ""
+	cp.Meeting.CalendarRefreshToken = ""
 	return cp
 }
 
@@ -410,6 +424,7 @@ type PendingRegistration struct {
 	OwnerOpenID       string    `json:"owner_open_id,omitempty"`
 	EnableGroupAllMsg bool      `json:"enable_group_all_msg,omitempty"`
 	EnableMeeting     bool      `json:"enable_meeting,omitempty"`
+	EnableCalendar    bool      `json:"enable_calendar,omitempty"`
 	CreatedAt         time.Time `json:"created_at,omitzero"`
 	UpdatedAt         time.Time `json:"updated_at,omitzero"`
 }
@@ -422,7 +437,146 @@ func (r PendingRegistration) Redacted() PendingRegistration {
 	return cp
 }
 
+// PendingCalendarAuth tracks an in-progress or recently finished Feishu Calendar
+// User OAuth device-code authorization (RFC 8628) for one bot_id.
+// DeviceCode is always sealed with KeyRing (AES-256-GCM) on disk and stripped by Redacted().
+type PendingCalendarAuth struct {
+	BotID           string    `json:"bot_id"`
+	Region          string    `json:"region"` // "feishu" | "lark"
+	DeviceCode      string    `json:"device_code,omitempty"`
+	VerificationURL string    `json:"verification_url,omitempty"`
+	UserCode        string    `json:"user_code,omitempty"`
+	Scope           string    `json:"scope,omitempty"`
+	ExpiresAt       time.Time `json:"expires_at,omitzero"`
+	IntervalSec     int       `json:"interval_sec,omitempty"`
+	Status          string    `json:"status"` // pending | completed | expired | denied | failed
+	LastError       string    `json:"last_error,omitempty"`
+	CreatedAt       time.Time `json:"created_at,omitzero"`
+	UpdatedAt       time.Time `json:"updated_at,omitzero"`
+}
+
+// Redacted returns a copy of PendingCalendarAuth with DeviceCode stripped.
+func (a PendingCalendarAuth) Redacted() PendingCalendarAuth {
+	cp := a
+	cp.DeviceCode = ""
+	return cp
+}
+
+// PluginSettings holds extension-wide defaults inherited by newly created bots.
+type PluginSettings struct {
+	DefaultDomain                 string   `json:"default_domain,omitempty"` // feishu | lark
+	DefaultOwnerOpenID            string   `json:"default_owner_open_id,omitempty"`
+	DefaultRouteMode              string   `json:"default_route_mode,omitempty"`  // per_thread | per_chat | new_each
+	DefaultPermitMode             string   `json:"default_permit_mode,omitempty"` // ask_owner | owner_only | allow_all
+	DefaultSpace                  string   `json:"default_space,omitempty"`
+	DefaultLauncher               string   `json:"default_launcher,omitempty"`
+	DefaultMachineID              string   `json:"default_machine_id,omitempty"`
+	DefaultShadow                 bool     `json:"default_shadow,omitempty"`
+	DefaultMeetingAutoJoin        bool     `json:"default_meeting_auto_join,omitempty"`
+	DefaultMeetingAcceptInvites   bool     `json:"default_meeting_accept_invites,omitempty"`
+	DefaultMeetingTitleKeywords   []string `json:"default_meeting_title_keywords,omitempty"`
+	DefaultMeetingExcludeKeywords []string `json:"default_meeting_exclude_keywords,omitempty"`
+}
+
+// DefaultPluginSettings returns the fallback plugin defaults when none are stored yet.
+func DefaultPluginSettings() PluginSettings {
+	return PluginSettings{
+		DefaultDomain:     "feishu",
+		DefaultRouteMode:  RoutePerThread,
+		DefaultPermitMode: PermitAskOwner,
+	}
+}
+
+// Validate normalizes and validates PluginSettings before persistence.
+func (p *PluginSettings) Validate() error {
+	p.DefaultDomain = strings.ToLower(strings.TrimSpace(p.DefaultDomain))
+	if p.DefaultDomain == "" {
+		p.DefaultDomain = "feishu"
+	}
+	if p.DefaultDomain != "feishu" && p.DefaultDomain != "lark" {
+		return fmt.Errorf("invalid default_domain %q: want feishu or lark", p.DefaultDomain)
+	}
+
+	p.DefaultOwnerOpenID = strings.TrimSpace(p.DefaultOwnerOpenID)
+	if len(p.DefaultOwnerOpenID) > 80 || hasControlOrSpace(p.DefaultOwnerOpenID) {
+		return fmt.Errorf("invalid default_owner_open_id %q", p.DefaultOwnerOpenID)
+	}
+
+	p.DefaultRouteMode = strings.TrimSpace(p.DefaultRouteMode)
+	if p.DefaultRouteMode == "" {
+		p.DefaultRouteMode = RoutePerThread
+	}
+	switch p.DefaultRouteMode {
+	case RoutePerThread, RoutePerChat, RouteNewEach:
+	default:
+		return fmt.Errorf("invalid default_route_mode %q", p.DefaultRouteMode)
+	}
+
+	p.DefaultPermitMode = strings.TrimSpace(p.DefaultPermitMode)
+	if p.DefaultPermitMode == "" {
+		p.DefaultPermitMode = PermitAskOwner
+	}
+	switch p.DefaultPermitMode {
+	case PermitOwnerOnly, PermitAskOwner, PermitAllowAll:
+	default:
+		return fmt.Errorf("invalid default_permit_mode %q", p.DefaultPermitMode)
+	}
+
+	p.DefaultSpace = strings.TrimSpace(p.DefaultSpace)
+	if len(p.DefaultSpace) > 64 || hasControlChar(p.DefaultSpace) {
+		return fmt.Errorf("invalid default_space %q", p.DefaultSpace)
+	}
+	p.DefaultLauncher = strings.TrimSpace(p.DefaultLauncher)
+	if len(p.DefaultLauncher) > 64 || hasControlChar(p.DefaultLauncher) {
+		return fmt.Errorf("invalid default_launcher %q", p.DefaultLauncher)
+	}
+	p.DefaultMachineID = strings.TrimSpace(p.DefaultMachineID)
+	if len(p.DefaultMachineID) > 64 || hasControlChar(p.DefaultMachineID) {
+		return fmt.Errorf("invalid default_machine_id %q", p.DefaultMachineID)
+	}
+	p.DefaultMeetingTitleKeywords = cleanStringList(p.DefaultMeetingTitleKeywords)
+	p.DefaultMeetingExcludeKeywords = cleanStringList(p.DefaultMeetingExcludeKeywords)
+	return nil
+}
+
+// NewBotConfig builds a BotConfig initialized from the plugin's defaults.
+func (p PluginSettings) NewBotConfig(botID string, enabled bool) BotConfig {
+	eff := p
+	if eff.DefaultDomain != "feishu" && eff.DefaultDomain != "lark" {
+		eff.DefaultDomain = "feishu"
+	}
+	switch eff.DefaultRouteMode {
+	case RoutePerThread, RoutePerChat, RouteNewEach:
+	default:
+		eff.DefaultRouteMode = RoutePerThread
+	}
+	switch eff.DefaultPermitMode {
+	case PermitOwnerOnly, PermitAskOwner, PermitAllowAll:
+	default:
+		eff.DefaultPermitMode = PermitAskOwner
+	}
+	return BotConfig{
+		ID:            strings.TrimSpace(botID),
+		Enabled:       enabled,
+		Domain:        eff.DefaultDomain,
+		OwnerOpenID:   eff.DefaultOwnerOpenID,
+		Space:         eff.DefaultSpace,
+		Launcher:      eff.DefaultLauncher,
+		MachineID:     eff.DefaultMachineID,
+		RouteMode:     eff.DefaultRouteMode,
+		PermitMode:    eff.DefaultPermitMode,
+		DefaultShadow: eff.DefaultShadow,
+		Meeting: MeetingConfig{
+			AutoJoin:        eff.DefaultMeetingAutoJoin,
+			AcceptInvites:   eff.DefaultMeetingAcceptInvites,
+			TitleKeywords:   cleanStringList(eff.DefaultMeetingTitleKeywords),
+			ExcludeKeywords: cleanStringList(eff.DefaultMeetingExcludeKeywords),
+		},
+	}
+}
+
 type stateFile struct {
+	Settings             PluginSettings                 `json:"settings,omitempty"`
 	Bots                 map[string]BotConfig           `json:"bots"`
 	Sessions             map[string]SessionBinding      `json:"sessions"`
 	ShadowBriefs         []ShadowBrief                  `json:"shadow_briefs,omitempty"`
@@ -432,16 +586,18 @@ type stateFile struct {
 	SeenChats            map[string]map[string]bool     `json:"seen_chats,omitempty"`
 	Meetings             []MeetingRecord                `json:"meetings,omitempty"`
 	PendingRegistrations map[string]PendingRegistration `json:"pending_registrations,omitempty"`
+	PendingCalendarAuths map[string]PendingCalendarAuth `json:"pending_calendar_auths,omitempty"`
 }
 
 // Store provides thread-safe atomic persistence in the extension's private data directory (0600).
 type Store struct {
-	mu            sync.RWMutex
-	path          string
-	keyring       *KeyRing
-	secretErrs    map[string]string
-	regSecretErrs map[string]string
-	data          stateFile
+	mu                sync.RWMutex
+	path              string
+	keyring           *KeyRing
+	secretErrs        map[string]string
+	regSecretErrs     map[string]string
+	calAuthSecretErrs map[string]string
+	data              stateFile
 }
 
 // Open loads or initializes the state file under dir.
@@ -481,6 +637,7 @@ func emptyState() stateFile {
 		PendingPermits:       map[string]PendingPermit{},
 		SeenChats:            map[string]map[string]bool{},
 		PendingRegistrations: map[string]PendingRegistration{},
+		PendingCalendarAuths: map[string]PendingCalendarAuth{},
 	}
 }
 
@@ -506,6 +663,9 @@ func ensureMaps(st *stateFile) {
 	if st.PendingRegistrations == nil {
 		st.PendingRegistrations = map[string]PendingRegistration{}
 	}
+	if st.PendingCalendarAuths == nil {
+		st.PendingCalendarAuths = map[string]PendingCalendarAuth{}
+	}
 }
 
 func (s *Store) saveLocked() error {
@@ -518,6 +678,39 @@ func (s *Store) saveLocked() error {
 		return err
 	}
 	return os.Rename(tmp, s.path)
+}
+
+// GetSettings returns the extension-wide default settings with fallback values applied.
+func (s *Store) GetSettings() PluginSettings {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := s.data.Settings
+	if out.DefaultDomain == "" {
+		out.DefaultDomain = "feishu"
+	}
+	if out.DefaultRouteMode == "" {
+		out.DefaultRouteMode = RoutePerThread
+	}
+	if out.DefaultPermitMode == "" {
+		out.DefaultPermitMode = PermitAskOwner
+	}
+	return out
+}
+
+// SaveSettings validates and persists extension-wide default settings without altering existing bots.
+func (s *Store) SaveSettings(cfg PluginSettings) (PluginSettings, error) {
+	if err := cfg.Validate(); err != nil {
+		return PluginSettings{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev := s.data.Settings
+	s.data.Settings = cfg
+	if err := s.saveLocked(); err != nil {
+		s.data.Settings = prev
+		return PluginSettings{}, err
+	}
+	return cfg, nil
 }
 
 // ListBots returns all bots sorted by ID.
@@ -551,6 +744,12 @@ func (s *Store) UpsertBot(b BotConfig) (BotConfig, error) {
 		if b.Meeting.CalendarUserToken == "" {
 			b.Meeting.CalendarUserToken = prev.Meeting.CalendarUserToken
 		}
+		if b.Meeting.CalendarRefreshToken == "" {
+			b.Meeting.CalendarRefreshToken = prev.Meeting.CalendarRefreshToken
+		}
+		if b.Meeting.CalendarTokenExpiresAt.IsZero() && b.Meeting.CalendarUserToken == prev.Meeting.CalendarUserToken {
+			b.Meeting.CalendarTokenExpiresAt = prev.Meeting.CalendarTokenExpiresAt
+		}
 		if b.Rules == nil {
 			b.Rules = prev.Rules
 		}
@@ -559,12 +758,44 @@ func (s *Store) UpsertBot(b BotConfig) (BotConfig, error) {
 		return BotConfig{}, err
 	}
 	b.UpdatedAt = time.Now().UTC()
+	prev, hadPrev := s.data.Bots[b.ID]
 	s.data.Bots[b.ID] = b
 	if err := s.saveLocked(); err != nil {
+		if hadPrev {
+			s.data.Bots[b.ID] = prev
+		} else {
+			delete(s.data.Bots, b.ID)
+		}
 		return BotConfig{}, err
 	}
-	if s.secretErrs != nil && !IsSealed(b.AppSecret) && !IsSealed(b.Meeting.CalendarUserToken) {
+	if s.secretErrs != nil && !IsSealed(b.AppSecret) && !IsSealed(b.Meeting.CalendarUserToken) && !IsSealed(b.Meeting.CalendarRefreshToken) {
 		delete(s.secretErrs, b.ID)
+	}
+	return b, nil
+}
+
+// ClearBotCalendarAuth explicitly clears saved calendar OAuth/manual tokens and auth error for botID.
+func (s *Store) ClearBotCalendarAuth(botID string) (BotConfig, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := strings.TrimSpace(botID)
+	b, ok := s.data.Bots[id]
+	if !ok {
+		return BotConfig{}, fmt.Errorf("bot %q not found", id)
+	}
+	prev := b
+	b.Meeting.CalendarUserToken = ""
+	b.Meeting.CalendarRefreshToken = ""
+	b.Meeting.CalendarTokenExpiresAt = time.Time{}
+	b.Meeting.CalendarAuthError = ""
+	b.UpdatedAt = time.Now().UTC()
+	s.data.Bots[id] = b
+	if err := s.saveLocked(); err != nil {
+		s.data.Bots[id] = prev
+		return BotConfig{}, err
+	}
+	if s.secretErrs != nil && !IsSealed(b.AppSecret) {
+		delete(s.secretErrs, id)
 	}
 	return b, nil
 }
@@ -580,11 +811,15 @@ func (s *Store) DeleteBot(id string) (bool, error) {
 	delete(s.data.Permits, id)
 	delete(s.data.SeenChats, id)
 	delete(s.data.PendingRegistrations, id)
+	delete(s.data.PendingCalendarAuths, id)
 	if s.secretErrs != nil {
 		delete(s.secretErrs, id)
 	}
 	if s.regSecretErrs != nil {
 		delete(s.regSecretErrs, id)
+	}
+	if s.calAuthSecretErrs != nil {
+		delete(s.calAuthSecretErrs, id)
 	}
 	for k, v := range s.data.Sessions {
 		if v.BotID == id {
@@ -948,6 +1183,86 @@ func (s *Store) DeleteRegistration(botID string) (bool, error) {
 	}
 	if err := s.saveLocked(); err != nil {
 		s.data.PendingRegistrations[id] = prev
+		return false, err
+	}
+	return true, nil
+}
+
+// SaveCalendarAuth persists a PendingCalendarAuth keyed by bot_id.
+// DeviceCode is encrypted with KeyRing when marshaled to disk.
+func (s *Store) SaveCalendarAuth(auth PendingCalendarAuth) (PendingCalendarAuth, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	auth.BotID = strings.TrimSpace(auth.BotID)
+	if !validID.MatchString(auth.BotID) {
+		return PendingCalendarAuth{}, fmt.Errorf("invalid bot_id %q", auth.BotID)
+	}
+	if auth.Region == "" {
+		auth.Region = "feishu"
+	}
+	if auth.Status == "" {
+		auth.Status = CalAuthStatusPending
+	}
+	now := time.Now().UTC()
+	if auth.CreatedAt.IsZero() {
+		if prev, ok := s.data.PendingCalendarAuths[auth.BotID]; ok && !prev.CreatedAt.IsZero() {
+			auth.CreatedAt = prev.CreatedAt
+		} else {
+			auth.CreatedAt = now
+		}
+	}
+	auth.UpdatedAt = now
+	prev, hadPrev := s.data.PendingCalendarAuths[auth.BotID]
+	s.data.PendingCalendarAuths[auth.BotID] = auth
+	if err := s.saveLocked(); err != nil {
+		if hadPrev {
+			s.data.PendingCalendarAuths[auth.BotID] = prev
+		} else {
+			delete(s.data.PendingCalendarAuths, auth.BotID)
+		}
+		return PendingCalendarAuth{}, err
+	}
+	if s.calAuthSecretErrs != nil && !IsSealed(auth.DeviceCode) {
+		delete(s.calAuthSecretErrs, auth.BotID)
+	}
+	return auth, nil
+}
+
+// GetCalendarAuth returns the stored calendar OAuth state for botID, if any.
+func (s *Store) GetCalendarAuth(botID string) (PendingCalendarAuth, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	a, ok := s.data.PendingCalendarAuths[strings.TrimSpace(botID)]
+	return a, ok
+}
+
+// ListCalendarAuths returns all stored calendar OAuth records sorted by BotID.
+func (s *Store) ListCalendarAuths() []PendingCalendarAuth {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]PendingCalendarAuth, 0, len(s.data.PendingCalendarAuths))
+	for _, a := range s.data.PendingCalendarAuths {
+		out = append(out, a)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].BotID < out[j].BotID })
+	return out
+}
+
+// DeleteCalendarAuth removes the calendar OAuth state for botID.
+func (s *Store) DeleteCalendarAuth(botID string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := strings.TrimSpace(botID)
+	prev, ok := s.data.PendingCalendarAuths[id]
+	if !ok {
+		return false, nil
+	}
+	delete(s.data.PendingCalendarAuths, id)
+	if s.calAuthSecretErrs != nil {
+		delete(s.calAuthSecretErrs, id)
+	}
+	if err := s.saveLocked(); err != nil {
+		s.data.PendingCalendarAuths[id] = prev
 		return false, err
 	}
 	return true, nil

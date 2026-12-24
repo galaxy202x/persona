@@ -596,6 +596,7 @@ go server/internal/assistant/todo/mergetrain core
 go server/internal/assistant/todo/journey core
 go server/internal/assistant/todo/journey/integration core
 go server/internal/assistant/todo/projection core
+go server/internal/assistant/todo/projecttodo core
 go server/internal/assistant/todo/queuedplans core
 go server/internal/assistant/todo/roundread core
 go server/internal/assistant/todo/radar core

@@ -570,7 +570,7 @@ fun CoreTasksWorkspace(
         val linked = remember(selectedDetail, sessions, pendingCards) {
             splitTaskLinkedAgents(
                 agents = selectedDetail?.task?.content?.agents.orEmpty(),
-                doneAt = selectedDetail?.task?.content?.doneAt,
+                doneAt = selectedDetail?.task?.let(CoreTaskDetailFormat::effectiveDoneAt),
                 sessions = sessions,
                 pendingCards = pendingCards,
             )
@@ -592,7 +592,7 @@ fun CoreTasksWorkspace(
         }
         val canHandOver = access.canWrite &&
             selectedDetail != null &&
-            !TasksKernelFormat.isTerminal(selectedDetail.task.summary.phase)
+            !TasksKernelFormat.isTerminal(selectedDetail.task.summary)
         val feedback = LocalAppFeedback.current
 
         Row(Modifier.fillMaxSize().testTag("core-tasks-wide-workspace")) {
@@ -795,7 +795,7 @@ internal fun CoreTaskDetailWithSessionPane(
         val linked = remember(detail, sessions, pendingCards) {
             splitTaskLinkedAgents(
                 agents = detail?.task?.content?.agents.orEmpty(),
-                doneAt = detail?.task?.content?.doneAt,
+                doneAt = detail?.task?.let(CoreTaskDetailFormat::effectiveDoneAt),
                 sessions = sessions,
                 pendingCards = pendingCards,
             )
@@ -809,7 +809,7 @@ internal fun CoreTaskDetailWithSessionPane(
             pickedAgentKey = key
             if (!layout.showSession) updatePrefs(prefs.withSessionFolded(false))
         }
-        val canHandOver = canWrite && detail != null && !TasksKernelFormat.isTerminal(detail.task.summary.phase)
+        val canHandOver = canWrite && detail != null && !TasksKernelFormat.isTerminal(detail.task.summary)
         val feedback = LocalAppFeedback.current
 
         Row(Modifier.fillMaxSize().testTag("core-task-detail-wide-panes")) {

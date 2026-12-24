@@ -402,6 +402,8 @@ const (
 	CodeCodexWriterBusy = "codex_writer_busy"
 	// CodeTaskDirectoryMissing distinguishes a missing directory from permission and validation failures.
 	CodeTaskDirectoryMissing = "task_directory_missing"
+	// CodeSupervisionModelIncompatible means the dedicated model cannot run in the receiving conversation.
+	CodeSupervisionModelIncompatible = "supervision_model_incompatible"
 	// CodeSupervisionRuntime means the runtime cannot receive separate supervision instructions. Nothing was sent.
 	CodeSupervisionRuntime = "assistant_supervision_runtime"
 	// CodeSupervisionAccount means the engine supports the channel but this account has not enabled it.

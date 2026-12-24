@@ -85,6 +85,13 @@ describe("taskSummaryToTodo", () => {
     expect(plain.supervision).toBeUndefined();
   });
 
+  it("reads a finished task that waits for the owner's check as that check (#40216)", () => {
+    const todo = taskSummaryToTodo(summary({ phase: "pending_review", effective_direction_id: "dir-a" as never }));
+    expect(todo.supervision).toEqual({ supervisor: "dir-a", state: "user_check" });
+    expect(taskSummaryToTodo(summary({ phase: "pending_review" })).supervision).toEqual({ supervisor: "", state: "user_check" });
+    expect(taskSummaryToTodo(summary({ phase: "needs_you" })).supervision).toBeUndefined();
+  });
+
   it("writes the Core wait in the To-dos wait's words", () => {
     const wait = (w: NonNullable<TaskSummary["wait"]>) => taskSummaryToTodo(summary({ phase: "waiting", wait: w })).wait;
     expect(wait({ kind: "external", reason: "Fix the layout" })).toEqual({ kind: "external_event", reason: "Fix the layout" });
@@ -215,6 +222,12 @@ describe("enrichDomainTaskRows", () => {
     expect(byId.get("v1")?.supervision).toMatchObject({ state: "user_check" });
     // Ordinary working rows stay narrow with no synthesized supervision.
     expect(byId.get("r1")?.supervision).toBeUndefined();
+  });
+
+  it("does not keep a summary's check on a task whose detail has moved on (#40216)", () => {
+    const [row] = enrichDomainTaskRows([verify], new Map([["v1", { id: "v1", phase: "working", working: { reason: "running" } } as never]]));
+    expect(row).toMatchObject({ phase: "working" });
+    expect(row?.supervision).toBeUndefined();
   });
 
   it("preserves effective_direction_id without forging origin when detail lacks origin/supervisor", () => {

@@ -82,6 +82,7 @@ export function useConversationSubtaskStatuses(opts: {
   // Avoid subscribing to unrelated agent session pushes when no todos or direction tree exist.
   const sessions = useStore((s) => (hasWorkSources ? s.sessions : EMPTY_RECORD));
   const sessionSummaries = useStore((s) => (hasWorkSources ? s.sessionSummaries : EMPTY_LIST));
+  const agentSummaries = useStore((s) => (hasWorkSources ? s.agentSummaries : EMPTY_LIST));
   const taskRows = useStore((s) => (hasWorkSources ? s.taskRows : EMPTY_RECORD));
   const interactions = useStore((s) => (hasWorkSources ? s.interactions : EMPTY_LIST));
   const answered = useStore((s) => (hasWorkSources ? s.answered : EMPTY_RECORD));
@@ -89,9 +90,9 @@ export function useConversationSubtaskStatuses(opts: {
 
   const lookup = useMemo(
     () => (hasWorkSources
-      ? answeredLookup(taskSessionLookup({ sessions, sessionSummaries, taskRows }), interactions, answered)
+      ? answeredLookup(taskSessionLookup({ sessions, sessionSummaries, agentSummaries, taskRows }), interactions, answered)
       : undefined),
-    [hasWorkSources, sessions, sessionSummaries, taskRows, interactions, answered],
+    [hasWorkSources, sessions, sessionSummaries, agentSummaries, taskRows, interactions, answered],
   );
 
   const prevRef = useRef<Map<string, ConversationSubtaskStatus>>(new Map());

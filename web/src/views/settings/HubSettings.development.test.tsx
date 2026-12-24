@@ -465,7 +465,7 @@ it("selects Web development with independent computers and shows each assistant�
   expect(host.textContent).toContain("the assistant needs Git and Go on its own computer to build the confirmed commit");
   expect(host.querySelector('[role="switch"][aria-label="Update computers automatically"]')?.getAttribute("aria-checked")).toBe("false");
 
-  const rows = [...host.querySelectorAll<HTMLButtonElement>('[data-settings-group="hub-nodes"] button')];
+  const rows = [...host.querySelectorAll<HTMLButtonElement>('[data-settings-group="hub-nodes"] [data-row]')];
   expect(rows).toHaveLength(3);
   expect(rows[0].textContent).toContain("Managed by Home · Package from the Persona server");
   expect(rows[0].textContent).toContain("desk-build");
@@ -496,7 +496,7 @@ it("keeps an older or offline computer navigable without guessing a package sour
     { id: "older", name: "Older computer", online: true, deploying: true },
   ];
   await mount();
-  const rows = host.querySelectorAll('[data-settings-group="hub-nodes"] button');
+  const rows = host.querySelectorAll('[data-settings-group="hub-nodes"] [data-row]');
   expect(rows[0].textContent).toContain("last-reported");
   expect(rows[0].textContent).toContain("Offline");
   expect(rows[1].textContent).toContain("Unknown");
@@ -524,16 +524,16 @@ it("shows second-level local times on commits, version options, backup details a
     source: "web-dev", commit: "d".repeat(40), started: backupCreatedAt, ended: installedAt },
   { from_version: "older", to_version: "previous", to_build: 122, result: "updated", auto: false, started: backupCommitAt }];
   await mount();
-  const versionGroup = host.querySelector('[data-settings-group="hub-version"]')!;
+  const sourceGroup = host.querySelector('[data-settings-row="hub-channel"]')!.closest("section")!;
   const installed = localTime.format(new Date(installedAt));
   const current = localTime.format(new Date(currentCommitAt));
   const latest = localTime.format(new Date(latestAt));
   const backup = localTime.format(new Date(backupCommitAt));
   const created = localTime.format(new Date(backupCreatedAt));
-  expect(versionGroup.textContent).toContain(`Installed commit${current} · ${"a".repeat(12)}`);
-  expect(versionGroup.textContent).not.toContain(`Installed commit${installed}`);
-  expect(versionGroup.textContent).toContain(`Latest commit${latest} · ${"b".repeat(12)}`);
-  expect(versionGroup.textContent).not.toContain("Updated at");
+  expect(sourceGroup.textContent).toContain(`Installed commit${current} · ${"a".repeat(12)}`);
+  expect(sourceGroup.textContent).not.toContain(`Installed commit${installed}`);
+  expect(sourceGroup.textContent).toContain(`Latest commit${latest} · ${"b".repeat(12)}`);
+  expect(sourceGroup.textContent).not.toContain("Updated at");
   const version = host.querySelector<HTMLSelectElement>('select[aria-label="Update version"]')!;
   expect(version.options[0].textContent).toContain(`${latest} · ${"b".repeat(12)}`);
   expect(version.options[1].textContent).toContain(`${backup} · ${"c".repeat(12)}`);
@@ -769,7 +769,7 @@ it("keeps the folder label, hint and full-width field together and the snapshot 
   expect(retainBlock.contains(quiesceHint)).toBe(true);
   expect(quiesceHint?.textContent).toContain("The Persona server pauses its own writers");
 
-  const buttons = () => [...group.querySelectorAll("button")].map(button => button.textContent);
+  const buttons = () => [...group.querySelectorAll(".divide-y button")].map(button => button.textContent);
   const save = () => [...group.querySelectorAll("button")].find(button => button.textContent === "Save")!;
   expect(buttons()).toEqual(["Save"]);
   expect(save().disabled).toBe(true);
@@ -780,7 +780,7 @@ it("keeps the folder label, hint and full-width field together and the snapshot 
   await editBackupFolder(folder, "~/snapshots");
   expect(buttons()).toEqual(["Use recommended", "Save"]);
   expect(save().disabled).toBe(false);
-  await act(async () => group.querySelector<HTMLButtonElement>("button")!.click());
+  await act(async () => [...group.querySelectorAll("button")].find(button => button.textContent === "Use recommended")!.click());
   expect(folder.value).toBe("");
   expect(document.activeElement).toBe(folder);
   expect(buttons()).toEqual(["Save"]);
@@ -926,4 +926,78 @@ it("loads backup contents lazily only when opened and supports inspecting a sele
   await act(async () => { await Promise.resolve(); });
   expect(snapshotEntryReads).toEqual([{ id: "snapshot-fixture", path: undefined }]);
   expect(host.querySelector('[data-testid="hub-backup-explorer"]')?.textContent).toContain("2 files · 2.0 KB");
+});
+
+function foldGroup(anchor: string): HTMLElement {
+  const group = anchor === "hub-channel"
+    ? host.querySelector('select[aria-label="Update source"]')?.closest<HTMLElement>("section[data-settings-advanced]")
+    : host.querySelector<HTMLElement>(`[data-settings-group="${anchor}"]`);
+  expect(group, anchor).toBeTruthy();
+  return group!;
+}
+
+function expectFold(anchor: string, open: boolean) {
+  const group = foldGroup(anchor);
+  const toggle = group.querySelector<HTMLButtonElement>('[data-group-title] button[aria-expanded]');
+  expect(toggle, anchor).not.toBeNull();
+  expect(toggle!.getAttribute("aria-expanded"), anchor).toBe(String(open));
+  expect(group.querySelector(".rounded-card")!.closest("[inert]") !== null, anchor).toBe(!open);
+}
+
+async function mountDefaultFolds(hash = "") {
+  window.history.replaceState(null, "", `/settings?tab=hub${hash}`);
+  machines = [{ id: "healthy", name: "Healthy computer", online: true, node_version: "current" }];
+  history = releaseHistory(1);
+  await mount("idle", {
+    version: "v1.0",
+    source: "release",
+    latest: undefined,
+    check_interval_minutes: 60,
+    development: { configured: true, branch: "main" },
+  });
+}
+
+it("keeps daily update controls direct and folds default operational groups", async () => {
+  await mountDefaultFolds();
+
+  for (const anchor of ["hub-version", "hub-update"]) {
+    expect(host.querySelector(`[data-settings-group="${anchor}"] [data-group-title] button[aria-expanded]`), anchor).toBeNull();
+    expect(host.querySelector(`[data-settings-group="${anchor}"] .rounded-card`)!.closest("[inert]"), anchor).toBeNull();
+  }
+  for (const anchor of ["hub-channel", "hub-history", "hub-nodes"]) expectFold(anchor, false);
+});
+
+it("reveals a non-default update source and respects a later manual fold", async () => {
+  await mountDefaultFolds();
+  expectFold("hub-channel", false);
+
+  await pushUpdate({ source: "beta" });
+  expectFold("hub-channel", true);
+
+  await act(async () => {
+    foldGroup("hub-channel").querySelector<HTMLButtonElement>('[data-group-title] button')!.click();
+    await new Promise(resolve => setTimeout(resolve, 500));
+  });
+  expectFold("hub-channel", false);
+  await pushUpdate({ last_check: installedAt });
+  expectFold("hub-channel", false);
+});
+
+it("reveals failed history and an offline computer", async () => {
+  machines = [{ id: "offline", name: "Offline computer", online: false, node_version: "last-reported" }];
+  history = [{ ...releaseHistory(1)[0], result: "failed" }];
+  await mount("idle", {
+    version: "v1.0",
+    source: "release",
+    development: { configured: true, branch: "main" },
+  });
+
+  expectFold("hub-history", true);
+  expectFold("hub-nodes", true);
+});
+
+it.each(["hub-channel", "hub-history", "hub-nodes"])("reveals the folded group for a direct #%s link", async anchor => {
+  await mountDefaultFolds(`#${anchor}`);
+  expectFold(anchor, true);
+  expect(foldGroup(anchor).querySelector(".rounded-card")!.closest("[inert]")).toBeNull();
 });

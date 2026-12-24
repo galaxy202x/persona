@@ -58,6 +58,18 @@ function datedCommit(commit?: string, date?: string): string {
   return date ? `${updateDate(date)} · ${short}` : short;
 }
 
+const CHECK_INTERVAL_PRESETS = [15, 30, 60, 360, 720, 1440];
+
+function checkIntervalLabel(minutes: number): string {
+  if (minutes % 60 === 0) {
+    const hours = minutes / 60;
+    return hours === 1
+      ? t("settings-hubsettings.check_interval_hour")
+      : t("settings-hubsettings.check_interval_hours", { count: hours });
+  }
+  return t("settings-hubsettings.check_interval_minutes", { count: minutes });
+}
+
 export function HubSettings({ onOpenRecovery }: { onOpenRecovery?: () => void }) {
   return (
     <>
@@ -82,6 +94,7 @@ function HubUpdates() {
   const [starting, setStarting] = useState(false);
   const [savingSource, setSavingSource] = useState(false);
   const [savingAuto, setSavingAuto] = useState(false);
+  const [savingInterval, setSavingInterval] = useState(false);
   const [savingHideNotice, setSavingHideNotice] = useState(false);
   const [confirmNow, setConfirmNow] = useState(false);
   const [compatConfirm, setCompatConfirm] = useState<{
@@ -379,6 +392,14 @@ function HubUpdates() {
       toast(t("settings-hubsettings.save_failed", { error: errorText(e) }), "error");
     } finally { setSavingHideNotice(false); }
   };
+  const setCheckInterval = async (minutes: number) => {
+    setSavingInterval(true);
+    try {
+      apply(await setHubUpdateSettings({ check_interval_minutes: minutes }));
+    } catch (e) {
+      toast(t("settings-hubsettings.save_failed", { error: errorText(e) }), "error");
+    } finally { setSavingInterval(false); }
+  };
   const setSource = async (nextSource: "release" | "beta" | "web-dev") => {
     const seq = ++checkSeq.current;
     checkRequest.current?.abort();
@@ -478,29 +499,6 @@ function HubUpdates() {
         <HubVersionRow version={status.version} showChangelog={showChangelog} />
         {showChangelog && <HubChangelogPreference />}
         {showChannel && <Row label={t("settings-hubsettings.channel")} anchor="hub-channel">{channelTitle(runningChannel)}</Row>}
-        {status.development && <>
-          <Row label={t("settings-hubsettings.source")} anchor={showChannel ? undefined : "hub-channel"} stackOnNarrow>
-            <select aria-label={t("settings-hubsettings.source")} className={settingsInputClass}
-              value={source} disabled={working || starting || savingSource || savingAuto}
-              onChange={(e) => void setSource(e.target.value as "release" | "beta" | "web-dev")}>
-              <option value="release">{t("lib-hub-update.channel_release")}</option>
-              <option value="beta">{t("settings-hubsettings.beta_channel")}</option>
-              <option value="web-dev" disabled={!status.development.configured}>{t("settings-hubsettings.web_dev")}</option>
-            </select>
-          </Row>
-          {!status.development.configured && <SettingsHint>{status.development.why || t("settings-hubsettings.dev_setup")}</SettingsHint>}
-        </>}
-        {status.source === "beta" && <SettingsHint>{t("settings-hubsettings.beta_scope")}</SettingsHint>}
-        {status.source === "web-dev" && <>
-          <SettingsHint>{t("settings-hubsettings.dev_scope")}</SettingsHint>
-          <Row label={t("settings-hubsettings.branch")} wrapValue>{status.development?.branch}</Row>
-          <Row label={t("settings-hubsettings.current_commit")} mono wrapValue>
-            <span className="break-normal tabular-nums">{datedCommit(status.development?.current_commit, status.development?.current_commit_at)}</span>
-          </Row>
-          <Row label={t("settings-hubsettings.latest_commit")} mono wrapValue>
-            <span className="break-normal tabular-nums">{status.latest?.backup_id ? t("settings-hubsettings.unknown") : datedCommit(status.latest?.commit, status.latest?.updated_at)}</span>
-          </Row>
-        </>}
         {status.last_check && <Row label={t("settings-hubsettings.last_check")}>{ago(status.last_check)}</Row>}
         <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2 px-4 py-2.5">
           {checkUnavailable && (
@@ -515,6 +513,44 @@ function HubUpdates() {
           </Button>
         </div>
       </Group>
+
+      {status.development && (
+        <Group
+          title={t("settings-hubsettings.source")}
+          collapsible
+          reveal={source !== "release" || savingSource || savingInterval || (status.check_interval_minutes !== undefined && status.check_interval_minutes !== 60)}
+        >
+          <Row label={t("settings-hubsettings.source")} anchor={showChannel ? undefined : "hub-channel"} stackOnNarrow>
+            <select aria-label={t("settings-hubsettings.source")} className={settingsInputClass}
+              value={source} disabled={working || starting || savingSource || savingAuto}
+              onChange={(e) => void setSource(e.target.value as "release" | "beta" | "web-dev")}>
+              <option value="release">{t("lib-hub-update.channel_release")}</option>
+              <option value="beta">{t("settings-hubsettings.beta_channel")}</option>
+              <option value="web-dev" disabled={!status.development.configured}>{t("settings-hubsettings.web_dev")}</option>
+            </select>
+          </Row>
+          {!status.development.configured && <SettingsHint>{status.development.why || t("settings-hubsettings.dev_setup")}</SettingsHint>}
+          {status.source === "beta" && <SettingsHint>{t("settings-hubsettings.beta_scope")}</SettingsHint>}
+          {status.source === "web-dev" && <>
+            <SettingsHint>{t("settings-hubsettings.dev_scope")}</SettingsHint>
+            <Row label={t("settings-hubsettings.branch")} wrapValue>{status.development.branch}</Row>
+            <Row label={t("settings-hubsettings.current_commit")} mono wrapValue>
+              <span className="break-normal tabular-nums">{datedCommit(status.development.current_commit, status.development.current_commit_at)}</span>
+            </Row>
+            <Row label={t("settings-hubsettings.latest_commit")} mono wrapValue>
+              <span className="break-normal tabular-nums">{status.latest?.backup_id ? t("settings-hubsettings.unknown") : datedCommit(status.latest?.commit, status.latest?.updated_at)}</span>
+            </Row>
+          </>}
+          {status.check_interval_minutes !== undefined && <Row label={t("settings-hubsettings.check_interval")}>
+            <select aria-label={t("settings-hubsettings.check_interval")} className={cx(settingsInputClass, "pointer-coarse:min-h-11")}
+              value={String(status.check_interval_minutes)} disabled={savingInterval}
+              onChange={(e) => void setCheckInterval(Number(e.target.value))}>
+              {[...new Set([...CHECK_INTERVAL_PRESETS, status.check_interval_minutes])].sort((a, b) => a - b).map(minutes =>
+                <option key={minutes} value={minutes}>{checkIntervalLabel(minutes)}</option>)}
+            </select>
+          </Row>}
+        </Group>
+      )}
 
       <Group title={t("settings-hubsettings.update")} right={<SettingMetaBadge kind="server" />} anchor="hub-update" footer={status.can_update ? t("settings-hubsettings.update_footer") : undefined}>
         {showUpdateVersion && <>
@@ -743,7 +779,7 @@ function UpdateHistory({ records }: { records: HubUpdateRecord[] }) {
   const title = t("settings-hubsettings.history");
   return (
     <SettingsChapter id="hub-history" title={title} showHeading={false}>
-    <Group title={title}>
+    <Group title={title} anchor="hub-history" collapsible reveal={records[0] ? ["red", "orange"].includes(recordTone(records[0].result)) : false}>
       {records.slice(start, start + HISTORY_PAGE_SIZE).map((record, index) => {
         const time = record.ended || record.started;
         const commit = record.commit?.slice(0, 12);
@@ -994,10 +1030,15 @@ function Nodes({ development }: { development: boolean }) {
   const roster = useRoster();
   if (!machines.length) return null;
   const showOwners = multiManager(roster);
+  const revealNodes = machines.some((m) => {
+    const deployment = machineDeployment(m);
+    return !m.online || Boolean(m.node_mismatch) || deployment.busy || Boolean(deployment.error);
+  });
   return (
     <SettingsChapter id="hub-nodes" title={t("settings-hubsettings.nodes")} showHeading={false}>
     <Group title={t("settings-hubsettings.nodes")} anchor="hub-nodes"
-      footer={t(development ? "settings-hubsettings.dev_nodes_footer" : "settings-hubsettings.nodes_footer")}>
+      footer={t(development ? "settings-hubsettings.dev_nodes_footer" : "settings-hubsettings.nodes_footer")}
+      collapsible reveal={revealNodes}>
       {machines.map((m) => {
         const deployment = machineDeployment(m);
         const owner = showOwners && m.manager ? managerOf(roster, m.manager) : null;

@@ -164,4 +164,32 @@ func TestCurrentCancellationReasonIgnoresEarlierRoundReview(t *testing.T) {
 	if got.Reason != assistantwire.TodoReasonCanceled || got.Line == nil || got.Line.Args["reason"] != "Direct override" {
 		t.Fatalf("direct cancel without reopen: got reason=%q (%+v), want Direct override", got.Line.Args["reason"], got)
 	}
+
+	// Modern task_review(verdict="cancelled") stores DoneBy=doneByCancelled alongside a prefixed DoneReason (or empty
+	// reason in fixtures) and MUST still prefer the current cancelling review's clean note.
+	for _, tc := range []struct {
+		name   string
+		reason string
+		want   string
+	}{
+		{name: "empty_reason_uses_review", reason: "", want: "Old review cancel reason"},
+		{name: "prefixed_review_reason_uses_review", reason: "取消：Old review cancel reason", want: "Old review cancel reason"},
+		{name: "explicit_direct_override_wins", reason: "Direct override", want: "Direct override"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := activeReview
+			f.ID = "todo_" + tc.name
+			f.DoneBy = doneByCancelled
+			f.CancelledReason = tc.reason
+			got := View(f, later)
+			if got.Reason != assistantwire.TodoReasonCanceled || got.Line == nil || got.Line.Args["reason"] != tc.want {
+				t.Fatalf("%s: got reason=%q (%+v), want %q", tc.name, got.Line.Args["reason"], got, tc.want)
+			}
+		})
+	}
+	if DirectCancelOverride(doneByCancelled, "") || DirectCancelOverride(doneByCancelled, "取消：Old") ||
+		!DirectCancelOverride(doneByCancelled, "Direct override") || !DirectCancelOverride(doneByCancelled, "merged into todo_2") ||
+		DirectCancelOverride(doneByReview, "Direct override") {
+		t.Fatal("DirectCancelOverride misclassified stored cancellation reason")
+	}
 }

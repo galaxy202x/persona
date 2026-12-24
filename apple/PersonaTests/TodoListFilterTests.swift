@@ -146,6 +146,11 @@ struct TodoListFilterTests {
         outsideSuperseded.title = "Publish weekly digest"
         outsideSuperseded.startError = "computer offline"
 
+        var scalarSuperseded = todo("scalar-superseded", done: false)
+        scalarSuperseded.title = "Archive old notes"
+        scalarSuperseded.startError = "computer offline"
+        scalarSuperseded.failedStartSuperseded = true
+
         var realWaiting = todo("real-waiting", done: true) // no due date -> counts in hiddenWaiting
         realWaiting.title = "Rotate API credentials"
         realWaiting.startError = "no launcher"
@@ -160,7 +165,7 @@ struct TodoListFilterTests {
             ),
         ]
 
-        let all = [failedActive, replacement, outsideSuperseded, realWaiting]
+        let all = [failedActive, replacement, outsideSuperseded, scalarSuperseded, realWaiting]
         let today = TodoListLogic.list(all, searched: all, filter: .today, lookup: nil, now: now, restored: [:],
                                        calendar: calendar, views: views)
         #expect(today.result.groups(.waiting).isEmpty)

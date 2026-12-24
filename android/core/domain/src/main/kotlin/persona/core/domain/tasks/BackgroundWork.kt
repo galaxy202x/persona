@@ -37,7 +37,7 @@ fun Session.backgroundWork(): BackgroundWork? {
 
 /** Every active binding contributes, including work on a non-lead agent. */
 fun Todo.backgroundWork(lookup: (SessionKey) -> Session?): BackgroundWork? {
-    if (isDone) return null
+    if (isClosedForHistory(lookup)) return null
     val work = activeAgents.mapNotNull { lookup(it.key) }.distinctBy { it.key }.mapNotNull { it.backgroundWork() }
     if (work.isEmpty()) return null
     return BackgroundWork(work.sumOf { it.tasks }, work.sumOf { it.subagents }, work.sumOf { it.workflows },

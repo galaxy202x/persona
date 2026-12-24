@@ -13,8 +13,11 @@ import org.gradle.kotlin.dsl.getByType
  * They keep the framework's own code behaving as on a device when the tests run on a host that differs from it, such as
  * `AtomicFile` on Windows (#32501). The Robolectric APIs they compile against are compile-only: a module whose tests run
  * Robolectric has them at runtime already, and in a module whose tests do not, nothing ever loads a shadow.
+ *
+ * A module with no local tests of its own gets none: Gradle fails a test task that has sources but discovers no test.
  */
 fun Project.addRobolectricShadows(test: AndroidSourceSet) {
+    if (!file("src/test").isDirectory) return
     val shadows = rootProject.file("build-logic/robolectric-shadows")
     test.kotlin.srcDir(shadows.resolve("kotlin"))
     test.resources.srcDir(shadows.resolve("resources"))

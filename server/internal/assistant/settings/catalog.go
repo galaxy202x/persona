@@ -184,6 +184,16 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 			About: "default Lark message sender; bot preserves existing behavior; changing it never broadens a standing message grant",
 			Value: `"bot" or "user"; only supported identity-aware transports use this setting`,
 		},
+		OutboundUserConfirmKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_outbound_user_confirm"),
+			About: "on (the default): under autonomous orchestration, every message a gated command sends as the owner waits for " +
+				"the owner's card. off: a command that is exactly one send or reply and whose whole text the card could show " +
+				"goes through the same autonomous checks as other command cards and leaves the same audit entry. Scripts, " +
+				"several calls in one command, text past the preview limit, mentions of everyone, comments, mail, reactions and " +
+				"every other outward write keep their card, and so does message_send as the owner. Only the owner can change this " +
+				"key: even in autonomous mode persona_settings asks for the owner's card",
+			Value: "true or false (default true)",
+		},
 		"assistant.outbound_voice_gate": {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_outbound_voice_gate"),
 			About: "off (the default, or follows manager.json's assistant.outbound_voice_gate until changed here): skips outbound voice lint and auto-fixes while keeping silent SHA-256 tamper binding. " +
@@ -1502,6 +1512,7 @@ var CardTitleKeys = map[string]string{
 	"assistant.handoff_requires_structure":          "title_handoff_requires_structure",
 	"assistant.memory_dreaming":                     "title_memory_dreaming",
 	"assistant.memory_dreaming_leaders":             "title_memory_dreaming_leaders",
+	OutboundUserConfirmKey:                          "title_outbound_user_confirm",
 	"assistant.outbound_voice_gate":                 "title_outbound_voice_gate",
 	"assistant.outbound_compose_mode":               "title_outbound_compose_mode",
 	"assistant.outbound_doc_brief_mode":             "title_outbound_doc_brief_mode",

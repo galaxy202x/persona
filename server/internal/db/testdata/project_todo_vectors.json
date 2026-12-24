@@ -1,0 +1,190 @@
+[
+  {
+    "name": "canonical_json",
+    "input": {
+      "a": "\u003c\u0026\u003e",
+      "m": [
+        "中",
+        null,
+        true
+      ],
+      "n": {
+        "a": 1,
+        "b": 2
+      },
+      "z": 1
+    },
+    "canonical": "{\"a\":\"\u003c\u0026\u003e\",\"m\":[\"中\",null,true],\"n\":{\"a\":1,\"b\":2},\"z\":1}",
+    "sha256": "b60908dfa01799b64630991ca934897fb64687a94349179fc1fd4512760762a2"
+  },
+  {
+    "name": "scope_digest",
+    "input": {
+      "active_binding_id": "ptb_00000000000000000000000000000001",
+      "manager_id": "mgr-synth",
+      "namespace": "ns-synth",
+      "project": "proj-synth",
+      "rule": "sha256(project 0x1f namespace 0x1f binding 0x1f manager)"
+    },
+    "sha256": "03e23b80f937a8f390549e1e78b8ae92cedc5c5a9523cafbfc919985a771def6"
+  },
+  {
+    "name": "origin_ref_ledger_issue",
+    "input": "ledger-issue:12",
+    "sha256": "1899e3b099cf0e05e3dab38bda6b7adfea9fc1306e68ee62a0fceaf4a4f28ba6"
+  },
+  {
+    "name": "create_body_digest_notes",
+    "input": {
+      "notes": "备注 \u003ca\u0026b\u003e line\nnext",
+      "origin_ref": "1899e3b099cf0e05e3dab38bda6b7adfea9fc1306e68ee62a0fceaf4a4f28ba6",
+      "title": "合成标题 synthetic"
+    },
+    "canonical": "{\"notes\":\"备注 \u003ca\u0026b\u003e line\\nnext\",\"origin_ref\":\"1899e3b099cf0e05e3dab38bda6b7adfea9fc1306e68ee62a0fceaf4a4f28ba6\",\"title\":\"合成标题 synthetic\",\"v\":1}",
+    "sha256": "e9f3a59f4b77c4874034dfd3ed61e37da5fe6d8fcffe0f3c1c02f0ad51429aa1"
+  },
+  {
+    "name": "create_body_digest_notes_absent",
+    "input": {
+      "origin_ref": "1899e3b099cf0e05e3dab38bda6b7adfea9fc1306e68ee62a0fceaf4a4f28ba6",
+      "title": "合成标题 synthetic"
+    },
+    "canonical": "{\"notes\":null,\"origin_ref\":\"1899e3b099cf0e05e3dab38bda6b7adfea9fc1306e68ee62a0fceaf4a4f28ba6\",\"title\":\"合成标题 synthetic\",\"v\":1}",
+    "sha256": "c4a2101e208dbc32314a29f5333ed16c0e69c47f85b99087cf3502f290f925cf"
+  },
+  {
+    "name": "create_body_digest_notes_empty_equals_absent",
+    "input": {
+      "notes": "",
+      "origin_ref": "1899e3b099cf0e05e3dab38bda6b7adfea9fc1306e68ee62a0fceaf4a4f28ba6",
+      "title": "合成标题 synthetic"
+    },
+    "canonical": "{\"notes\":null,\"origin_ref\":\"1899e3b099cf0e05e3dab38bda6b7adfea9fc1306e68ee62a0fceaf4a4f28ba6\",\"title\":\"合成标题 synthetic\",\"v\":1}",
+    "sha256": "c4a2101e208dbc32314a29f5333ed16c0e69c47f85b99087cf3502f290f925cf"
+  },
+  {
+    "name": "canonical_json_u2028_u2029",
+    "input": {
+      "title": "a\u2028b\u2029c"
+    },
+    "canonical": "{\"title\":\"a\\u2028b\\u2029c\"}",
+    "sha256": "411228b24aa0666323c8c5cab9aec2d85e59fdd908f91a40ce0420758f4433c6"
+  },
+  {
+    "name": "create_body_digest_u2028_u2029",
+    "input": {
+      "origin_ref": "36328629f9ae149a0879194e1a5c92abe4658d866500c0f698b1e265b642c4e1",
+      "title": "a\u2028b\u2029c"
+    },
+    "canonical": "{\"notes\":null,\"origin_ref\":\"36328629f9ae149a0879194e1a5c92abe4658d866500c0f698b1e265b642c4e1\",\"title\":\"a\\u2028b\\u2029c\",\"v\":1}",
+    "sha256": "80fc4f6e57993803c0817d0e9da4fe36c93cf7e08f44a714e55be102a78f649c"
+  },
+  {
+    "name": "notes_hmac_fictitious_key",
+    "input": {
+      "key_utf8": "fictitious-isolated-test-key-not-a-secret",
+      "notes": "备注 \u003ca\u0026b\u003e line\nnext",
+      "rule": "hex(HMAC-SHA256(key, scope_digest 0x1f notes))",
+      "scope_digest": "03e23b80f937a8f390549e1e78b8ae92cedc5c5a9523cafbfc919985a771def6"
+    },
+    "sha256": "3fae962ec6efa901e8ac3f706f4abb4c997bb2629a7e535ec979f78ab2130120"
+  },
+  {
+    "name": "update_body_digest",
+    "input": {
+      "set": {
+        "notes": null,
+        "status": "done",
+        "title": "合成标题 synthetic"
+      }
+    },
+    "canonical": "{\"set\":{\"notes\":null,\"status\":\"done\",\"title\":\"合成标题 synthetic\"},\"v\":1}",
+    "sha256": "62f8ed41ec57668dd5af7aad0fb386dd302352c45b1caadcbcf30bf2b1a87527"
+  },
+  {
+    "name": "op_identity_create",
+    "input": {
+      "binding_id": "ptb_00000000000000000000000000000001",
+      "body_digest": "e9f3a59f4b77c4874034dfd3ed61e37da5fe6d8fcffe0f3c1c02f0ad51429aa1",
+      "op_type": "create",
+      "role": "writer",
+      "scope_digest": "03e23b80f937a8f390549e1e78b8ae92cedc5c5a9523cafbfc919985a771def6",
+      "source_key": "ledger-issue:12",
+      "v": 1
+    },
+    "sha256": "418559c87b93535f0d22d7e59c84a93957040a45d5da330d87097bc115c03981"
+  },
+  {
+    "name": "op_identity_update",
+    "input": {
+      "base_version": 3,
+      "binding_id": "ptb_00000000000000000000000000000001",
+      "body_digest": "62f8ed41ec57668dd5af7aad0fb386dd302352c45b1caadcbcf30bf2b1a87527",
+      "instance_id": "pti_00000000000000000000000000000011",
+      "op_type": "update",
+      "role": "writer",
+      "scope_digest": "03e23b80f937a8f390549e1e78b8ae92cedc5c5a9523cafbfc919985a771def6",
+      "source_key": "ledger-issue:11",
+      "todo_id": "todo-synth-11",
+      "v": 1
+    },
+    "sha256": "6b2df2390dd58ed6b955ad73802655c1701c0366752878b1a189ca46900f2cd8"
+  },
+  {
+    "name": "finalize_genesis",
+    "input": {
+      "rule": "sha256(\"project-todo-finalize-genesis:v1\" || scope_digest)",
+      "scope_digest": "03e23b80f937a8f390549e1e78b8ae92cedc5c5a9523cafbfc919985a771def6"
+    },
+    "sha256": "e9804bc0041fae6b00f60b30ea8aedfc0e840e9e35496ae154e68a2ed4e13472"
+  },
+  {
+    "name": "approval_genesis",
+    "input": {
+      "rule": "sha256(\"project-todo-approval-genesis:v1\" || scope_digest)",
+      "scope_digest": "03e23b80f937a8f390549e1e78b8ae92cedc5c5a9523cafbfc919985a771def6"
+    },
+    "sha256": "5b70adb0ae5d9ce82774d4558d55e48c2c606c42aca1de02c69aad294c1a73d0"
+  },
+  {
+    "name": "attempt_id",
+    "input": {
+      "a": 1,
+      "fd": "36e4cfe4f0290feda4404ac7a3318775fb1380766927d1cf7c14ee450945b2a7",
+      "r": 1,
+      "rule": "sha256(scope_digest 0x1f r 0x1f a 0x1f fd), r and a decimal",
+      "scope_digest": "03e23b80f937a8f390549e1e78b8ae92cedc5c5a9523cafbfc919985a771def6"
+    },
+    "sha256": "246bec2746356e42550c2c0663dc7a43cfbafeade00ded745faacc639d6e17ea"
+  },
+  {
+    "name": "evidence_list_digest",
+    "input": [
+      "pta_00000000000000000000000000000002",
+      "pta_00000000000000000000000000000001"
+    ],
+    "sha256": "10748016a51fc5595ccd3d723a62878d2b8573625ce9832b394c21aaa1a4094a"
+  },
+  {
+    "name": "scope_split_digest",
+    "input": {
+      "A": [
+        2,
+        1
+      ],
+      "O": [
+        3
+      ],
+      "X": [
+        5,
+        4
+      ]
+    },
+    "sha256": "b16d2073b598e1cd5a3cc4b3fc51707b878a2355bcada149e3a7149041aac2ac"
+  },
+  {
+    "name": "token_hash",
+    "input": "ptc_00000000000000000000000000000000000000000000000000000000000000aa",
+    "sha256": "8ad7b6b77992145ab200a750201fcab4e80cc9bff6026560508d782277afa0d5"
+  }
+]

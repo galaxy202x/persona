@@ -42,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
@@ -180,6 +181,7 @@ fun ArtifactDraftCard(
     val feedback = LocalAppFeedback.current
     val copy = rememberCopy()
     val context = LocalContext.current
+    val resources = LocalResources.current
 
     var draft by remember(interactionId) { mutableStateOf(initialPayload) }
     var expiryChoice by remember(interactionId) {
@@ -475,7 +477,7 @@ fun ArtifactDraftCard(
                             )
                             publishedArtifact = result
                             val toastText = if (draft.isUpdate) {
-                                context.getString(
+                                resources.getString(
                                     DesignR.string.designsystem_web_publishing_version_published_toast,
                                     result.currentVersion,
                                 )

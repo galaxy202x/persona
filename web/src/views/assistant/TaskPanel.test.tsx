@@ -282,6 +282,92 @@ it("answers a rolled-up step's decision from its task panel", async () => {
   ]);
 });
 
+it("renders full decision options for a top-level task without part_of in the side panel", async () => {
+  const decisionTask: Todo = {
+    ...task([]),
+    supervision: { state: "needs_user", supervisor: "example-conversation" },
+    ask: {
+      asked_at: at, outcome: "decide", verdict: "Pick a rollout", question: "Which rollout track should run?",
+      recommend: "Canary", options: [
+        { label: "Canary", leads_to: "Rolls out to 10% first" },
+        { label: "Full", leads_to: "Rolls out to everyone" },
+      ],
+    },
+    view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+  };
+  await open({ kind: "task", todo: decisionTask.id }, decisionTask, []);
+  await expect.poll(() => host.querySelector("aside [data-decision-question]")?.textContent).toBe(decisionTask.ask?.question);
+  const labels = [...host.querySelectorAll("aside [data-decision-option]")].map((el) => el.textContent);
+  expect(labels).toEqual(["Canary", "Full"]);
+  expect(host.querySelector('aside [data-testid="todo-ask"]')).toBeNull();
+  expect(host.querySelector('aside [data-testid="decision-later"], aside [data-testid="decision-dismiss"]')).toBeNull();
+  const fullButton = [...host.querySelectorAll<HTMLButtonElement>("aside button")].find((button) => button.querySelector("[data-decision-option]")?.textContent === "Full");
+  expect(fullButton).toBeDefined();
+  await act(async () => fullButton!.click());
+  const writes = vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith("/accept") && init?.method === "POST");
+  expect(writes.map(([url, init]) => [url, JSON.parse(String(init?.body))])).toEqual([
+    [`/api/v1/tasks/${decisionTask.id}/accept`, { asked_at: at, option: "Full" }],
+  ]);
+});
+
+it.each([
+  ["can_wait section", { phase: "waiting", section: "can_wait", reason: "can_wait", rank: 2 } as Todo["view"]],
+  ["missing view (N-1 hub)", undefined],
+])("renders full decision options in the side panel when %s", async (_, view) => {
+  const decisionTask: Todo = {
+    ...task([]),
+    supervision: { state: "needs_user", supervisor: "example-conversation" },
+    ask: {
+      asked_at: at, outcome: "decide", verdict: "Choose a cadence", question: "How often should the check run?",
+      for_briefing: view?.section === "can_wait",
+      recommend: "Daily", options: [
+        { label: "Daily", leads_to: "Runs each morning" },
+        { label: "Weekly", leads_to: "Runs on Mondays" },
+      ],
+    },
+    view,
+  };
+  await open({ kind: "task", todo: decisionTask.id }, decisionTask, []);
+  await expect.poll(() => host.querySelector("aside [data-decision-question]")?.textContent).toBe(decisionTask.ask?.question);
+  const labels = [...host.querySelectorAll("aside [data-decision-option]")].map((el) => el.textContent);
+  expect(labels).toEqual(["Daily", "Weekly"]);
+  expect(host.querySelector('aside [data-testid="todo-ask"]')).toBeNull();
+});
+
+it("displays finding drop scope on decision options with drops_findings in the side panel", async () => {
+  const decisionTask: Todo = {
+    ...task([]),
+    supervision: { state: "needs_user", supervisor: "example-conversation" },
+    ask: {
+      asked_at: at, outcome: "decide", verdict: "Choose scope", question: "Which findings should be resolved?",
+      recommend: "Fix all", options: [
+        { label: "Fix all", leads_to: "Keeps every finding in scope" },
+        {
+          label: "Ship now",
+          leads_to: "Proceeds without the remaining items",
+          drops_findings: ["finding-auth-gap", "finding-retry-leak"],
+        },
+      ],
+    },
+  };
+  await open({ kind: "task", todo: decisionTask.id }, decisionTask, []);
+  await expect.poll(() => host.querySelector("aside [data-finding-drop-scope]")?.textContent).toContain("finding-auth-gap");
+  const scope = host.querySelector("aside [data-finding-drop-scope]")!;
+  expect(scope.textContent).toContain(t("assistant-decisionrow.findings_to_drop"));
+  expect(scope.textContent).toContain("finding-auth-gap");
+  expect(scope.textContent).toContain("finding-retry-leak");
+});
+
+it("keeps TodoAskLine for non-decision asks in the side panel", async () => {
+  const doneAskTask: Todo = {
+    ...task([]),
+    ask: { asked_at: at, outcome: "done", verdict: "Deployed to staging" },
+  };
+  await open({ kind: "task", todo: doneAskTask.id }, doneAskTask, []);
+  await expect.poll(() => host.querySelector('aside [data-testid="todo-ask"]')?.textContent).toContain("Deployed to staging");
+  expect(host.querySelector("aside [data-decision-question]")).toBeNull();
+});
+
 describe("Agent panel new-window destination", () => {
   it("shows the list's full verification report before the detail refresh returns", async () => {
     const todo: Todo = {

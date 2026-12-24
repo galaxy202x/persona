@@ -147,7 +147,7 @@ internal fun PersonalTodoEditorSheet(
         time = dueTimeText.takeIf(String::isNotBlank)?.let { runCatching { LocalTime.parse(it) }.getOrNull() },
     )
     val remindDraft = remindText.takeIf(String::isNotBlank)?.let { runCatching { LocalDateTime.parse(it) }.getOrNull() }
-    val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+    val locale = LocalConfiguration.current.locales[0]
 
     JSheet(
         onDismiss = {
@@ -679,7 +679,7 @@ internal fun PersonalTodoSomedaySheet(
     var datePickerOpen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val fallbackError = stringResource(R.string.agents_tasks_kernel_action_failed)
-    val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+    val locale = LocalConfiguration.current.locales[0]
     val earliest = PersonalTodoSchedule.earliestSomedayDate(today)
     val nextWeek = TasksKernelFormat.startOfWeek(today, locale).plusDays(7)
     val nextMonth = today.plusMonths(1)

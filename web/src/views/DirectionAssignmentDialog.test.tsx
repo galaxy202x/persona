@@ -262,7 +262,7 @@ describe("DirectionAssignmentDialog (#32533)", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps dialog open and shows alert when makeDirection fails", async () => {
+  it("keeps dialog open and shows alert when makeDirection fails with a generic error", async () => {
     const onClose = vi.fn();
     act(() => {
       root.render(
@@ -274,7 +274,7 @@ describe("DirectionAssignmentDialog (#32533)", () => {
           currentDirectionId={null}
           canFile
           onClose={onClose}
-          onLead={async () => { throw new Error("at most 20 directions"); }}
+          onLead={async () => { throw new Error("server temporarily unavailable"); }}
           onRefresh={() => {}}
           onNotify={() => {}}
         />,
@@ -291,6 +291,114 @@ describe("DirectionAssignmentDialog (#32533)", () => {
     await flush();
 
     expect(onClose).not.toHaveBeenCalled();
-    expect(document.querySelector('[role="alert"]')?.textContent).toContain("at most 20 directions");
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("server temporarily unavailable");
+  });
+
+  it("shows direction quota, lists active directions unpinned-first when full, and lets the user end one in place to continue (#40229)", async () => {
+    await initI18n("zh-Hans");
+    const endedIds: string[] = [];
+    const leadCalls: Array<[string, boolean]> = [];
+    const onClose = vi.fn();
+    const onRefresh = vi.fn();
+
+    act(() => {
+      root.render(
+        <DirectionAssignmentDialog
+          open
+          session={SESSION}
+          leader={false}
+          directions={DIRECTIONS.slice(0, 3)}
+          directionLimit={3}
+          pinnedIds={["lead-a"]}
+          currentDirectionId={null}
+          canFile
+          onClose={onClose}
+          onLead={async (s, on) => { leadCalls.push([s.session_id, on]); }}
+          onEndDirectionById={async (id) => { endedIds.push(id); }}
+          onRefresh={onRefresh}
+          onNotify={() => {}}
+        />,
+      );
+    });
+    await flush();
+
+    // Quota badge shows full 3/3 right beside Standalone direction.
+    const quota = document.querySelector<HTMLElement>("[data-direction-quota]")!;
+    expect(quota.textContent).toBe("已满 3/3");
+
+    // Selecting Standalone direction expands the localized limit notice and active direction cleanup list (unpinned first).
+    act(() => { document.querySelector<HTMLButtonElement>('[data-direction-mode="direction"]')!.click(); });
+    await flush();
+    expect(document.querySelector("[data-direction-limit-notice]")?.textContent).toContain("活跃方向已达上限（3/3）");
+    expect(document.querySelector<HTMLButtonElement>("[data-direction-assign-submit]")!.disabled).toBe(true);
+
+    const rows = [...document.querySelectorAll<HTMLElement>("[data-direction-cleanup-item]")];
+    expect(rows.map((r) => [r.dataset.directionCleanupItem, r.dataset.directionCleanupPinned])).toEqual([
+      ["lead-b", "false"],
+      ["lead-c", "false"],
+      ["lead-a", "true"],
+    ]);
+
+    // Click End on lead-b -> arms confirmation, then Confirm ends lead-b in place and refreshes quota to 2/3.
+    act(() => { document.querySelector<HTMLButtonElement>('[data-direction-cleanup-end="lead-b"]')!.click(); });
+    await flush();
+    expect(endedIds).toEqual([]);
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[data-direction-cleanup-confirm="lead-b"]')!.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(endedIds).toEqual(["lead-b"]);
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    expect(document.querySelector("[data-direction-quota]")?.textContent).toBe("已用 2/3");
+    expect(document.querySelector("[data-direction-cleanup-panel]")).toBeNull();
+    expect(document.querySelector<HTMLButtonElement>("[data-direction-assign-submit]")!.disabled).toBe(false);
+
+    // User can immediately submit without leaving the dialog.
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>("[data-direction-assign-submit]")!.click();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(leadCalls).toEqual([["conv-1", true]]);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the in-place cleanup list when an older hub returns a 20-direction limit error", async () => {
+    await initI18n("zh-Hans");
+    const onClose = vi.fn();
+    act(() => {
+      root.render(
+        <DirectionAssignmentDialog
+          open
+          session={SESSION}
+          leader={false}
+          directions={DIRECTIONS}
+          directionLimit={100}
+          pinnedIds={["lead-a"]}
+          currentDirectionId={null}
+          canFile
+          onClose={onClose}
+          onLead={async () => { throw new Error("at most 20 directions: end one first"); }}
+          onRefresh={() => {}}
+          onNotify={() => {}}
+        />,
+      );
+    });
+    await flush();
+
+    expect(document.querySelector("[data-direction-quota]")?.textContent).toBe("已用 4/100");
+    act(() => { document.querySelector<HTMLButtonElement>('[data-direction-mode="direction"]')!.click(); });
+    await flush();
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>("[data-direction-assign-submit]")!.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("活跃方向已达上限（20/20）");
+    expect(document.querySelector("[data-direction-cleanup-panel]")).not.toBeNull();
   });
 });

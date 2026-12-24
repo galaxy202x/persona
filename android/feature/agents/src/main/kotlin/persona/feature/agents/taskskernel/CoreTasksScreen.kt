@@ -461,8 +461,9 @@ private fun CoreTaskListRow(
     onClick: () -> Unit,
 ) {
     val palette = PersonaTheme.palette
-    val status = TasksKernelFormat.phaseStatus(row.phase)
-    val terminal = TasksKernelFormat.isTerminal(row.phase)
+    val phase = TasksKernelFormat.effectivePhase(row)
+    val status = TasksKernelFormat.phaseStatus(row)
+    val terminal = TasksKernelFormat.isTerminal(row)
     val waitText = TasksKernelFormat.waitSummary(row.wait)?.text()
     val scopeLabel = TasksKernelFormat.scopeLabel(row)
     val updated = TasksKernelFormat.formatTimestamp(TasksKernelFormat.activityTimestamp(row))
@@ -483,7 +484,7 @@ private fun CoreTaskListRow(
     ) {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.Top) {
             JIcon(
-                icon = TasksKernelFormat.phaseIcon(row.phase),
+                icon = TasksKernelFormat.phaseIcon(row),
                 contentDescription = null,
                 tint = palette.status(status).dot,
                 modifier = Modifier.padding(top = Tokens.Space.xxs),
@@ -492,7 +493,7 @@ private fun CoreTaskListRow(
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
                 Text(
                     text = row.title.raw,
-                    style = if (row.phase == persona.core.contracts.generated.CoreTaskPhase.NeedsYou) {
+                    style = if (phase == persona.core.contracts.generated.CoreTaskPhase.NeedsYou) {
                         PersonaTheme.type.bodyStrong
                     } else {
                         PersonaTheme.type.body

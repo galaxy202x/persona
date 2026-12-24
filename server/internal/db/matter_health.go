@@ -21,6 +21,19 @@ const matterDescendants = ` UNION ALL
 const activeJob = `j.enabled AND NOT j.shadow AND j.alert_state='healthy'
  AND j.observed_state IN ('running','resting')`
 
+// matterFacts says of each open Matter tree whether anything in it is live ($2, or a job that runs), and whether all of
+// it was seen ($1).
+const matterFacts = `WITH RECURSIVE nodes AS (` + matterNodes + `),
+ tree(root,id,done_at) AS (
+ SELECT n.id,n.id,n.done_at FROM nodes n JOIN matter_contracts m ON m.todo_id=n.id
+ JOIN todo_supervision s ON s.todo_id=n.id AND s.supervisor<>''
+ WHERE n.part_of='' AND n.done_at IS NULL AND m.invariant_state<>'closed'` + matterDescendants + `,
+ facts AS (SELECT root,
+ bool_or(t.id=ANY($2::text[]) OR j.id IS NOT NULL) AS live,
+ bool_and(t.id=ANY(coalesce($1::text[],ARRAY[]::text[]))) AS known
+ FROM tree t LEFT JOIN supervised_jobs j ON j.todo_id=t.id AND ` + activeJob + `
+ WHERE t.done_at IS NULL GROUP BY root)`
+
 func (d *DB) MatterJobContinues(ctx context.Context, root, closing string) (bool, error) {
 	var ok bool
 	err := d.QueryRow(ctx, `WITH RECURSIVE nodes AS (`+matterNodes+`),
@@ -44,16 +57,7 @@ func (d *DB) ReconcileMatters(ctx context.Context, seen, live []string, complete
 		if err := d.checkWriterLeaseTx(ctx, tx, lease); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `WITH RECURSIVE nodes AS (`+matterNodes+`),
- tree(root,id,done_at) AS (
- SELECT n.id,n.id,n.done_at FROM nodes n JOIN matter_contracts m ON m.todo_id=n.id
- JOIN todo_supervision s ON s.todo_id=n.id AND s.supervisor<>''
- WHERE n.part_of='' AND n.done_at IS NULL AND m.invariant_state<>'closed'`+matterDescendants+`,
- facts AS (SELECT root,
- bool_or(t.id=ANY($2::text[]) OR j.id IS NOT NULL) AS live,
- bool_and(t.id=ANY(coalesce($1::text[],ARRAY[]::text[]))) AS known
- FROM tree t LEFT JOIN supervised_jobs j ON j.todo_id=t.id AND `+activeJob+`
- WHERE t.done_at IS NULL GROUP BY root),
+		rows, err := tx.Query(ctx, ``+matterFacts+`,
  verdict AS (SELECT f.root,s.supervisor,m.invariant_state AS prior,m.updated_at,
  CASE WHEN f.live THEN 'ok'
  WHEN $3 AND f.known AND m.invariant_state='ok' THEN 'violation'
@@ -76,6 +80,17 @@ func (d *DB) ReconcileMatters(ctx context.Context, seen, live []string, complete
 		return nil, err
 	}
 	return out, nil
+}
+
+// UnattendedMatters are the roots of the trees that ReconcileMatters would newly find unattended with these seen and live
+// to-dos. It only reads.
+func (d *DB) UnattendedMatters(ctx context.Context, seen, live []string) ([]string, error) {
+	rows, err := d.pool.Query(ctx, matterFacts+` SELECT f.root FROM facts f JOIN matter_contracts m ON m.todo_id=f.root
+ WHERE f.known AND f.live IS NOT TRUE AND m.invariant_state='ok' ORDER BY f.root`, seen, live)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // MatterWakeCount rechecks the episode and its recipient. Escalation is a

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -109,7 +110,24 @@ func RetiredRetry(c proto.Session, e db.SessionWork, failure string, rateLimited
 	e.WakeAt, e.InteractionID = nil, ""
 	e.Retries, e.Wakes = 0, 0
 	e.RateLimitRetries, e.RateLimitLauncher = 0, ""
+	e.OwnerContinued = false
 	return e, true
+}
+
+// WorkSendWait returns the send timeout for session sid on its machine.
+func WorkSendWait(row proto.Session, ok bool, sid string) time.Duration {
+	if ok {
+		if row.CanRefreshTerminalLauncher() {
+			return proto.LauncherRefreshSendWait
+		}
+		if row.Agent == "agy" {
+			return 2 * time.Minute
+		}
+	}
+	if strings.HasPrefix(sid, "agy-") {
+		return 2 * time.Minute
+	}
+	return 30 * time.Second
 }
 
 // ClearWake resets pending wake scheduling and transient attempt counters on e.

@@ -48,6 +48,8 @@ type LogicalDeviceState struct {
 	subagentWatches, subagentFollows map[[2]string]subagentBinding
 	// handoffs holds back, for a while, a handoff for the defaults that failed (follow_handoff.go).
 	handoffs convswitch.FollowHandoffs
+	// recentStarts keeps newly started assistant conversations visible until the node's full sessions.list catches up.
+	recentStarts fleetinventory.RecentStarts
 }
 
 // FollowHandoffs is the shared follow-handoff book the root follow path passes to the switch planner.
@@ -129,6 +131,11 @@ func (c *Component) ReadLogicalIndex(useLastGood bool, coalesce ...bool) ([]db.L
 func (c *Component) LogicalChanged() {
 	c.logical.index.Invalidate()
 	c.w.ForgetSearchRefusals()
+}
+
+// ForgetRecentStart clears any temporary started-session fallback for sid.
+func (c *Component) ForgetRecentStart(machine, sid string) {
+	c.logical.recentStarts.Forget(machine, sid)
 }
 
 // LogicalIndexCached returns the in-memory logical conversation projection without touching
@@ -606,7 +613,21 @@ func (d *logicalDevices) ReadSession(machine, session string, useLastGood bool) 
 		return row, ok, nil
 	}
 	row, ok := d.Devices.Session(machine, session)
-	return row, ok, nil
+	if ok {
+		d.s.logical.recentStarts.Forget("", session)
+		return row, true, nil
+	}
+	if started, found := d.s.logical.recentStarts.Lookup(machine, session, time.Now(), d.sameMachine); found {
+		return started, true, nil
+	}
+	return proto.Session{}, false, nil
+}
+
+func (d *logicalDevices) sameMachine(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	return a == b || d.Devices.Canonical(a) == d.Devices.Canonical(b)
 }
 
 func (d *logicalDevices) Sessions(machine string) ([]proto.Session, bool) {
@@ -686,6 +707,11 @@ func (d *logicalDevices) projectSessions(dst []proto.Session, machine string, ro
 		}
 	}
 	d.s.FillPlaceholderSpaces(machine, out[start:], index)
+	beforeRecent := len(out)
+	out = d.s.logical.recentStarts.Merge(machine, out, time.Now(), d.sameMachine)
+	if len(out) > beforeRecent {
+		known = true
+	}
 	return out, known, complete, sourceComplete
 }
 
@@ -721,10 +747,83 @@ func (d *logicalDevices) Watched(machine, session string) bool {
 func (d *logicalDevices) CallNode(ctx context.Context, machine, method string, raw json.RawMessage) (json.RawMessage, error) {
 	if ctx.Value(histguard.LogicalSourceKey{}) == nil {
 		if out, handled, err := d.s.logicalCall(ctx, machine, method, raw); handled {
+			if err == nil {
+				d.observeAssistantStart(machine, method, raw, out)
+			}
 			return out, err
 		}
 	}
-	return d.Devices.CallNode(ctx, machine, method, raw)
+	out, err := d.Devices.CallNode(ctx, machine, method, raw)
+	if err == nil {
+		d.observeAssistantStart(machine, method, raw, out)
+	}
+	return out, err
+}
+
+// observeAssistantStart retains a newly created assistant conversation from assistant.send until
+// the node's full sessions.list reports it, so GET /api/v1/assistant and fleet.sessions see it immediately.
+func (d *logicalDevices) observeAssistantStart(machine, method string, reqRaw, resRaw json.RawMessage) {
+	if method != "assistant.send" || len(reqRaw) == 0 || len(resRaw) == 0 {
+		return
+	}
+	var req struct {
+		SessionID      string `json:"session_id"`
+		Cwd            string `json:"cwd"`
+		Launcher       string `json:"launcher"`
+		Model          string `json:"model"`
+		PermissionMode string `json:"permission_mode"`
+		Effort         string `json:"effort"`
+		Text           string `json:"text"`
+		Images         []any  `json:"images"`
+		Space          string `json:"space"`
+		Origin         string `json:"origin"`
+		OriginRef      string `json:"origin_ref"`
+	}
+	if json.Unmarshal(reqRaw, &req) != nil || req.SessionID != "" {
+		return
+	}
+	var res struct {
+		SessionID      string `json:"session_id"`
+		PermissionMode string `json:"permission_mode"`
+		CodexTitle     bool   `json:"codex_title"`
+	}
+	if json.Unmarshal(resRaw, &res) != nil || res.SessionID == "" {
+		return
+	}
+	mode := res.PermissionMode
+	if mode == "" {
+		mode = req.PermissionMode
+	}
+	status, state := proto.StatusWorking, proto.StateWorking
+	if req.Text == "" && len(req.Images) == 0 {
+		status, state = proto.StatusIdle, proto.StateIdle
+	}
+	space := req.Space
+	if space == "" {
+		space = identity.SpaceOf(req.Cwd)
+	}
+	now := time.Now().UTC()
+	row := proto.Session{
+		MachineID:        d.Devices.Canonical(machine),
+		SessionID:        res.SessionID,
+		Assistant:        true,
+		Cwd:              req.Cwd,
+		Status:           status,
+		State:            state,
+		Launcher:         req.Launcher,
+		Model:            req.Model,
+		PermissionMode:   mode,
+		Effort:           req.Effort,
+		Space:            space,
+		Origin:           req.Origin,
+		OriginRef:        req.OriginRef,
+		StartedByPersona: true,
+		UpdatedAt:        now,
+	}
+	if res.CodexTitle {
+		row.Agent = "codex"
+	}
+	d.s.logical.recentStarts.Record(row.MachineID, row, now)
 }
 
 func (d *logicalDevices) Request(ctx context.Context, method string, raw json.RawMessage) (any, bool, error) {

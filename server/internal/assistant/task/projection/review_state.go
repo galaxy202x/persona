@@ -20,7 +20,8 @@ func ReviewStateOf(supervisor string, here, newRound bool) json.RawMessage {
 	case !here:
 		st.Next = "Only the supervising conversation reviews this task: send what you found there with conversation_send, or leave it."
 	case newRound:
-		st.Next = "accepted is refused until the agent's new round is judged; wait for the next supervision message."
+		st.Next = "accepted is refused until the agent's new round is judged; wait for the next supervision message. " +
+			"If its worker has stopped, none may come: task_review accepted then says why it is refused and what to do."
 	}
 	if newRound {
 		st.AcceptedBlockedBy = []string{ReviewBlockedNewRound}

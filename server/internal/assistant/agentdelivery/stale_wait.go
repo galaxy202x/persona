@@ -59,6 +59,7 @@ func RetireTodoWorkEntry(e *db.SessionWork, settle bool, now time.Time) {
 	staleWait := IsRuntimeExternalWait(e.Work) || e.Work.CI != nil ||
 		(settle && e.Work.Phase == proto.WorkBlocked && e.Work.On == proto.WaitExternal && e.Work.ResetsAt.IsZero() && e.Work.Wait != "")
 	e.WakeAt, e.Work.WakeAt, e.Work.CI, e.InteractionID, e.Work.InteractionID = nil, time.Time{}, nil, "", ""
+	e.OwnerContinued = false
 	if staleWait {
 		e.Work.Phase, e.Work.On, e.Work.Wait, e.Work.Then, e.Work.Line = "", "", "", "", ""
 		if e.Work.By == "" {

@@ -84,6 +84,28 @@ func HealthSpaceProject(base string) bool {
 	return strings.HasSuffix(base, "-health") || strings.Contains(base, "-health-m-")
 }
 
+// OfflineBucket classifies a non-kept, non-desktop offline transcript candidate before sorting and capping:
+// -1 means drop, 0 means ordinary workspace bucket, 1 means Space bucket, and 2 means the caller must inspect
+// transcript metadata (via metaQuick) to determine whether the working directory lies inside a Space.
+func OfflineBucket(age time.Duration, stateCwd string, assistantSpace bool, base string) int {
+	if stateCwd != "" {
+		if identity.InSpace(stateCwd) {
+			return 1
+		}
+		if age > OfflineWindow {
+			return -1
+		}
+		return 0
+	}
+	if !assistantSpace && !SpaceProjectPossible(base) {
+		if age > OfflineWindow {
+			return -1
+		}
+		return 0
+	}
+	return 2
+}
+
 // SpaceProjectPossible reports whether an encoded Claude projects directory
 // could belong to a Space: a default tracks path, the built-in Health
 // directory, or a manager-named track directory (including a subtree).

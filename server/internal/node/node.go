@@ -2492,7 +2492,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 				if withApp, added := n.withCodexAppLauncher(ls); added {
 					ls = withApp
 				}
-				return map[string]any{"launchers": typedLaunchers(ls), "host": p.Host, "host_runtime": true}, nil
+				return map[string]any{"launchers": typedLaunchers(ls, n.driverRegistry), "host": p.Host, "host_runtime": true}, nil
 			}
 		}
 		forced := p.Refresh
@@ -2539,7 +2539,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			}
 		}
 		shell, rcFile := launcherShell()
-		out := map[string]any{"launchers": typedLaunchers(launcherQuotaScopes(cursor.WithAssistantCap(n.withManagedCodexReadonly(ls), n.cursorAssistantCapable()))), "shell": shell, "rc_file": rcFile}
+		out := map[string]any{"launchers": typedLaunchers(launcherQuotaScopes(cursor.WithAssistantCap(n.withManagedCodexReadonly(ls), n.cursorAssistantCapable())), n.driverRegistry), "shell": shell, "rc_file": rcFile}
 		if p.Host != "" {
 			out["host"] = p.Host // answered for that host: a terminal's (or an engine away), whose launchers these are
 		}

@@ -68,7 +68,7 @@ func (s *Service) retireDetachedRetry(k [2]string, now time.Time) (*db.SessionWo
 			delete(s.work.gone, current.InteractionID)
 			retired.Work = proto.WorkState{TurnAt: current.TurnAt}
 			retired.WakeAt, retired.InteractionID, retired.Retries = nil, "", 0
-			retired.RateLimitRetries, retired.RateLimitLauncher = 0, ""
+			retired.RateLimitRetries, retired.RateLimitLauncher, retired.OwnerContinued = 0, "", false
 		case current.WakeAt != nil || current.InteractionID != "" || !current.Work.RetiredAt.IsZero():
 			return nil, ""
 		}
@@ -352,15 +352,29 @@ func (s *Service) triageTurn(ctx context.Context, v *workView, machine string, c
 	}
 	if (c.Assistant || !s.workOn(ctx)) && (w == nil || w.On != proto.WaitTransient && !(quotaWait && w.On == proto.WaitExternal)) {
 		// A turn that ended outside mechanical recovery breaks the run of transient failures.
-		if had && last.Retries > 0 {
+		if had && (last.Retries > 0 || last.OwnerContinued) {
 			if retired, recovered := retiredRetry(c, last); recovered {
 				last = retired
 			} else {
-				last.Retries, last.RateLimitRetries, last.RateLimitLauncher = 0, 0, ""
+				last.Retries, last.RateLimitRetries, last.RateLimitLauncher, last.OwnerContinued = 0, 0, "", false
 			}
 			s.putWork(ctx, last)
 		}
 		return
+	}
+	var liveOwner bool
+	if w != nil && w.On == proto.WaitTransient {
+		priorOwner := turnrecovery.PriorOwnerContinued(had, last.Work, last.OwnerContinued)
+		var allow, unavail bool
+		_, allow, unavail, liveOwner, _ = s.inboxTransientGuard(ctx, v, machine, c, priorOwner)
+		if !allow {
+			if !unavail && had && (last.WakeAt != nil && last.Work.On == proto.WaitTransient || last.OwnerContinued) {
+				clearWorkWake(&last)
+				last.OwnerContinued = false
+				s.putWork(ctx, last)
+			}
+			return
+		}
 	}
 	personWait := false // its closeout says it stopped on a person, background work or not
 	if err := s.ensureTodosLoaded(ctx); err != nil {
@@ -401,6 +415,7 @@ func (s *Service) triageTurn(ctx context.Context, v *workView, machine string, c
 	w.TurnAt, w.At, w.By = c.UpdatedAt, time.Now().UTC(), by
 	e := db.SessionWork{MachineID: machine, SessionID: c.SessionID, TurnAt: c.UpdatedAt, Work: *w}
 	carryCounts(&e, last, c)
+	e.OwnerContinued = turnrecovery.CarryOwnerContinued(e.Work, last.Work, liveOwner, last.OwnerContinued)
 	if now, ok := s.session(ctx, machine, c.SessionID); ok && !sameTurn(now, e.TurnAt) {
 		return // it went on while the model read it: the next end decides
 	}
@@ -495,17 +510,12 @@ func (s *Service) triageTurn(ctx context.Context, v *workView, machine string, c
 	}
 }
 
-// unsupportedUserWait: the triage model said the turn waits on the user, with no sign-in link to hand on. A reply's
-// prose is no structured ask (workByModel), so it is no wait on the user either: the turn stays unfinished.
 func unsupportedUserWait(w *proto.WorkState) bool {
-	return w.Phase == proto.WorkBlocked && w.On == proto.WaitUser && w.By == workByModel && w.Link == nil
+	return turnrecovery.UnsupportedUserWait(w, workByModel)
 }
 
 func clearUnsupportedUserWait(w *proto.WorkState, lang i18n.Lang) {
-	if unsupportedUserWait(w) {
-		*w = proto.WorkState{TurnAt: w.TurnAt, At: w.At, By: w.By, Artifacts: w.Artifacts, Closeout: w.Closeout}
-		unfinished(w, lang)
-	}
+	turnrecovery.ClearUnsupportedUserWait(w, workByModel, func(s *proto.WorkState) { unfinished(s, lang) })
 }
 
 func carryCounts(e *db.SessionWork, last db.SessionWork, c proto.Session) {
@@ -541,103 +551,24 @@ func orEmpty(sep, s string) string {
 }
 
 // triageRules settles what needs no model. skip: the agent waits for the user on its own card or dialog.
-// What it says is in l (the user's language).
 func triageRules(c proto.Session, loc *time.Location, l i18n.Lang) (w *proto.WorkState, by string, skip bool) {
-	if c.PendingInteractions > 0 || c.Status == proto.StatusBlocked {
-		return nil, "", true
-	}
-	if e := c.TurnError; e != "" || transientRateLimited(c) {
-		if proto.UnrecoverableTurnErrorCode(e) != "" || c.TurnErrorKind == proto.TurnErrorUnrecoverable {
-			return &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitUser,
-				Line: workT(l, "conversation_invalid")}, "rule", false
-		}
-		if proto.SilentTurnKind(c.TurnErrorKind) || turnrecovery.CleanWorkerProcessExit(c) {
-			// The hub's word on a task Agent's turn with no output (silent_turns.go) or a local worker
-			// process exiting cleanly (0/SIGTERM/SIGKILL, #21106): not a model-service failure that should
-			// pile Needs-You cards on the user.
-			return nil, "", true
-		}
-		if sessionTurnErrorCode(c) == proto.TurnErrorModelFallbackUnavailable {
-			return &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitUser,
-				Line: i18n.T(l, "assistant-readiness.model_fallback_unavailable_title"),
-				Questions: []proto.Question{{Question: i18n.T(l, "assistant-readiness.model_fallback_unavailable_detail"), Header: workT(l, "header_model"),
-					Options: []proto.QuestionOption{{Label: answerLabel(l, answerSkip)}}}}}, "rule", false
-		}
-		if c.TurnErrorKind == proto.TurnErrorUsageLimit {
-			return limitWork(c, time.Now(), loc, l), "rule", false
-		}
-		if turnErrorTransient(c) {
-			line := workT(l, "transient_retrying")
-			if transientRateLimited(c) {
-				line = workT(l, "rate_limit_retrying")
-			} else if capacityUnavailableTurn(c) {
-				line = workT(l, "capacity_queued")
-			} else if c.TurnErrorCode == proto.TurnErrorUpstreamUnavailable {
-				line = clip(oneLine(workT(l, "upstream_unavailable_retrying", i18n.Args{"error": e})), 120)
-			} else if runtimeStepDesync(c) {
-				line = workT(l, "runtime_step_desync_retrying")
-			}
-			return &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient, Line: line,
-				Wait: clip(oneLine(e), 200)}, "rule", false
-		}
-		if upstreamInvalidArgument(c) {
-			w := turnrecovery.InvalidArgumentStoppedWork(l, e, answerLabel(l, answerHandled), answerLabel(l, answerSkip), time.Time{}, time.Time{})
-			return &w, "rule", false
-		}
-		return &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitUser, Line: clip(oneLine(workT(l, "model_error", i18n.Args{"error": e})), 60),
-			Questions: []proto.Question{{Question: workT(l, "model_error_ask", i18n.Args{"error": clip(oneLine(e), 300)}), Header: workT(l, "header_model"),
-				Options: []proto.QuestionOption{{Label: answerLabel(l, answerHandled)}, {Label: answerLabel(l, answerSkip)}}}}}, "rule", false
-	}
-	if n := runningInBackground(c); n > 0 {
-		return &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, Line: workT(l, "background_running", i18n.Args{"n": n})},
-			"rule", false
-	}
-	if c.Loop != nil {
-		line := workT(l, "loop_running")
-		if !c.Loop.NextAt.IsZero() {
-			line = workT(l, "loop_running_next", i18n.Args{"time": c.Loop.NextAt.In(loc).Format("15:04")})
-		}
-		return &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, Line: line}, "rule", false
-	}
-	return nil, "", false
+	reset, hasReset := usageLimitReset(c)
+	return turnrecovery.TriageRules(c, loc, l, time.Now(), sessionTurnErrorCode(c), turnErrorTransient(c),
+		transientRateLimited(c), capacityUnavailableTurn(c), runtimeStepDesync(c), upstreamInvalidArgument(c),
+		reset, hasReset, answerLabel(l, answerSkip), answerLabel(l, answerHandled), answerLabel(l, answerRetry))
 }
 
-// limitWork is where c stands after a subscription's usage limit ended its turn (docs/assistant/agent-work.md "Usage
-// limits"): with its reset known, an external wait for it (ResetsAt), the CLI going on by itself then or the manager
-// continuing it (actOn); without, the user's, as other errors they must see to are.
 func limitWork(c proto.Session, now time.Time, loc *time.Location, l i18n.Lang) *proto.WorkState {
-	e := c.TurnError
-	reset, ok := usageLimitReset(c)
-	if !ok && c.TurnErrorResumes {
-		// Its CLI goes on by itself after the reset, whenever that is: nothing to ask, and nothing may be typed into it.
-		return &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, Line: workT(l, "limit_resumes_later")}
-	}
-	if !ok {
-		return &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitUser, Line: clip(oneLine(workT(l, "limit_line", i18n.Args{"error": e})), 60),
-			Questions: []proto.Question{{Question: workT(l, "limit_ask", i18n.Args{"error": clip(oneLine(e), 300)}), Header: workT(l, "header_limit"),
-				Options: []proto.QuestionOption{{Label: answerLabel(l, answerRetry)}, {Label: answerLabel(l, answerSkip)}}}}}
-	}
-	// No Wait: the error is the session's (TurnError), and an external wait without one is one that ends by itself, as
-	// the apps list it (their hubWaits): the CLI goes on, or the manager continues it (wake_at).
-	return &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, ResetsAt: reset,
-		Line: turnrecovery.LimitLine(l, reset, c.TurnErrorResumes, now, loc)}
+	reset, hasReset := usageLimitReset(c)
+	return turnrecovery.LimitWork(c, reset, hasReset, now, loc, l, answerLabel(l, answerRetry), answerLabel(l, answerSkip))
 }
 
-// backgroundRule: triageRules' state for c, when it gave one, is its background work's or its /loop's: no turn error
-// came before those (triageRules).
+// backgroundRule: triageRules' state for c, when it gave one, is its background work's or its /loop's.
 func backgroundRule(c proto.Session) bool {
 	return c.TurnError == "" && (runningInBackground(c) > 0 || c.Loop != nil)
 }
 
-func runningInBackground(c proto.Session) int {
-	n := c.BlockingBackgroundCount()
-	for _, a := range c.Subagents {
-		if a.Running {
-			n++
-		}
-	}
-	return n
-}
+func runningInBackground(c proto.Session) int { return turnrecovery.RunningInBackground(c) }
 
 // capacityUnavailableTurn reports whether c ended on a transient upstream model-capacity shortage
 // (such as Antigravity HTTP 503 "No capacity available"), distinct from rate limits and hard errors.

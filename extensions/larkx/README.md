@@ -44,7 +44,9 @@ Read this before installing:
 
 ## Local command routes
 
-Keep private routing choices outside the package in `routes.json` in the extension data directory. `LARKX_ROUTES_FILE` overrides that path. Restart the extension after changes. A missing file keeps the built-in behavior. Invalid JSON, unknown top-level fields and duplicate commands fail initialization.
+Keep private routing choices outside the package in `routes.json` in the extension data directory. `LARKX_ROUTES_FILE` overrides that path. A missing file keeps the built-in behavior. Invalid JSON, unknown top-level fields and duplicate commands fail initialization.
+
+Edits are picked up without a restart: the next request or reply after the file changes (atomic replace or in-place write) reloads it. Only a regular file owned by you or root without group or world write access is reloaded. A file that fails to load, or is no longer private, is logged once and the last loaded routes stay in effect; a reply on a route with an `outbound_hook` then fails (and can be retried) instead of going out as unrendered text, until the file loads again. Deleting the file returns to the built-in behavior.
 
 Use `group_chat_filters` for non-DM chats and `dm_chat_filters` for direct chats. To leave a chat to another bot, deny its chat ID in both entries. Filters work without a `routes` array.
 
@@ -62,6 +64,8 @@ Use `group_chat_filters` for non-DM chats and `dm_chat_filters` for direct chats
 ```
 
 `agent` covers the configured assistant prefix and self-mentions. A matched custom command uses `routes`, including direct commands, command threads and commands inside `/agent`. Rejected commands produce no acknowledgement, reaction or Hub request. Inbox collection and separate command hooks are unchanged.
+
+Set `"bypass_chat_filters": true` on a route to let your own command through both filters (for example a command meant for every chat). It never applies to `agent_trusted_rules`: a trusted sender's trigger always honors the filters.
 
 An omitted or null section allows all chats, as does an omitted entry. An `allowlist` admits only listed IDs (none for `[]`). A `denylist` excludes only listed IDs (none for `[]`). IDs are nonblank strings with surrounding whitespace trimmed. Invalid entries log a warning and block that entry. An invalid section blocks both entries for that chat kind.
 

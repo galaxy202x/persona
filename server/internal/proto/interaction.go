@@ -204,7 +204,8 @@ const (
 
 // ApprovalMessagePreview is the human-readable content of one outward message a permission card asks to send.
 // Every field is optional; a nil preview means the call could not be parsed unambiguously and the card keeps its
-// ordinary detail rendering. It never carries or changes a gate decision.
+// ordinary detail rendering. The node's gate decides nothing by it. The manager does: with the setting
+// assistant.outbound_user_confirm off, a send whose whole text is here may go out with no card.
 type ApprovalMessagePreview struct {
 	TargetName string                    `json:"target_name,omitempty"` // resolved chat/group/DM name when available
 	TargetID   ApprovalMessageTargetID   `json:"target_id,omitempty"`
@@ -395,8 +396,8 @@ type Interaction struct {
 	// GatedCommand is set by the node gate from the submitted command. Runtime-supplied values are discarded.
 	GatedCommand *GatedCommandSummary `json:"gated_command,omitempty"`
 	// MessagePreview is the outgoing message of a single recognized send/reply call, set by the node gate so the
-	// card can show the target, mentions and full body up front. It is display-only and grants nothing; runtime-
-	// supplied values are discarded.
+	// card can show the target, mentions and full body up front. It decides nothing in the node's gate, but the manager
+	// may let the send go with no card because of it (see ApprovalMessagePreview). Runtime-supplied values are discarded.
 	MessagePreview *ApprovalMessagePreview `json:"message_preview,omitempty"`
 	// LoopPathsVerified confirms the executing node checked fixed loop operands.
 	LoopPathsVerified bool `json:"loop_paths_verified,omitempty"`

@@ -49,7 +49,7 @@ func fixture(t *testing.T, handle http.HandlerFunc) func(...string) (string, err
 }
 
 func TestConversationPinProjectionsAreReadOnly(t *testing.T) {
-	for _, key := range []string{"conversation_pins_supported", "conversation_pins_orthogonal", "pinned_conversations", "pinned_directions_migrated"} {
+	for _, key := range []string{"direction_limit", "conversation_pins_supported", "conversation_pins_orthogonal", "pinned_conversations", "pinned_directions_migrated"} {
 		if access(key, true) != "read-only" || labGroup(key) != "" {
 			t.Errorf("%s is not a writable preference", key)
 		}

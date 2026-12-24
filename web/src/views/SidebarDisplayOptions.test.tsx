@@ -224,12 +224,12 @@ describe("sidebar display options (#27527): the rows' button in the sidebar, the
     const recentRow = () => host.querySelector<HTMLAnchorElement>('a[href="/persona/recent-1"]')!;
     const trigger = () => host.querySelector<HTMLButtonElement>("[data-sidebar-row-display-btn]")!;
 
-    // Default untouched state matches main: machine capsules, fork/origin icons, timestamps, and direction hints all visible
-    expect(mainRow().querySelector("[data-execution-machine]")).not.toBeNull();
-    expect(leadRow().querySelector("[data-execution-machine]")).not.toBeNull();
+    // Default untouched state: machine capsules start hidden (#40229), while fork/origin icons, timestamps, and direction hints are visible
+    expect(mainRow().querySelector("[data-execution-machine]")).toBeNull();
+    expect(leadRow().querySelector("[data-execution-machine]")).toBeNull();
     expect(leadRow().querySelector('[data-origin-mark="spawned"]')).not.toBeNull();
     expect(leadRow().textContent).toContain(t("sidebar.leader_needs_you", { count: 1 }));
-    expect(recentRow().querySelector("[data-execution-machine]")).not.toBeNull();
+    expect(recentRow().querySelector("[data-execution-machine]")).toBeNull();
     expect(recentRow().querySelector('[data-origin-mark="spawned"]')).not.toBeNull();
     expect(recentRow().querySelector("time")).not.toBeNull();
 
@@ -246,15 +246,15 @@ describe("sidebar display options (#27527): the rows' button in the sidebar, the
     expect(menuCheckbox(t("sidebar-display.todo_tag"))!.getAttribute("aria-checked")).toBe("false");
     expect(JSON.parse(localStorage.getItem(ROW_DISPLAY_KEY)!)).toEqual({ todoTag: false });
 
-    // 1. Toggle Machine badge off independently
+    // 1. Toggle Machine badge on independently
     const machineItem = menuCheckbox(t("sidebar-display.machine_badge"))!;
-    expect(machineItem.getAttribute("aria-checked")).toBe("true");
+    expect(machineItem.getAttribute("aria-checked")).toBe("false");
     act(() => machineItem.click());
     await flush();
-    expect(menuCheckbox(t("sidebar-display.machine_badge"))!.getAttribute("aria-checked")).toBe("false");
-    expect(mainRow().querySelector("[data-execution-machine]")).toBeNull();
-    expect(leadRow().querySelector("[data-execution-machine]")).toBeNull();
-    expect(recentRow().querySelector("[data-execution-machine]")).toBeNull();
+    expect(menuCheckbox(t("sidebar-display.machine_badge"))!.getAttribute("aria-checked")).toBe("true");
+    expect(mainRow().querySelector("[data-execution-machine]")).not.toBeNull();
+    expect(leadRow().querySelector("[data-execution-machine]")).not.toBeNull();
+    expect(recentRow().querySelector("[data-execution-machine]")).not.toBeNull();
     // Other metadata stays visible
     expect(leadRow().querySelector('[data-origin-mark="spawned"]')).not.toBeNull();
     expect(recentRow().querySelector("time")).not.toBeNull();
@@ -288,7 +288,7 @@ describe("sidebar display options (#27527): the rows' button in the sidebar, the
     act(() => root.unmount());
     root = createRoot(host);
     await mountSidebar();
-    expect(host.querySelector("[data-execution-machine]")).toBeNull();
+    expect(host.querySelector("[data-execution-machine]")).not.toBeNull();
     expect(host.querySelector('[data-origin-mark="spawned"]')).toBeNull();
     expect(host.querySelector<HTMLAnchorElement>('a[href="/persona/recent-1"]')?.querySelector("time")).toBeNull();
 
@@ -299,7 +299,7 @@ describe("sidebar display options (#27527): the rows' button in the sidebar, the
     act(() => resetBtn.click());
     await flush();
     expect(localStorage.getItem(ROW_DISPLAY_KEY)).toBeNull();
-    expect(leadRow().querySelector("[data-execution-machine]")).not.toBeNull();
+    expect(leadRow().querySelector("[data-execution-machine]")).toBeNull();
     expect(leadRow().querySelector('[data-origin-mark="spawned"]')).not.toBeNull();
     expect(recentRow().querySelector("time")).not.toBeNull();
 
@@ -309,7 +309,7 @@ describe("sidebar display options (#27527): the rows' button in the sidebar, the
     expect(undoBtn).toBeDefined();
     act(() => undoBtn.click());
     await flush();
-    expect(host.querySelector("[data-execution-machine]")).toBeNull();
+    expect(host.querySelector("[data-execution-machine]")).not.toBeNull();
     expect(host.querySelector('[data-origin-mark="spawned"]')).toBeNull();
   });
 

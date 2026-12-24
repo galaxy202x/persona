@@ -306,7 +306,7 @@ func (s *Service) snapshotTasksIncludingRecent(ctx context.Context, web string, 
 		}
 		if t.Cancelled() {
 			task.CancelledReason = clip(oneLine(cmp.Or(t.CancelledReason, t.DoneReason)), 80)
-			if t.DoneBy != db.DoneByCancelled && t.Supervision != nil {
+			if !projection.DirectCancelOverride(t.DoneBy, t.DoneReason) && t.Supervision != nil {
 				for i := len(t.Supervision.Reviews) - 1; i >= 0; i-- {
 					if r := t.Supervision.Reviews[i]; r.Verdict == reviewCancelled && r.Note != "" && projection.ReviewCancelApplies(r.At, t.ReopenedAt) {
 						task.CancelledReason = clip(oneLine(r.Note), 80)

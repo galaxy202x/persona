@@ -618,6 +618,14 @@ func InduceRulers(
 		ModelCallsByID: make(map[string]int),
 	}
 
+	eligibleDomains := 0
+	for _, dom := range []string{DomainWork, DomainLife} {
+		if CountDistinctContexts(byDomain[dom]) >= MinRulerContexts {
+			eligibleDomains++
+		}
+	}
+	rulerBatchMultiple := eligibleDomains >= 2
+
 	for _, dom := range []string{DomainWork, DomainLife} {
 		domFrames := byDomain[dom]
 		if CountDistinctContexts(domFrames) < MinRulerContexts {
@@ -700,7 +708,9 @@ func InduceRulers(
 			Schema:       json.RawMessage(rulerInduceSchemaBytes),
 			Timeout:      timeout,
 			StrictModels: true,
-			CacheSystem:  true,
+			// InduceRulers has at most two domain calls and this prefix is
+			// short; BatchCache keeps caching off even when both domains run.
+			CacheSystem: model.BatchCache(rulerInduceModelStep, rulerBatchMultiple),
 		}
 
 		resp, err := completeNoGPT(ctx, m, rt, req)

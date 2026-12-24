@@ -477,7 +477,8 @@ export function assistantEntries(input: AssistantEntriesInput): AssistantEntries
       ? bucket === "open" && !supervised
       : !todo.done_at && WAITS_ON_YOU.has(status) && !supervisedInterrupted && !held;
     const decision = taskAwaitsDecision(todo) && !briefingHeld;
-    const userCheck = !approvalElsewhere && !briefingHeld && !todo.done_at && reviewState(todo) === "user_check";
+    const unfinishedElsewhere = approvalElsewhere && (routedAsks.length > 0 || runsLive(todo, entryStatus(todo, liveLookup, plans), liveLookup));
+    const userCheck = !unfinishedElsewhere && !briefingHeld && !todo.done_at && reviewState(todo) === "user_check";
     // The global badge skips quiet tasks. Explicit reviews can still ask the owner in the conversation tray. A quiet
     // user_check the hub itself still lists as needs_you (reason verify) is un-quieted here so that authoritative view
     // is honored — this also covers an older hub during rolling upgrade. With #15680's projection the hub instead sends

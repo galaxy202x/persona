@@ -1690,4 +1690,114 @@ describe("covered and superseded hand-offs (#21809)", () => {
     await show({ id: "ev-solo-spawned", conversation, at, kind: "task", ref: solo.id }, [solo], [w1, s1]);
     expect(cards().map((c) => c.dataset.handoffCard)).toEqual(["example-computer/worker-1"]);
   });
+
+  it("uses plan placement.session_id, completed_todo links, and Core task.phase under narrow summaries", async () => {
+    const placedWorker: Session = {
+      ...agent,
+      session_id: "81c78c90-1111-4444-8888-1234567890ab",
+      title: "Placed worker",
+      state: "working",
+      status: "working",
+      background_working: true,
+      updated_at: at,
+    };
+    const closedWorker: Session = {
+      ...agent,
+      session_id: "99a1b2c3-2222-4444-8888-1234567890cd",
+      title: "Completed worker",
+      state: "idle",
+      status: "done",
+      completed_todo: { id: "todo_closed_linked", title: "Closed with session" },
+      updated_at: at,
+    };
+    const plan: TaskPlan = {
+      id: "plan-narrow-core",
+      conversation,
+      state: "started",
+      created_at: at,
+      tasks: [
+        {
+          title: "Placed running task", prompt: "run", machine: placedWorker.machine_id, cwd: "/example",
+          todo_id: "todo_placed",
+          placement: { status: "chosen", choice: placedWorker.machine_id, session_id: placedWorker.session_id },
+        },
+        {
+          title: "Unlinked working task", prompt: "run", machine: placedWorker.machine_id, cwd: "/example",
+          todo_id: "todo_phase_working",
+        },
+        {
+          title: "Closed narrow task without session", prompt: "run", machine: placedWorker.machine_id, cwd: "/example",
+          todo_id: "todo_closed_unlinked",
+        },
+        {
+          title: "Closed narrow task with completed_todo", prompt: "run", machine: closedWorker.machine_id, cwd: "/example",
+          todo_id: "todo_closed_linked",
+        },
+      ],
+    };
+    const narrowTodos: Todo[] = [
+      { id: "todo_placed", title: "Placed running task", origin: conversation, plan_id: plan.id, created_at: at, updated_at: at, phase: "working", working: { reason: "running" } },
+      { id: "todo_phase_working", title: "Unlinked working task", origin: conversation, plan_id: plan.id, created_at: at, updated_at: at, phase: "working", working: { reason: "running", since: at } },
+      { id: "todo_closed_unlinked", title: "Closed narrow task without session", origin: conversation, plan_id: plan.id, created_at: at, updated_at: at, done_at: at, phase: "done" },
+      { id: "todo_closed_linked", title: "Closed narrow task with completed_todo", origin: conversation, plan_id: plan.id, created_at: at, updated_at: at, done_at: at, phase: "done" },
+    ];
+    getFeedState().plans[plan.id] = plan;
+    await show({ id: "ev-narrow-core", conversation, at, kind: "plan", ref: plan.id }, narrowTodos, [placedWorker, closedWorker]);
+
+    // Collapsed summary must count 2 working and 2 done (0 starting).
+    expect(host.querySelector('[data-handoff-summary-state="starting"]')).toBeNull();
+    expect(host.querySelector('[data-handoff-summary-state="working"]')?.textContent).toBe(stateCount("working", 2));
+    expect(host.querySelector('[data-handoff-summary-state="done"]')?.textContent).toBe(stateCount("done", 2));
+
+    act(() => host.querySelector<HTMLButtonElement>("[data-handoff-group-toggle]")!.click());
+    const [placedCard, workingCard, closedUnlinkedCard, closedLinkedCard] = cards();
+
+    // 1. placement.session_id links the card to the live session even without Session.todo.
+    expect(placedCard!.dataset.handoffCard).toBe(`${placedWorker.machine_id}/${placedWorker.session_id}`);
+    expect(placedCard!.querySelector('[data-handoff-state="working"]')?.textContent).toBe(t("lib-state-labels.working"));
+
+    // 2. Narrow working task without any linked session respects Core phase ("Working", not "Starting the agent").
+    expect(workingCard!.querySelector('[data-handoff-state="working"]')?.textContent).toBe(t("lib-state-labels.working"));
+    expect(workingCard!.textContent).not.toContain(t("assistant-tasks.starting_agent"));
+
+    // 3. Closed narrow task with no session in memory shows Done, never "Closed before an Agent started".
+    expect(closedUnlinkedCard!.querySelector('[data-handoff-state="done"]')?.textContent).toBe(TODO_STATUS_INFO.done.label);
+    expect(closedUnlinkedCard!.textContent).not.toContain(t("assistant-tasks.handoff_closed"));
+
+    // 4. Closed narrow task with completed_todo links back to its Agent and shows Done.
+    expect(closedLinkedCard!.dataset.handoffCard).toBe(`${closedWorker.machine_id}/${closedWorker.session_id}`);
+    expect(closedLinkedCard!.querySelector('[data-handoff-state="done"]')?.textContent).toBe(TODO_STATUS_INFO.done.label);
+    expect(closedLinkedCard!.textContent).not.toContain(t("assistant-tasks.handoff_closed"));
+  });
+
+  it("never labels an unenriched narrow failed-start summary as Done", async () => {
+    const plan: TaskPlan = {
+      id: "plan-narrow-failed-start",
+      conversation,
+      state: "started",
+      created_at: at,
+      tasks: [
+        { title: "Idle failed start", prompt: "run", machine: agent.machine_id, cwd: "/example", todo_id: "todo_idle_failed" },
+        { title: "Retry needed start", prompt: "run", machine: agent.machine_id, cwd: "/example", todo_id: "todo_retry_failed" },
+      ],
+    };
+    const narrowFailedTodos: Todo[] = [
+      { id: "todo_idle_failed", title: "Idle failed start", origin: conversation, plan_id: plan.id, created_at: at, updated_at: at, done_at: at, phase: "idle", idle: { reason: "start_failed", since: at } },
+      { id: "todo_retry_failed", title: "Retry needed start", origin: conversation, plan_id: plan.id, created_at: at, updated_at: at, done_at: at, phase: "needs_you", needs: { kind: "retry" } },
+    ];
+    getFeedState().plans[plan.id] = plan;
+    await show({ id: "ev-narrow-failed", conversation, at, kind: "plan", ref: plan.id }, narrowFailedTodos, []);
+
+    expect(host.querySelector('[data-handoff-summary-state="failed"]')?.textContent).toBe(
+      t("assistant-tasks.multi_handoff_failed", { count: 2 }),
+    );
+    expect(host.querySelector('[data-handoff-summary-state="done"]')).toBeNull();
+
+    act(() => host.querySelector<HTMLButtonElement>("[data-handoff-group-toggle]")!.click());
+    const [idleFailedCard, retryFailedCard] = cards();
+    for (const card of [idleFailedCard!, retryFailedCard!]) {
+      expect(card.querySelector('[data-handoff-state="failed"]')?.textContent).toBe(t("lib-state-labels.failed"));
+      expect(card.querySelector('[data-handoff-state="done"]')).toBeNull();
+    }
+  });
 });

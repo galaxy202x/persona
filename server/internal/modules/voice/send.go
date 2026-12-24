@@ -99,15 +99,9 @@ func (c *conversation) handOverBoundAs(name, kind, task, rest, delegation string
 		go c.answerStatus(name, delegation, gen)
 		return
 	case "stop":
-		c.logf("%s: a stop", name)
-		c.whenSpoken(name, at, func(spoken bool) {
-			if !spoken {
-				c.tell(&voiceRun{Delegation: delegation, Gen: gen}, plainWords(prompts.RenderVoiceRefused(prompts.VoiceRefused{
-					Lang: string(c.language()), Code: "unprompted", Task: clipRunes(task, taskMost), To: c.target.to()})), true, false)
-				return
-			}
-			c.stopTarget(name, delegation, gen)
-		})
+		// The user can set it going again, so it does not wait for their words (#33179); an answer or a task does.
+		c.logf("%s: a stop (not gated)", name)
+		go c.stopTarget(name, delegation, gen)
 		return
 	}
 	if card := c.askingCardLocked(); card != "" { // a question asked by voice: anything else is its answer (asks.go)

@@ -1,6 +1,6 @@
 // Local display preferences for the Web sidebar (#27527):
-// 1. Per-row metadata visibility on Persona chats & pinned direction rows (machine badge, fork/origin icon, timestamp,
-//    and secondary status/count hints). Only the direction badge starts hidden.
+// 1. Per-row metadata visibility on Persona chats & pinned direction rows (todo tag, direction badge,
+//    machine badge, fork/origin icon, timestamp, and secondary status/count hints). Machine badge starts hidden.
 // 2. Per-entry visibility for primary navigation and More pages (built-in optional pages and installed extension
 //    nav_page entries), chosen in Settings › Appearance (views/settings/SidebarNavVisibility.tsx). Core recovery entries
 //    (Settings) are protected from being hidden; hiding only removes the sidebar/More entry while keeping direct routes
@@ -19,9 +19,9 @@ export type SidebarRowDisplayKey = keyof SidebarRowDisplayPrefs;
 
 export type SidebarRowDisplayPrefs = {
   todoTag: boolean;
-  /** Direction indicator icon (`data-direction-indicator`), hidden by default (#33332). */
+  /** Direction indicator icon (`data-direction-indicator`), enabled by default on Web (#40229). */
   directionBadge: boolean;
-  /** Execution-machine / host name capsule (`data-execution-machine`). */
+  /** Execution-machine / host name capsule (`data-execution-machine`), hidden by default on Web (#40229). */
   machineBadge: boolean;
   /** Fork / branch origin icon (`OriginMark`, including spawned fork icon and origin marks). */
   originMark: boolean;
@@ -33,8 +33,8 @@ export type SidebarRowDisplayPrefs = {
 
 export const DEFAULT_ROW_DISPLAY: SidebarRowDisplayPrefs = Object.freeze({
   todoTag: true,
-  directionBadge: false,
-  machineBadge: true,
+  directionBadge: true,
+  machineBadge: false,
   originMark: true,
   timestamp: true,
   secondaryHints: true,
@@ -131,8 +131,9 @@ function saveRowDisplay(next: SidebarRowDisplayPrefs) {
 
 export function setSidebarRowDisplayOption(key: SidebarRowDisplayKey, visible: boolean) {
   const cur = getSidebarRowDisplay();
-  if (cur[key] === visible) return;
-  saveRowDisplay({ ...cur, [key]: visible });
+  const next = cur[key] === visible ? cur : { ...cur, [key]: visible };
+  if (cur[key] === visible && rowCached.raw === serializeRowDisplay(next)) return;
+  saveRowDisplay(next);
 }
 
 export function toggleSidebarRowDisplayOption(key: SidebarRowDisplayKey) {

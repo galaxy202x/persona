@@ -110,31 +110,31 @@ private fun BoundOutbox(session: Session, actions: ChatActions, shared: MutableS
         // Only a PC-bound chat in an explicitly enabled lab build has a mode preference.
         if (current?.bound == true) {
             JSwitchRow(
-                title = stringResource(R.string.focus_mode),
+                title = stringResource(R.string.chat_focus_mode),
                 checked = current.enabled,
                 enabled = ready && pending.isEmpty() && draft.isEmpty(),
                 onCheckedChange = { enable -> if (enable) submit("enable") else disabling = true },
                 modifier = touch,
             )
         }
-        JTextButton(stringResource(if (busy) R.string.focus_busy else R.string.focus_refresh),
+        JTextButton(stringResource(if (busy) R.string.chat_focus_busy else R.string.chat_focus_refresh),
             onClick = ::retry, enabled = !busy, modifier = touch)
-        if (failed) Text(stringResource(R.string.focus_failure), announce, color = MaterialTheme.colorScheme.error)
+        if (failed) Text(stringResource(R.string.chat_focus_failure), announce, color = MaterialTheme.colorScheme.error)
         if (current?.enabled == false && draft.isNotEmpty()) {
             fun cancel() { discarding = true }
-            JTextButton(stringResource(R.string.focus_discard), onClick = ::cancel, enabled = ready, modifier = touch)
+            JTextButton(stringResource(R.string.chat_focus_discard), onClick = ::cancel, enabled = ready, modifier = touch)
         }
         if (current?.enabled == true) {
-            Text(stringResource(R.string.focus_tip))
-            if (current.full) Text(stringResource(R.string.focus_full), color = MaterialTheme.colorScheme.error)
-            if (current.archived > 0) Text(stringResource(R.string.focus_archived, current.archived))
+            Text(stringResource(R.string.chat_focus_tip))
+            if (current.full) Text(stringResource(R.string.chat_focus_full), color = MaterialTheme.colorScheme.error)
+            if (current.archived > 0) Text(stringResource(R.string.chat_focus_archived, current.archived))
             for (row in pending + current.rows.filter { it.state == "cancelled" || it.state == "consumed" }.takeLast(3).asReversed()) {
                 val label = when (row.state) {
-                    "held" -> R.string.focus_held
-                    "queued" -> R.string.focus_queued
-                    "consumed" -> if (row.reply.isNullOrBlank()) R.string.focus_consumed else R.string.focus_replied
-                    "cancelled" -> R.string.focus_cancelled
-                    else -> R.string.focus_unknown
+                    "held" -> R.string.chat_focus_held
+                    "queued" -> R.string.chat_focus_queued
+                    "consumed" -> if (row.reply.isNullOrBlank()) R.string.chat_focus_consumed else R.string.chat_focus_replied
+                    "cancelled" -> R.string.chat_focus_cancelled
+                    else -> R.string.chat_focus_unknown
                 }
                 Text("#" + (current.archived + current.rows.indexOf(row) + 1) + " · " + row.id.takeLast(8) + " · " + stringResource(label))
                 if (row.state == "consumed" && (!useBody || row.body == null)) {
@@ -146,20 +146,20 @@ private fun BoundOutbox(session: Session, actions: ChatActions, shared: MutableS
                 }
                 if (row.state == "held") {
                     FlowRow {
-                        JTextButton(stringResource(R.string.focus_continue), onClick = { confirm(row.id) },
+                        JTextButton(stringResource(R.string.chat_focus_continue), onClick = { confirm(row.id) },
                             enabled = ready && row == pending.firstOrNull(), modifier = touch)
-                        JTextButton(stringResource(R.string.focus_cancel), onClick = { cancel(row.id) },
+                        JTextButton(stringResource(R.string.chat_focus_cancel), onClick = { cancel(row.id) },
                             enabled = ready, modifier = touch)
                     }
                 } else if (row.state == "queued" || row.state == "unknown") {
-                    JTextButton(stringResource(R.string.focus_check), onClick = { recover(row.id) },
+                    JTextButton(stringResource(R.string.chat_focus_check), onClick = { recover(row.id) },
                         enabled = ready, modifier = touch)
                 }
             }
             // After status recovery the draft is editable. Keep its ID until acknowledged.
-            JTextField(draft, { draft = it }, modifier = Modifier.fillMaxWidth(), label = stringResource(R.string.focus_draft),
+            JTextField(draft, { draft = it }, modifier = Modifier.fillMaxWidth(), label = stringResource(R.string.chat_focus_draft),
                 maxLines = 4, enabled = ready)
-            JButton(stringResource(R.string.focus_save), onClick = ::send,
+            JButton(stringResource(R.string.chat_focus_save), onClick = ::send,
                 enabled = ready && !current.full && draft.isNotBlank(), modifier = touch.fillMaxWidth())
         }
     }
@@ -167,10 +167,10 @@ private fun BoundOutbox(session: Session, actions: ChatActions, shared: MutableS
         val release = releaseId
         val cancelled = cancelId
         val (warning, label) = when {
-            release != null -> stringResource(R.string.focus_confirm, release.takeLast(8)) to R.string.focus_continue
-            cancelled != null -> stringResource(R.string.focus_cancel_warning, cancelled.takeLast(8)) to R.string.focus_cancel
-            discarding -> stringResource(R.string.focus_discard_warning) to R.string.focus_discard
-            else -> stringResource(R.string.focus_disable_warning) to R.string.focus_disable
+            release != null -> stringResource(R.string.chat_focus_confirm, release.takeLast(8)) to R.string.chat_focus_continue
+            cancelled != null -> stringResource(R.string.chat_focus_cancel_warning, cancelled.takeLast(8)) to R.string.chat_focus_cancel
+            discarding -> stringResource(R.string.chat_focus_discard_warning) to R.string.chat_focus_discard
+            else -> stringResource(R.string.chat_focus_disable_warning) to R.string.chat_focus_disable
         }
         fun confirm() {
             when {
@@ -183,7 +183,7 @@ private fun BoundOutbox(session: Session, actions: ChatActions, shared: MutableS
         }
         JDialog(
             onDismiss = ::dismiss,
-            title = stringResource(R.string.focus_mode),
+            title = stringResource(R.string.chat_focus_mode),
             text = warning,
             confirm = stringResource(label) to ::confirm,
             dismiss = stringResource(android.R.string.cancel) to ::dismiss,

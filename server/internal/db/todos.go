@@ -758,6 +758,13 @@ func (d *DB) EditTodo(ctx context.Context, id string, e TodoEdit, updatedAt time
 
 // EditTodoTx makes the ordinary to-do edit in a caller's transaction.
 func EditTodoTx(ctx context.Context, tx pgx.Tx, id string, e TodoEdit, updatedAt time.Time, machine TodoStateMachine) (*TodoRow, error) {
+	return editTodoTx(ctx, tx, id, e, updatedAt, machine, nil)
+}
+
+// editTodoTx is EditTodoTx with the integration's hooks (EditTodoWith, project_todos.go): hooks.Before runs after the
+// appointment lock and the parent row FOR UPDATE, before any business write; hooks.After runs once, after the last
+// business write of whichever exit is taken. nil hooks is EditTodoTx exactly.
+func editTodoTx(ctx context.Context, tx pgx.Tx, id string, e TodoEdit, updatedAt time.Time, machine TodoStateMachine, hooks *TodoEditHooks) (*TodoRow, error) {
 	if e.Audience != nil {
 		if err := ValidateTodoAudience(*e.Audience); err != nil {
 			return nil, err
@@ -796,6 +803,11 @@ func EditTodoTx(ctx context.Context, tx pgx.Tx, id string, e TodoEdit, updatedAt
 	if cur.Kind == KindConcern && cur.DoneAt == nil && e.Done != nil && *e.Done {
 		return nil, ErrConcernUnreported // only ReportConcern closes it
 	}
+	if hooks != nil && hooks.Before != nil {
+		if err := hooks.Before(ctx, tx, cur); err != nil {
+			return nil, err
+		}
+	}
 	reopening := e.Done != nil && !*e.Done && (cur.DoneAt != nil || e.RestartWorkAt != nil)
 	e.Apply(cur, updatedAt)
 	if err := ValidateTodoWaiting(cur.WaitingKind, cur.WaitingOn); err != nil {
@@ -829,6 +841,9 @@ func EditTodoTx(ctx context.Context, tx pgx.Tx, id string, e TodoEdit, updatedAt
 	if err != nil {
 		return nil, err
 	}
+	if err := trackTodoWriteTx(ctx, tx, id); err != nil {
+		return nil, err
+	}
 	if e.PartOf != nil || e.ItemType != nil || e.Origin != nil || e.Done != nil || e.After != nil || e.WaitingKind != nil {
 		if err := projectMatterTx(ctx, tx, *cur, false); err != nil {
 			return nil, err
@@ -844,11 +859,20 @@ func EditTodoTx(ctx context.Context, tx pgx.Tx, id string, e TodoEdit, updatedAt
 			return nil, err
 		}
 	}
-	if linked && (cur.ItemType != ItemTypePersonal || cur.Origin != "") {
-		return cur, cancelTodoAppointmentTx(ctx, tx, id)
+	var exit error
+	switch {
+	case linked && (cur.ItemType != ItemTypePersonal || cur.Origin != ""):
+		exit = cancelTodoAppointmentTx(ctx, tx, id)
+	case linked:
+		exit = syncTodoAppointmentTx(ctx, tx, cur)
 	}
-	if linked {
-		return cur, syncTodoAppointmentTx(ctx, tx, cur)
+	if exit != nil {
+		return cur, exit
+	}
+	if hooks != nil && hooks.After != nil { // the three exits' last business write is behind
+		if err := hooks.After(ctx, tx, cur); err != nil {
+			return cur, err
+		}
 	}
 	return cur, nil
 }
@@ -1020,6 +1044,9 @@ func (d *DB) RetitleTodo(ctx context.Context, id, from, to string, at time.Time)
 		}
 		err = tx.QueryRow(ctx, `UPDATE todos SET title = $3, updated_at = $4 WHERE id = $1 AND title = $2
 			RETURNING `+todoColumns, id, from, to, at).Scan(todoDest(&r)...)
+		if err == nil {
+			err = trackTodoWriteTx(ctx, tx, id)
+		}
 		if err != nil || !linked {
 			return err
 		}
@@ -1497,6 +1524,9 @@ func (d *DB) DeleteTodo(ctx context.Context, id string) error {
 			}
 		}
 		if err := cancelTodoAppointmentTx(ctx, tx, id); err != nil {
+			return err
+		}
+		if err := d.closeTrackedTodoTx(ctx, tx, id); err != nil {
 			return err
 		}
 		var deleted bool

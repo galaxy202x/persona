@@ -361,7 +361,7 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 				// runtime socket: the command gates' tools are its own, as there (runtimehost.go). Claude Code's assistant
 				// runs those commands with Bash, through its hook. Only a full list: an unchanged one keeps what was sent.
 				// shortcut: a gate that comes or goes while the hub's tools stay the same shows at their next change.
-				visibility := discoveryVisibility(res)
+				visibility := localext.DiscoveryVisibility(res)
 				visitor := n.isVisitorSession(session)
 				if res.Tools != nil && rt != nil && !guest && !visitor && req.ToolSet == "" && res.Error == "" {
 					res.Tools = append(res.Tools, visibility.Filter(n.gateTools(), compat.MCPToolIdentity)...)

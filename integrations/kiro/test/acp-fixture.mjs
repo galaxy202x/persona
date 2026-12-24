@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto'
-import { closeSync, realpathSync } from 'node:fs'
+import { closeSync, realpathSync, unlinkSync } from 'node:fs'
 import { access, appendFile, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -194,6 +194,7 @@ async function acp() {
   let processModel = ''
   let setModelCalls = 0
   let closeAfterUsage = false
+  let lockFile
 
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity })
   const closeInput = () => {
@@ -259,8 +260,24 @@ async function acp() {
         session = JSON.parse(await readFile(join(root, params.sessionId + '.json'), 'utf-8'))
         if (process.cwd() !== realpathSync(session.info.cwd)) throw new Error('wrong restored worker directory')
         if (session.holdLoad) {
+          await record({ type: 'load-wait', sessionId: params.sessionId })
           await writeFile(join(root, 'load-started'), '')
-          while (await access(join(root, 'load-hold')).then(() => true, () => false)) await delay(15)
+          // holdLoad: true waits on `load-hold`; a string names the session's own hold file.
+          const hold = typeof session.holdLoad === 'string' ? session.holdLoad : 'load-hold'
+          while (await access(join(root, hold)).then(() => true, () => false)) await delay(15)
+        }
+        // KIRO_TEST_SESSION_LOCK: like real Kiro, a session another live process holds is refused.
+        if (process.env.KIRO_TEST_SESSION_LOCK) {
+          const lock = join(root, params.sessionId + '.lock')
+          const holder = Number(await readFile(lock, 'utf8').catch(() => '0'))
+          let alive = false
+          if (holder && holder !== process.pid) try { process.kill(holder, 0); alive = true } catch {}
+          if (alive) {
+            write({ id, error: { code: -32603, message: 'Internal error', data: 'Session is active in another process' } })
+            break
+          }
+          await writeFile(lock, String(process.pid))
+          lockFile = lock
         }
         if (session.failLoad) {
           delete session.failLoad
@@ -378,6 +395,9 @@ async function acp() {
         }
     }
   }
+  // KIRO_TEST_SLOW_EXIT: the process takes that many ms to exit once its input closes, still holding its lock.
+  if (process.env.KIRO_TEST_SLOW_EXIT) await delay(Number(process.env.KIRO_TEST_SLOW_EXIT))
+  if (lockFile) try { unlinkSync(lockFile) } catch {}
 
   async function finish(events, reason = 'end_turn', live = events) {
     const { id } = active

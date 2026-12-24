@@ -605,8 +605,12 @@ describe("read-only collapsed history branches (#18238)", () => {
 
     expect(branchFetches()).toHaveLength(1);
     expect(String(branchFetches()[0][0])).toContain("/assistant/conversations/hub/c1/branches/br_v1?fold_work=1&lazy_images=1");
-    expect(host.querySelector("[data-history-banner]")?.textContent).toContain("正在查看历史版本（1/2）· 只读");
-    expect(host.querySelector("[data-history-readonly-composer]")?.textContent).toContain("返回当前版本后可继续发送");
+    // Normal read-only review: the top banner stays unmounted so the transcript does not jump; the bottom bar is the single hint (#40309).
+    expect(host.querySelector("[data-history-banner]")).toBeNull();
+    const composer = host.querySelector("[data-history-readonly-composer]")!;
+    expect(composer.textContent).toContain("正在查看历史版本（1/2）· 只读");
+    expect(composer.textContent).toContain("返回当前版本后可继续发送");
+    expect(composer.querySelector("svg")).not.toBeNull();
     // Prefix kept, tail swapped to v1
     expect(host.textContent).toContain("Hi");
     expect(host.textContent).toContain("Plan a 2-day Osaka trip");
@@ -631,6 +635,106 @@ describe("read-only collapsed history branches (#18238)", () => {
     act(() => host.querySelector<HTMLButtonElement>('[data-branch-switcher="bg_single"] button[aria-label="上一版本"]')!.click());
     await flush();
     expect(branchFetches()).toHaveLength(1);
+  });
+
+  const branchGroupItems = () => [
+    { id: "u1#0", seq: 1, role: "user", kind: "text", text: "Hi", ts: "2026-12-01T10:00:00Z" },
+    { id: "a1#0", seq: 2, role: "assistant", kind: "text", text: "Hello!", ts: "2026-12-01T10:00:05Z" },
+    {
+      id: "u2_v2#0",
+      seq: 6,
+      role: "user",
+      kind: "text",
+      text: "Plan a 3-day Kyoto trip",
+      ts: "2026-12-01T10:02:00Z",
+      branch_group: {
+        group_id: "bg_single",
+        anchor_item_id: "a1#0",
+        current_index: 2,
+        total: 2,
+        versions: [
+          { branch_id: "br_v1", version_index: 1, kind: "edit", preview: "Plan a 2-day Osaka trip", item_count: 3, source: "hub" },
+          { version_index: 2, current: true, item_id: "u2_v2#0", preview: "Plan a 3-day Kyoto trip" },
+        ],
+      },
+    },
+  ];
+
+  const renderBranchChat = async () => {
+    transcript.items = branchGroupItems() as Item[];
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    await flush();
+    const pill = host.querySelector('[data-branch-switcher="bg_single"]')!;
+    act(() => pill.querySelector<HTMLButtonElement>('button[aria-label="上一版本"]')!.click());
+  };
+
+  it("keeps the top banner visible while the historical branch is loading", async () => {
+    fetcher.mockImplementation(async (url: string) => {
+      if (String(url).includes("/branches/br_v1")) {
+        // Never settle: the loading state must stay on screen until the response arrives.
+        return new Promise<Response>(() => {});
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    await renderBranchChat();
+    await flush();
+
+    const banner = host.querySelector("[data-history-banner]")!;
+    expect(banner).not.toBeNull();
+    expect(banner.textContent).toContain("正在加载历史版本…");
+    // The bottom bar still carries the unique return-current test id without a duplicate.
+    expect(host.querySelectorAll('[data-testid="return-current"]')).toHaveLength(1);
+  });
+
+  it("shows the top banner with retry on load error and recovers after retry", async () => {
+    let branchCalls = 0;
+    fetcher.mockImplementation(async (url: string) => {
+      if (String(url).includes("/branches/br_v1")) {
+        branchCalls += 1;
+        if (branchCalls === 1) {
+          return new Response(JSON.stringify({ error: "boom" }), { status: 500, headers: { "Content-Type": "application/json" } });
+        }
+        return new Response(JSON.stringify(archivedBranch), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    await renderBranchChat();
+    await flush();
+
+    const banner = host.querySelector("[data-history-banner]")!;
+    expect(banner.textContent).toContain("无法加载历史版本");
+    const retry = buttonByText("重试", banner)!;
+    expect(retry).toBeTruthy();
+    act(() => retry.click());
+    await flush();
+
+    expect(branchCalls).toBe(2);
+    // Recovery lands in the normal state: top banner gone, bottom bar owns the return action.
+    expect(host.querySelector("[data-history-banner]")).toBeNull();
+    expect(host.querySelector("[data-history-readonly-composer]")?.textContent).toContain("正在查看历史版本（1/2）· 只读");
+    expect(host.querySelectorAll('[data-testid="return-current"]')).toHaveLength(1);
+  });
+
+  it("keeps the top banner for the partial-truncation notice", async () => {
+    fetcher.mockImplementation(async (url: string) => {
+      if (String(url).includes("/branches/br_v1")) {
+        return new Response(JSON.stringify({ ...archivedBranch, partial: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    await renderBranchChat();
+    await flush();
+
+    const banner = host.querySelector("[data-history-banner]")!;
+    expect(banner).not.toBeNull();
+    expect(banner.textContent).toContain("部分较早记录已省略。");
+    expect(host.querySelector("[data-history-readonly-composer]")).not.toBeNull();
   });
 
   it("shows bottom disclosure row after a pure rewind and opens the detached tail branch read-only", async () => {
@@ -675,7 +779,8 @@ describe("read-only collapsed history branches (#18238)", () => {
 
     expect(branchFetches()).toHaveLength(1);
     expect(host.querySelector("[data-rewound-tail-row]")).toBeNull();
-    expect(host.querySelector("[data-history-banner]")?.textContent).toContain("正在查看历史版本（1/2）· 只读");
+    expect(host.querySelector("[data-history-banner]")).toBeNull();
+    expect(host.querySelector("[data-history-readonly-composer]")?.textContent).toContain("正在查看历史版本（1/2）· 只读");
     expect(host.textContent).toContain("Rewound question");
     expect(host.textContent).toContain("Rewound answer");
   });

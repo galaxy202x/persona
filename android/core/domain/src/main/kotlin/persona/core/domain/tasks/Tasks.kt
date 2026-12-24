@@ -14,6 +14,7 @@ import persona.core.contracts.AgentState
 import persona.core.contracts.FeedItem
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.Session
+import persona.core.contracts.SessionKey
 import persona.core.contracts.PlanTask
 import persona.core.contracts.TaskPlan
 import persona.core.contracts.Todo
@@ -66,7 +67,7 @@ enum class TaskState(val label: CoreText, val rank: Int) {
             waiting: Boolean = false,
             supervisorWork: Boolean = false,
         ): Boolean =
-            todo.doneAt == null &&
+            todo.effectiveDoneAt() == null &&
                 !supervisorWork &&
                 interrupted &&
                 AgentState.Working !in agents &&
@@ -82,16 +83,29 @@ enum class TaskState(val label: CoreText, val rank: Int) {
             waiting: Boolean = false,
             supervisorWork: Boolean = false,
             nowMs: Long = System.currentTimeMillis(),
-        ): TaskState = when {
-            todo.doneAt != null && !todo.startError.isNullOrBlank() -> Failed
-            todo.doneAt != null -> Done
-            AgentState.NeedsYou in agents || todo.needsOwnerAttention(agents, interrupted, waiting, supervisorWork, nowMs) -> NeedsYou
-            supervisorWork -> Working
-            isInterrupted(todo, agents, interrupted, waiting, supervisorWork) -> Interrupted
-            AgentState.Unread in agents -> Unread
-            AgentState.Working in agents -> Working
-            agents.isNotEmpty() -> Followup
-            else -> NotStarted
+            sessions: List<Session>? = null,
+        ): TaskState {
+            val lookup: ((SessionKey) -> Session?)? = sessions?.let { loaded ->
+                val byKey = loaded.associateBy { session -> session.key }
+                return@let { key: SessionKey -> byKey[key] }
+            }
+            return when {
+                todo.isSupersededFailedStart() -> Done
+                todo.failedToStart(lookup) -> Failed
+                todo.effectiveDoneAt(lookup) != null -> Done
+                AgentState.NeedsYou in agents || todo.needsOwnerAttention(agents, interrupted, waiting, supervisorWork, nowMs) -> NeedsYou
+                supervisorWork -> Working
+                isInterrupted(todo, agents, interrupted, waiting, supervisorWork) -> Interrupted
+                AgentState.Unread in agents -> Unread
+                AgentState.Working in agents -> Working
+                agents.isNotEmpty() -> Followup
+                todo.hasFollowUpStartDiagnostic(lookup) -> when (todo.view?.phase) {
+                    persona.core.contracts.generated.TodoPhase.Working -> Working
+                    persona.core.contracts.generated.TodoPhase.NeedsYou -> NeedsYou
+                    else -> Followup
+                }
+                else -> NotStarted
+            }
         }
 
         private fun Todo.needsOwnerAttention(
@@ -518,7 +532,10 @@ object AssistantLines {
  */
 fun dockAgents(conversation: String, main: String?, sessions: List<Session>, todos: List<Todo>, hierarchy: Boolean = false): List<Session> {
     if (main.isNullOrBlank() || conversation != main) return emptyList()
-    val taskAgents = todos.filter { !it.origin.isNullOrBlank() && !it.isDone }.flatMap { t -> t.activeAgents.map { it.key } }.toSet()
+    val sessionsByKey = sessions.associateBy { it.key }
+    val taskAgents = todos.filter {
+        !it.origin.isNullOrBlank() && !it.isClosedForHistory { key -> sessionsByKey[key] }
+    }.flatMap { t -> t.activeAgents.map { it.key } }.toSet()
     val manual = todos.filter { it.origin.isNullOrBlank() }.map { it.id }.toSet()
     val rows = foldRows(sessions.map(::AgentSession), hierarchy)
     val going = rows.map { it.session }.filter { !it.assistant && (it.agentState == AgentState.NeedsYou || it.agentState == AgentState.Working) }

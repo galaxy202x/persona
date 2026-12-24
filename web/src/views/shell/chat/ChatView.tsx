@@ -92,7 +92,7 @@ import { Icon } from "../../../ui/icons";
 import { subscribe as subscribeLook } from "../../../ui/look";
 import { warmMarkdown } from "../../../ui/MarkdownOnDemand";
 import { CodeTerminal } from "../../../ui/code-terminal";
-import { chatAgents, chatTasks, workspaceSubjectOf } from "../../../lib/workspace-chat";
+import { chatAgents, chatTasks, chatTodoClosed, workspaceSubjectOf } from "../../../lib/workspace-chat";
 import { useWorkspaceLab, workspaceLab } from "../../../lib/labs";
 import { locateInSidebar, sidebarLocateTarget, type SidebarLocateTarget } from "../../../lib/sidebar-api";
 import { HOME_FEATURE } from "../../../lib/shell-entry";
@@ -6542,7 +6542,7 @@ export const Header = memo(function Header({
     if (bound) return { mid: executionMid, sid, cwd: bound };
 
     const manager = session.manager || assistantInfo?.manager || defaultManager();
-    const tasks = chatTasks(s.todos, sid, manager, defaultManager()).filter((todo) => !todo.done_at && !todo.cancelled_at);
+    const tasks = chatTasks(s.todos, sid, manager, defaultManager()).filter((todo) => !chatTodoClosed(todo));
     const workers = chatAgents(tasks, s.sessions);
     const followed = workspaceSubjectOf({ persona: true, mid: "", sid: main ? "" : sid });
     const worker = workers.find((a) => a.cwd && a.mid === followed?.mid && a.sid === followed.sid)
@@ -6870,6 +6870,7 @@ export const Header = memo(function Header({
   }, [canPinAssistant, session]);
   if (session && (!assistant || canPinAssistant)) {
     const wasPinned = assistant ? isConversationPinned(assistantInfo, session.session_id) : pinned;
+    const isActiveDirection = Boolean(assistant && wasPinned && assistantInfo?.leaders?.includes(session.session_id));
     const manager = assistantInfo?.manager || shownManager();
     const current = () => {
       const { machine_id: mid, session_id: sid } = session;
@@ -6884,18 +6885,33 @@ export const Header = memo(function Header({
     offeredHeaderActions.push({
       id: CONVERSATION_PIN,
       menuKey: "pin",
-      label: wasPinned ? t("chat-chatview.unpin") : t("chat-chatview.pin"),
+      label: isActiveDirection ? t("conversation-menu.unpin_direction") : wasPinned ? t("chat-chatview.unpin") : t("chat-chatview.pin"),
       icon: "pin",
       pressed: wasPinned,
+      ...(isActiveDirection
+        ? {
+            confirm: t("conversation-menu.unpin_direction_confirm"),
+            confirmDetail: t("conversation-menu.unpin_direction_confirm_detail"),
+            inline: true,
+          }
+        : {}),
       onSelect: async () => {
         if (!assistant) return flipPin(session);
         if (!current()) return;
         try {
           const { setConversationPinned } = await import("../../../lib/assistant-conversation-pin-actions");
           if (!current()) return;
-          await setConversationPinned(session, !wasPinned);
+          const receipt = await setConversationPinned(session, !wasPinned);
           const title = sessionTitle(session);
-          toast(wasPinned ? t("conversation-menu.unpinned", { title }) : t("conversation-menu.pinned", { title }), "ok");
+          const endedDir = wasPinned && (receipt.ended === true || isActiveDirection);
+          toast(
+            endedDir
+              ? t("conversation-menu.unpinned_direction", { title })
+              : wasPinned
+                ? t("conversation-menu.unpinned", { title })
+                : t("conversation-menu.pinned", { title }),
+            "ok",
+          );
         } catch (e) {
           toast(t("conversation-menu.pin_failed", { error: errorText(e) }), "error");
         }
@@ -7004,6 +7020,9 @@ export const Header = memo(function Header({
       disabled: action.disabled,
       danger: action.danger,
       detail: action.detail,
+      confirm: action.confirm,
+      confirmDetail: action.confirmDetail,
+      inline: action.inline,
       children: action.children,
       onSelect: action.onSelect,
     }];

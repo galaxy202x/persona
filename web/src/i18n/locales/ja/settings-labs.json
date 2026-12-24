@@ -353,9 +353,5 @@
   "online_meetings_activation": "オンにすると会議ページにすぐ反映されます。カードは Persona サーバーがオンライン会議に参加できるときだけ表示されます。",
   "online_meetings_rollback": "オフにするとカードは再び非表示になります。予約はそのまま残り、アシスタントは予約した会議に引き続き参加します。",
   "online_meetings_loading": "Persona サーバーからレイアウト設定を読み込んでいます。",
-  "online_meetings_unsupported": "オンライン会議カードに対応する Persona サーバーが必要です。",
-  "staged_new_agent_title": "フルページの新規 Agent 作成画面",
-  "staged_new_agent_hint": "Agents の + で、ターミナルのメニューや設定ダイアログを介さずに新しい会話を開きます。入力欄の下でコンピューターとフォルダーを選べます。",
-  "staged_new_agent_activation": "このブラウザーですぐに有効になり、次回「新規 Agent」を開いたときから適用されます。",
-  "staged_new_agent_rollback": "いつでもオフにして従来のモーダル画面に戻せます。下書きや最近の設定は保持されます。"
+  "online_meetings_unsupported": "オンライン会議カードに対応する Persona サーバーが必要です。"
 }

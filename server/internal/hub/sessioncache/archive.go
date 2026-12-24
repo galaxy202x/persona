@@ -8,6 +8,39 @@ import (
 	"github.com/nwverse/persona/server/internal/sessionlist"
 )
 
+// ResolveArchivedExact resolves an exact machine_id + session_id lookup against an archived session row,
+// enforcing IncludeArchived, manager-ownership, told-filtering, and MatchesExact visibility checks.
+func ResolveArchivedExact(opts sessionlist.Options, mid, owner, sid string, row proto.Session, found bool) (any, bool) {
+	if !opts.IncludeArchived || opts.Machine == "" || sid == "" || mid == "" || !found || (opts.Manager != "" && owner != opts.Manager) {
+		return nil, false
+	}
+	item, ok := ArchivedListItem(mid, owner, row)
+	if !ok || !opts.MatchesExact(item, owner) {
+		return nil, false
+	}
+	if opts.Summary {
+		return item.Summary, true
+	}
+	return item.Full, true
+}
+
+// ArchivedSearchItems collects visible archived Agent rows and encodes each as a sessionlist.ArchivedItem.
+func ArchivedSearchItems(sources []ArchiveSource, manager string, allowedMachines []string, filter func(mid string, row proto.Session) proto.Session) []sessionlist.ArchivedItem {
+	rows := CollectArchiveRows(sources, manager, allowedMachines)
+	out := make([]sessionlist.ArchivedItem, 0, len(rows))
+	for _, row := range rows {
+		if filter != nil {
+			row = filter(row.MachineID, row)
+		}
+		item, ok := ArchivedListItem(row.MachineID, row.Manager, row)
+		if !ok {
+			continue
+		}
+		out = append(out, sessionlist.NewArchivedItem(item, row.Manager))
+	}
+	return out
+}
+
 // ArchivedListItem builds a sessionlist.Item for an archived Agent row using the same wire encoding as active
 // rows. The caller has already applied the manager/owner and deletion/assistant/archived filters.
 func ArchivedListItem(mid, owner string, row proto.Session) (sessionlist.Item, bool) {

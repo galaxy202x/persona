@@ -175,11 +175,11 @@ func (n *Node) watchFor(parent context.Context, id string, since int) (err error
 	mu := n.pushLock(id)
 	mu.Lock()
 	readBefore := f.LastSeq() > 0
-	fresh, span, err := f.RefreshSpan()
+	fresh, span, refreshErr := f.RefreshSpan()
 	catchUp := func() {
 		defer w.armed.Store(true)
 		defer mu.Unlock()
-		if err == nil && ctx.Err() == nil {
+		if refreshErr == nil && ctx.Err() == nil {
 			if since > 0 {
 				_, _ = n.catchUp(id, f, since)
 			} else if readBefore && span.To > span.From {

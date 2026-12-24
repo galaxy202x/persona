@@ -5,14 +5,13 @@ import (
 	"os"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/recording/dayaudio"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
-const dayAudioTTL = 36 * time.Hour
-
 // Day audio is opt-in on the server. It never opens a transcription socket or
-// changes the device transcript, meeting gaps, or recap state.
-func (w *Writers) PutDayAudio(rawID string, from int64, pcm []byte) (held [][2]float64, err error) {
+// changes the device transcript, meeting gaps, or recap state. untilOut optionally receives the staging deadline.
+func (w *Writers) PutDayAudio(rawID string, from int64, pcm []byte, untilOut ...*time.Time) (held [][2]float64, err error) {
 	if os.Getenv("PERSONA_DAY_AUDIO_STAGING") != "1" {
 		return nil, ErrNotHub
 	}
@@ -57,11 +56,15 @@ func (w *Writers) PutDayAudio(rawID string, from int64, pcm []byte) (held [][2]f
 		if err := os.MkdirAll(st.audioPath(id), 0o700); err != nil {
 			return nil, err
 		}
-		deadline := now.UTC().Add(dayAudioTTL).Format(time.RFC3339Nano)
-		if err := st.writeRecordingFile(st.audioPath(id, recordingwire.DayAudioDeadlineFile), []byte(deadline)); err != nil {
+		due = now.UTC().Add(dayaudio.ConfiguredTTL())
+		if err := st.writeRecordingFile(st.audioPath(id, recordingwire.DayAudioDeadlineFile), []byte(due.Format(time.RFC3339Nano))); err != nil {
 			return nil, err
 		}
-	} else if !now.Before(due) {
+	}
+	if len(untilOut) > 0 {
+		*untilOut[0] = due
+	}
+	if !now.Before(due) {
 		return nil, ErrTranscriptionFinal
 	}
 	if err := rec.loadLocked(st, id); err != nil {

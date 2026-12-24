@@ -43,7 +43,8 @@ const (
 )
 
 // AllLabsWithProfile builds every manager-scoped Lab entry, all extra user-visible profile settings,
-// plus spending_cap and workflow_budget, returning the adapted slice directly so the root package stays flat.
+// plus spending_cap, workflow_budget and outbound_user_confirm, returning the adapted slice directly so the root
+// package stays flat.
 func BindAllLabsAndExtra[P, C, T any](
 	c LabCatalog[P, C],
 	uiLabs func(*P) *assistantwire.UILabs,
@@ -88,7 +89,7 @@ func BindAllLabsAndExtra[P, C, T any](
 		c.profileBoolEntry(SupervisionDigestEnabledKey, "supervision_digest_enabled", b("supervision_digest_enabled"), false),
 		c.profileBoolEntry(SupervisionDirectionDenoiseKey, "supervision_direction_denoise", b("supervision_direction_denoise"), false),
 	)
-	out := make([]T, 0, len(entries)+2)
+	out := make([]T, 0, len(entries)+3)
 	for _, entry := range entries {
 		out = append(out, BindLab(entry, bind))
 	}
@@ -96,6 +97,7 @@ func BindAllLabsAndExtra[P, C, T any](
 	out = append(out,
 		bind(ManagerEntry(SpendingCapSettingToolKey, getSet), nil, nil, SpendingCapGet(nil), SpendingCapSet(store, nil, adapt)),
 		bind(ManagerEntry(WorkflowBudgetSettingToolKey, getSet), nil, nil, WorkflowBudgetGet(budget), WorkflowBudgetSet(store, budget, adapt)),
+		bind(ManagerEntry(OutboundUserConfirmKey, getSet), nil, nil, OutboundUserConfirmGet(store), OutboundUserConfirmSet(store, adapt)),
 	)
 	return out
 }

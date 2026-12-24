@@ -31,7 +31,7 @@ const guardDoc = "see docs/server/architecture.md「The hub is only a communicat
 const modulePath = "github.com/nwverse/persona/server/"
 
 // mountedRouteSourceDirs are the root and subpackages whose Register... functions the root mux mounts directly.
-var mountedRouteSourceDirs = []string{".", "artifacts/app", "httpauth", "lookupload", "machineremove", "personas", "previeworigin", "publicshare", "push", "reviewshares", "updateprogram"}
+var mountedRouteSourceDirs = []string{".", "artifacts/app", "federation", "httpauth", "lookupload", "machineremove", "personas", "previeworigin", "publicshare", "push", "reviewshares", "updateprogram"}
 
 func hubSources(t *testing.T) map[string]*ast.File { return parseGoSources(t, ".") }
 

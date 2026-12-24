@@ -246,7 +246,7 @@
     },
     {
       "name": "phone_look_sidebar_conversation_tree_hint",
-      "value": "Show progress rings and expand tasks and Agents inline for Main chat and unpinned chats. Off by default and saved only on this device."
+      "value": "Show progress rings and expand tasks and Agents inline for Main chat and unpinned chats. On by default; turn off anytime for a compact sidebar. Saved only on this device."
     },
     {
       "name": "phone_look_sidebar_conversation_tree_preview_task",

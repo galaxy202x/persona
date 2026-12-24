@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/channel"
@@ -402,16 +403,6 @@ func permanentReportError(err error) bool {
 	return !botcard.Transient(err)
 }
 
-// sourceAnswerPoll is how often a closed todo's answer is read again while it is awaited: often
-// while an answer usually lands (sourceReportWait), then less often for background work that can
-// run up to channel.HeldMost.
-func sourceAnswerPoll(sinceDone time.Duration) time.Duration {
-	if sinceDone < sourceReportWait {
-		return 5 * time.Second
-	}
-	return 30 * time.Second
-}
-
 // prepareSourceReport previews delayed replies where the owner can cancel with "/noreply", then persists the
 // deadline and schedules delivery. A zero delay uses the same plan and send path without a preview.
 func (s *Service) prepareSourceReport(ctx context.Context, t Todo, st FeishuStatus, finalOnly bool) {
@@ -425,7 +416,7 @@ func (s *Service) prepareSourceReport(ctx context.Context, t Todo, st FeishuStat
 		reply, wait := s.sourceFinalReply(ctx, t)
 		since := time.Since(*t.DoneAt)
 		if remaining := wait - since; reply == "" && wait > 0 && remaining > 0 {
-			s.sourceReportSoon(t.ID, min(remaining, sourceAnswerPoll(since)))
+			s.sourceReportSoon(t.ID, min(remaining, taskapp.AnswerPoll(since, sourceReportWait)))
 			return
 		}
 		s.forgetSourceWait(t.ID)

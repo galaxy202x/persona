@@ -202,6 +202,8 @@ func TestPutTaskQuiet(t *testing.T) {
 			wantCode: http.StatusNotFound, wantError: assistantwire.CodeTaskNotFound, wantEdit: true},
 		{name: "a completed task", body: `{"quiet":true}`, editErr: db.ErrTodoCompleted,
 			wantCode: http.StatusConflict, wantEdit: true},
+		{name: "a catch-up claim", body: `{"quiet":true}`, editErr: db.ErrCatchupInProgress,
+			wantCode: http.StatusConflict, wantError: "catchup_in_progress", wantEdit: true},
 		{name: "another failure", body: `{"quiet":true}`, editErr: errors.New("boom"),
 			wantCode: http.StatusInternalServerError, wantError: "boom", wantEdit: true},
 		{name: "set", body: `{"quiet":true}`, wantCode: http.StatusOK, wantEdit: true},

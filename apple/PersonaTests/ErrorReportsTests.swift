@@ -237,8 +237,14 @@ struct ErrorReportsTests {
         #expect(frames.last?.function == "f0" && frames.first?.function == "f99") // the throw, and how the thread got there
         #expect(frames.contains { $0.function == "f70" && $0.inApp == true })
         let left = frames.filter { $0.address == nil }
-        #expect(!left.isEmpty && left.allSatisfy { $0.inApp == false && $0.module == nil && $0.function?.hasSuffix(" frames left out>") == true })
-        #expect(frames.count - left.count + left.compactMap { leftOut($0.function) }.reduce(0, +) == 100)
+        // Typed locals, not one expression in the macro: it would not type-check in reasonable time (#40270).
+        let allLeftOut: Bool = left.allSatisfy { (frame: ExtensionErrorFrame) -> Bool in
+            frame.inApp == false && frame.module == nil && frame.function?.hasSuffix(" frames left out>") == true
+        }
+        #expect(!left.isEmpty && allLeftOut)
+        let leftOutCount: Int = left.compactMap { leftOut($0.function) }.reduce(0, +)
+        let counted: Int = frames.count - left.count + leftOutCount
+        #expect(counted == 100)
     }
 
     @Test func anExceptionsImagesAreThoseOfTheFramesSent() {

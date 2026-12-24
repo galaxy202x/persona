@@ -12,6 +12,42 @@ export function stateHome(env) {
   return join(env.USERPROFILE || env.HOME || homedir(), '.persona', 'kiro-runtime')
 }
 
+// The permission mode last set on each native session (`modes.json`), so a companion restart does not reset it:
+// a send that carries no mode keeps the session on it. Kept for every session, started here or discovered.
+export function modeStore(home, log) {
+  const file = join(home, 'modes.json')
+  let modes = {}
+  let writing = Promise.resolve()
+  return {
+    get: (raw) => modes[raw],
+    saved: () => writing,
+    async load() {
+      try {
+        const value = JSON.parse(await readFile(file, 'utf8'))
+        if (value && typeof value === 'object' && !Array.isArray(value)) modes = value
+      } catch (error) {
+        if (error.code !== 'ENOENT') log('Could not read the Kiro session permission modes')
+      }
+    },
+    set(raw, mode) {
+      if (!raw || modes[raw] === mode) return writing
+      modes = { ...modes, [raw]: mode }
+      const text = JSON.stringify(modes)
+      writing = writing.then(async () => {
+        await mkdir(home, { recursive: true, mode: 0o700 })
+        const temporary = file + '.' + randomUUID() + '.tmp'
+        try {
+          await writeFile(temporary, text, { mode: 0o600 })
+          await rename(temporary, file)
+        } finally {
+          await rm(temporary, { force: true })
+        }
+      }).catch(() => log('Could not save a Kiro session permission mode'))
+      return writing
+    },
+  }
+}
+
 // Kiro owns transcript storage. This only binds Persona's start identity to the native ACP ID.
 export function identities(home, log) {
   const dir = join(home, 'identities')

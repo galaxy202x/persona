@@ -443,6 +443,7 @@ func mergeSightingDeltaCoreWithOpts(c *Curator, old, e *entry.Entry, day string,
 	}
 
 	mergeSighting(old, e, day, c.quoteHintLookup())
+	workflowChanged := old.MergeWorkflowStructure(e)
 	if withScopes {
 		old.Scopes, old.ScopeDefaulted = accumulateScopesForMode(mode, oldParty, newParty)
 	}
@@ -451,6 +452,9 @@ func mergeSightingDeltaCoreWithOpts(c *Curator, old, e *entry.Entry, day string,
 	}
 
 	p := &entry.EventPatch{Recount: true}
+	if workflowChanged {
+		p.Workflow = old.WorkflowPatch()
+	}
 	for _, sc := range old.ObservedSceneTypes {
 		if !slices.Contains(prevObsScenes, sc) {
 			p.ObsScenesAdd = append(p.ObsScenesAdd, sc)
@@ -1091,6 +1095,9 @@ func applyEventPatch(s *store.State, e *entry.Entry, ev *entry.Event, p *entry.E
 	if p.Type != nil {
 		e.Type = *p.Type
 	}
+	if p.Workflow != nil {
+		e.ApplyWorkflowPatch(p.Workflow)
+	}
 	if p.ReportedOnly != nil {
 		e.ReportedOnly = *p.ReportedOnly
 	}
@@ -1576,6 +1583,7 @@ func (c *Curator) File(actionID, classID, run string) error {
 	k.Counters = deleteFuncNil(k.Counters, func(x string) bool { return x == actionID })
 	reconcileMemberCategories(s, k)
 	recountWithMode(s, k, c.applicabilityMergeMode())
+	workflowChanged := k.MergeWorkflowStructure(a)
 	k.Updated = now
 
 	ap := &entry.EventPatch{Parent: entry.StrPtr(classID)}
@@ -1583,6 +1591,9 @@ func (c *Curator) File(actionID, classID, run string) error {
 		ap.FlagsDel = []string{flagStandalone}
 	}
 	kp := &entry.EventPatch{Recount: true}
+	if workflowChanged {
+		kp.Workflow = k.WorkflowPatch()
+	}
 	if addedMember {
 		kp.MembersAdd = []string{actionID}
 	}
@@ -1827,6 +1838,9 @@ func (c *Curator) Merge(fromID, intoID, why, run string) error {
 	}
 	if into.OriginSpace != prevSpace {
 		intoPatch.OriginSpace = entry.StrPtr(into.OriginSpace)
+	}
+	if into.MergeWorkflowStructure(from) {
+		intoPatch.Workflow = into.WorkflowPatch()
 	}
 
 	now := c.stamp()

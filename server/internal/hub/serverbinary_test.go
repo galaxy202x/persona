@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 )
 
 // The server's binary is the one running, unless that is persona-hub (the hub alone): then the personad beside it,
@@ -28,22 +30,22 @@ func TestServerBinary(t *testing.T) {
 		{touch("personad-linux-amd64"), filepath.Join(dir, "personad-linux-amd64")}, // the Docker image's
 		{touch("hub.test"), filepath.Join(dir, "hub.test")},
 	} {
-		if got, err := serverBinaryOf(c.running); err != nil || got != c.want {
+		if got, err := updateprogram.ServerBinaryOf(c.running); err != nil || got != c.want {
 			t.Errorf("%s: %q %v, want %q", filepath.Base(c.running), got, err, c.want)
 		}
 	}
-	if got, err := serverBinaryOf(touch("persona-hub.exe")); err == nil {
+	if got, err := updateprogram.ServerBinaryOf(touch("persona-hub.exe")); err == nil {
 		t.Errorf("persona-hub.exe without personad.exe beside it: %q", got)
 	}
 	touch("personad.exe")
-	if got, err := serverBinaryOf(filepath.Join(dir, "persona-hub.exe")); err != nil || got != filepath.Join(dir, "personad.exe") {
+	if got, err := updateprogram.ServerBinaryOf(filepath.Join(dir, "persona-hub.exe")); err != nil || got != filepath.Join(dir, "personad.exe") {
 		t.Errorf("persona-hub.exe: %q %v", got, err)
 	}
 	alone := filepath.Join(t.TempDir(), "persona-hub")
 	if err := os.WriteFile(alone, []byte("x"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := serverBinaryOf(alone); err == nil {
+	if got, err := updateprogram.ServerBinaryOf(alone); err == nil {
 		t.Errorf("persona-hub without personad beside it: %q", got)
 	}
 	// An install under the former name: personad is a link to the real file, which the update replaces.
@@ -55,7 +57,7 @@ func TestServerBinary(t *testing.T) {
 	if err := os.Symlink("legacyd", filepath.Join(legacy, "personad")); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := serverBinaryOf(filepath.Join(legacy, "persona-hub")); err != nil || got != real {
+	if got, err := updateprogram.ServerBinaryOf(filepath.Join(legacy, "persona-hub")); err != nil || got != real {
 		t.Errorf("personad as a link: %q %v, want %q", got, err, real)
 	}
 }

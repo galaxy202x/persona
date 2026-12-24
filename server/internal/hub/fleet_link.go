@@ -92,6 +92,7 @@ func init() {
 		}
 		if m := h.localMachine(string(p.MachineID)); m != nil {
 			m.setArchived(c.managerID(), p.Sessions)
+			h.listCache.RecentStarts().ReconcileListed(m.cfg.ID, p.Sessions)
 		}
 	})
 	handleBusEvent(assistantwire.EventFleetInteraction, func(h *Hub, c *busConn, params json.RawMessage) {
@@ -278,6 +279,7 @@ func (h *Hub) takeFleetSessionsFrom(m *Machine, p assistantwire.FleetSessions, r
 		}
 	}
 	m.setSessionListRaws(list, raws)
+	h.listCache.RecentStarts().ReconcileListed(m.cfg.ID, list)
 	f := &h.reported
 	f.mu.Lock()
 	if f.muted == nil {

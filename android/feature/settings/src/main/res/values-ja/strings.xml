@@ -16,7 +16,7 @@
     <string name="settings_sidebar_icons_hint">モノクロではサイドバーのページアイコンをこれまでどおりニュートラルな色で表示し、カラーではページごとに色を付けます。この端末にのみ保存されます。</string>
     <string name="settings_icons_and_navigation">アイコンとナビゲーション</string>
     <string name="settings_sidebar_conversation_tree">サイドバーでタスクとエージェントを展開</string>
-    <string name="settings_sidebar_conversation_tree_hint">メインチャットと固定していないチャットに進捗リングを表示し、チャットのすぐ下にタスクとエージェントを展開できます。既定ではオフで、サイドバーはコンパクトなままです。この端末にのみ保存されます。</string>
+    <string name="settings_sidebar_conversation_tree_hint">メインチャットと固定していないチャットに進捗リングを表示し、チャットのすぐ下にタスクとエージェントを展開できます。既定ではオンで、いつでもオフにしてコンパクトなサイドバーに戻せます。この端末にのみ保存されます。</string>
     <string name="settings_sidebar_conversation_preview_before">プレビュー · オンにする前</string>
     <string name="settings_sidebar_conversation_preview_after">プレビュー · オンにした後</string>
     <string name="settings_sidebar_conversation_preview_task">旅行の計画を立てる</string>

@@ -55,7 +55,11 @@ export function BranchSwitcherPill({
   );
 }
 
-/** Calm read-only banner shown above the chat while viewing a historical branch version. */
+/**
+ * Attention-only banner shown above the chat while a historical branch is loading, failed or truncated (#40309).
+ * In the normal read-only state it renders nothing: HistoryReadOnlyComposer is the single hint and return entry,
+ * which keeps the transcript from shifting when versions are switched.
+ */
 export function HistoryBranchBanner({
   banner,
   loading,
@@ -71,6 +75,7 @@ export function HistoryBranchBanner({
   onRetry?: () => void;
   onReturn: () => void;
 }) {
+  if (!loading && !error && !partial) return null;
   return (
     <div
       role="status"
@@ -105,7 +110,7 @@ export function HistoryBranchBanner({
           </>
         )}
       </div>
-      <Button tone="secondary" size="sm" onClick={onReturn} testId="return-current" className="touch-hit shrink-0 whitespace-nowrap">
+      <Button tone="secondary" size="sm" onClick={onReturn} className="touch-hit shrink-0 whitespace-nowrap">
         {banner
           ? t("chat-rewind-edit.return_current", { current: banner.return_version_index, total: banner.total })
           : t("chat-rewind-edit.return_current_short")}
@@ -126,10 +131,26 @@ export function HistoryReadOnlyComposer({
     <div
       role="status"
       data-history-readonly-composer
-      className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-line bg-inset px-3.5 py-2.5 text-[length:var(--chat-secondary)] text-ink-2 shadow-hairline"
+      className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-card border border-line bg-inset px-3.5 py-2.5 text-[length:var(--chat-secondary)] text-ink-2 shadow-hairline"
     >
-      <span className="min-w-0 flex-1">{t("chat-rewind-edit.readonly_composer")}</span>
-      <Button tone="primary" size="sm" onClick={onReturn} className="touch-hit shrink-0 whitespace-nowrap">
+      <span className="flex min-w-0 flex-1 items-start gap-2">
+        <Icon name="history" size={14} className="mt-0.5 shrink-0 text-ink-3" />
+        <span className="min-w-0">
+          <span className="block font-medium text-ink">
+            {banner
+              ? t("chat-rewind-edit.history_banner", { current: banner.version_index, total: banner.total })
+              : t("chat-rewind-edit.history_banner_uncounted")}
+          </span>
+          <span className="block text-xs text-ink-3">{t("chat-rewind-edit.readonly_composer")}</span>
+        </span>
+      </span>
+      <Button
+        tone="primary"
+        size="sm"
+        onClick={onReturn}
+        testId="return-current"
+        className="touch-hit shrink-0 whitespace-nowrap"
+      >
         {banner
           ? t("chat-rewind-edit.return_current", { current: banner.return_version_index, total: banner.total })
           : t("chat-rewind-edit.return_current_short")}

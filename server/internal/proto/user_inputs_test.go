@@ -3,6 +3,7 @@ package proto
 import (
 	"encoding/json"
 	"testing"
+	"time"
 )
 
 func TestUserInputPositionJSONCompatibility(t *testing.T) {
@@ -33,18 +34,28 @@ func TestUserInputPositionJSONCompatibility(t *testing.T) {
 	highlighted := UserInputPosition{
 		ID:      "turn#0",
 		Seq:     7,
+		TS:      time.Unix(100, 0).UTC(),
 		Preview: "Ship release",
 		Answer:  "Confirmed rollout scope and final checklist.",
 		Marks:   MergeHighlightMarks([]string{MarkConclusion}, MarkStarred, MarkNeedsYou, MarkDecision, MarkConclusion),
 		Origin:  OriginSupervision,
 	}
-	const wantHighlighted = `{"id":"turn#0","seq":7,"preview":"Ship release","answer":"Confirmed rollout scope and final checklist.","marks":["needs_you","starred","decision","conclusion"],"origin":"supervision"}`
+	const wantHighlighted = `{"id":"turn#0","seq":7,"ts":"1970-01-01T00:01:40Z","preview":"Ship release","answer":"Confirmed rollout scope and final checklist.","marks":["needs_you","starred","decision","conclusion"],"origin":"supervision"}`
 	encoded, err = json.Marshal(highlighted)
 	if err != nil || string(encoded) != wantHighlighted {
 		t.Fatalf("highlighted position: %s, %v", encoded, err)
 	}
 	if err := json.Unmarshal(encoded, &old); err != nil || old != (oldPosition{"turn#0", 7}) {
 		t.Fatalf("old client read highlighted: %+v, %v", old, err)
+	}
+	same := highlighted
+	same.TS = highlighted.TS.In(time.FixedZone("east", 3600))
+	if !highlighted.Equal(same) {
+		t.Fatal("same instant in another zone compared unequal")
+	}
+	same.TS = time.Time{}
+	if highlighted.Equal(same) {
+		t.Fatal("missing turn time compared equal")
 	}
 	stripped := highlighted.WithoutExcerpts()
 	wantStripped := UserInputPosition{

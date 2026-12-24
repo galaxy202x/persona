@@ -1179,9 +1179,10 @@ function ExtensionCapabilityResource({
   const name = model.item?.name ?? (p?.name || target.name);
 
   const market = p ? (marketOf(p.origin) || p.upgrade?.market || "") : "";
+  const installedFromMarket = !!p && !!marketOf(p.origin);
   const allowLifecycle = editableLifecycle;
   const marketManaged = allowLifecycle && !!p && p.source === "installed" && !p.attached && !p.read_only && !!market;
-  const uninstallable = allowLifecycle && !!p && p.source === "installed" && !p.attached && !p.read_only && !!marketOf(p.origin);
+  const uninstallable = allowLifecycle && !!p && p.source === "installed" && !p.attached && !p.read_only;
   const automatic = allowLifecycle && !!p && p.source === "installed" && !p.attached && !p.read_only && p.auto_upgrade !== undefined;
   const marketRemoved = p?.auto_upgrade_paused === "market_removed";
   const noUpdates = !p
@@ -1435,11 +1436,7 @@ function ExtensionCapabilityResource({
     : editableConnectors.filter((c) => signsInHere(c) && (isSignedIn(c) || !!c.via || hasBoundAccount(c)));
   const dataConnectors = editableConnectors.filter((c) => storesData(c));
   const archiveConnectors = editableConnectors.filter((c) => c.archive !== undefined);
-  const showUninstall = Boolean(
-    showLifecycle && p && !isBuiltinExtension && (
-      uninstallable || (allowLifecycle && p.source === "installed" && !p.attached && !p.read_only && !!marketOf(p.origin))
-    ),
-  );
+  const showUninstall = Boolean(showLifecycle && p && !isBuiltinExtension && uninstallable);
   const showDangerZone = Boolean(
     canAuthLogout ||
     canChannelUnbind ||
@@ -1945,7 +1942,7 @@ function ExtensionCapabilityResource({
       {showDangerZone && (
       <DangerZone
         title={t("settings-integrations.danger_account_data_title")}
-        footer={dangerNotice || (showUninstall ? (uninstallable && !offline ? t("settings-extensions.market_installed_footer") : noUninstall) : undefined)}
+        footer={dangerNotice || (showUninstall ? (uninstallable && !offline ? t(installedFromMarket ? "settings-extensions.market_installed_footer" : "settings-extensions.local_installed_footer") : noUninstall) : undefined)}
       >
         {canAuthLogout && p.auth && (
           <Row label={t("settings-extensionauth.sign_out")} hint={p.auth.account}>

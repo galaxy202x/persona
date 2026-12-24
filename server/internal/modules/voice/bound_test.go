@@ -651,16 +651,15 @@ func TestStatusSaysTheActivityInTheCallsLanguage(t *testing.T) {
 	}
 }
 
-// "Stop:" stops the conversation's turn once the user asked, and says so after; one nobody asked for does not.
+// "Stop:" stops the conversation's turn and says so after. It does not wait for the user's words (#33179); an answer
+// or a task nobody spoke still goes nowhere (TestControlToolsNobodySpoke).
 func TestStopInterrupts(t *testing.T) {
-	setVar(t, &gateWait, 300*time.Millisecond)
 	hub := agentHub(t)
 	hub.sessions["a1"].status = "working"
 	up := newFakeUpstream(t, func(u *fakeUpstream, c *websocket.Conn, f map[string]any) {
 		switch f["type"] {
 		case "session.start":
 			u.send(c, map[string]any{"type": "session.started", "session": map[string]any{}})
-			delegate(u, c, "dlg0", "停止：让它停下") // nobody spoke
 		case "session.commentary.append":
 			if f["delegation_id"] == nil && f["event_id"] == nil {
 				delegate(u, c, "dlg1", content(f))
@@ -670,15 +669,6 @@ func TestStopInterrupts(t *testing.T) {
 	pl := testPlugin(t, liveProvider(up), hub.server(t))
 	a := dialApp(t, pl, boundStart("a1", nil))
 	a.until(ofType("ready"))
-	if got := content(up.nextMatch(on("dlg0"))); !strings.Contains(got, unpromptedWords) {
-		t.Fatalf("unprompted: %s", got)
-	}
-	hub.mu.Lock()
-	n := len(hub.interrupts)
-	hub.mu.Unlock()
-	if n != 0 {
-		t.Fatal("stopped with nobody asking")
-	}
 	a.send(map[string]any{"type": "text", "text": "停止：让 Claude 停下"})
 	if got := content(up.nextMatch(on("dlg1"))); !strings.Contains(got, "已经叫停了 Claude Code") {
 		t.Fatalf("stop: %s", got)
@@ -688,6 +678,66 @@ func TestStopInterrupts(t *testing.T) {
 		t.Fatalf("interrupts %v, sent %+v", hub.interrupts, hub.sent)
 	}
 	hub.mu.Unlock()
+}
+
+// The controls called with nobody speaking (#33179): stop_target stops the turn at once, since the user can set it going
+// again. answer_card stays behind the user-speech gate, for a question card and for an answer in words alike: an answer
+// cannot be taken back, and the words the model acts on may be the agent's.
+func TestControlToolsNobodySpoke(t *testing.T) {
+	for name, tc := range map[string]struct {
+		tool, args string
+		card, stop bool
+	}{
+		"stop_target":                 {tool: "stop_target", args: `{"reason":"stop it"}`, stop: true},
+		"stop_target while asked":     {tool: "stop_target", args: `{}`, card: true, stop: true},
+		"answer_card of a card":       {tool: "answer_card", args: `{"answer":"1"}`, card: true},
+		"answer_card, an answer said": {tool: "answer_card", args: `{"answer":"use SQLite"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setVar(t, &gateWait, 300*time.Millisecond)
+			hub := agentHub(t)
+			hub.sessions["a1"].status = "working"
+			if tc.card {
+				hub.cards = []proto.Interaction{dbQuestion("q1", "a1")}
+			}
+			call := func(u *fakeUpstream, c *websocket.Conn) {
+				u.send(c, map[string]any{"type": "session.delegation.created", "delegation": map[string]any{"id": "dlg1", "target": "client"}})
+				u.send(c, map[string]any{"type": "response.event", "delegation_id": "dlg1", "event": map[string]any{
+					"type": "function_call", "call_id": "c1", "name": tc.tool, "arguments": tc.args,
+				}})
+			}
+			up := newFakeUpstream(t, func(u *fakeUpstream, c *websocket.Conn, f map[string]any) {
+				switch f["type"] {
+				case "session.start":
+					u.send(c, map[string]any{"type": "session.started", "session": map[string]any{}})
+					if !tc.card {
+						call(u, c)
+					}
+				case "session.commentary.append":
+					if tc.card && said(f) && strings.Contains(content(f), "数据库用哪个") {
+						call(u, c) // the question has been asked
+					}
+				}
+			})
+			cfg := liveProvider(up)
+			cfg.Providers[0].Tools = new(true)
+			a := dialApp(t, testPlugin(t, cfg, hub.server(t)), boundStart("a1", nil))
+			a.until(ofType("ready"))
+			got := content(up.nextMatch(on("dlg1")))
+			if refused := strings.Contains(got, unpromptedWords); refused == tc.stop {
+				t.Fatalf("told: %s", got)
+			}
+			hub.mu.Lock()
+			interrupts := slices.Clone(hub.interrupts)
+			hub.mu.Unlock()
+			if stopped := slices.Equal(interrupts, []string{"a1"}); stopped != tc.stop || !tc.stop && len(interrupts) != 0 {
+				t.Fatalf("interrupts %v", interrupts)
+			}
+			if res, sent := hub.resolutions(), hub.messages(); len(res) != 0 || len(sent) != 0 {
+				t.Fatalf("resolved %+v, sent %+v", res, sent)
+			}
+		})
+	}
 }
 
 // "Stop:" on a turn stopped on the user (a permission, a plan, a card) interrupts it too, as the app's "Stop" does: its

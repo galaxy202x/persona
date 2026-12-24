@@ -29,6 +29,12 @@ func (e *Entry) Clone() *Entry {
 	if e.Situations != nil {
 		cp.Situations = slices.Clone(e.Situations)
 	}
+	if e.Steps != nil {
+		cp.Steps = slices.Clone(e.Steps)
+	}
+	if e.AntiPatterns != nil {
+		cp.AntiPatterns = slices.Clone(e.AntiPatterns)
+	}
 	if e.Commitment != nil {
 		cm := *e.Commitment
 		cp.Commitment = &cm

@@ -76,6 +76,8 @@ import persona.core.domain.tasks.RunningEntry
 import persona.core.domain.tasks.TaskState
 import persona.core.domain.tasks.Interruption
 import persona.core.domain.tasks.isBlockedDecision
+import persona.core.domain.tasks.effectiveDoneAt
+import persona.core.domain.tasks.isClosedForHistory
 import persona.core.domain.tasks.notDoneReason
 import persona.core.domain.tasks.orphanedLine
 import persona.core.domain.tasks.planTaskOf
@@ -174,7 +176,7 @@ internal fun trayProgress(todos: List<Todo>, plans: List<TaskPlan>, host: Assist
         plan.tasks.mapNotNull { task ->
             val todo = todosById[task.todoId] ?: return@mapNotNull null
             val reason = task.placementWait ?: return@mapNotNull null
-            if (todo.isDone || todo.planId?.let { it != plan.id } == true) null else todo.id to reason
+            if (todo.isClosedForHistory { sessionsByKey[it] } || todo.planId?.let { it != plan.id } == true) null else todo.id to reason
         }
     }.toMap()
     val ownTodos = todos.filter(own)
@@ -190,7 +192,7 @@ internal fun trayProgress(todos: List<Todo>, plans: List<TaskPlan>, host: Assist
         val countedReport = report?.takeIf { reportIsCurrent && it.steps > 0 && it.step in 0..it.steps }
         val countedPlan = plan?.takeIf { it.total > 0 && it.done in 0..it.total }
         val cancelled = todo.isDone && (todo.cancelledAt != null || todo.doneBy == "cancelled" || todo.supervision?.state == "cancelled")
-        val done = todo.ask == null && todo.isDone && !cancelled && state != TaskState.Failed
+        val done = todo.ask == null && todo.effectiveDoneAt { sessionsByKey[it] } != null && !cancelled && state != TaskState.Failed
         val completedText = todo.supervision?.reviews?.lastOrNull()?.note?.takeIf(String::isNotBlank)
             ?: todo.doneReason?.takeIf(String::isNotBlank) ?: lead?.lastText?.takeIf(String::isNotBlank)
         // stopped and not done: the hub's check says why; an owner's ask or an agent waiting for the user says more
@@ -201,7 +203,7 @@ internal fun trayProgress(todos: List<Todo>, plans: List<TaskPlan>, host: Assist
             stopped = !done && !cancelled && !blocked && (state == TaskState.Unread || state == TaskState.Followup),
             text = if (done || cancelled) completedText else todo.ask?.verdict
                 ?: report?.takeIf { reportIsCurrent }?.rowText?.takeIf(String::isNotBlank)
-                ?: todo.startError?.takeIf(String::isNotBlank)
+                ?: todo.startError?.takeIf { state == TaskState.Failed && it.isNotBlank() }
                 ?: lead?.attentionReason?.takeIf(String::isNotBlank),
             completed = countedReport?.step ?: countedPlan?.done, total = countedReport?.steps ?: countedPlan?.total,
             at = report?.at?.takeIf { reportIsCurrent } ?: plan?.at ?: todo.updatedAt,

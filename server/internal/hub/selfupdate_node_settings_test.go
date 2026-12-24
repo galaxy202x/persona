@@ -73,7 +73,7 @@ func TestNodePolicySettingsPersistenceAndFallback(t *testing.T) {
 		if _, err := st.Setting(context.Background(), updateSettingsKey, &saved); err != nil {
 			t.Fatal(err)
 		}
-		if saved.AutoUpdateNodes == nil || *saved.AutoUpdateNodes != enabled || saved.auto() != original.auto() ||
+		if saved.AutoUpdateNodes == nil || *saved.AutoUpdateNodes != enabled || saved.AutoEnabled() != original.AutoEnabled() ||
 			!reflect.DeepEqual(saved.History, original.History) || !reflect.DeepEqual(saved.Bad, original.Bad) {
 			t.Fatalf("persisted state changed unrelated settings: %+v", saved)
 		}

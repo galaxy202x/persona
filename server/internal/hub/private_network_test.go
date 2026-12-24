@@ -118,14 +118,14 @@ func TestPrivateNetworkOnlyUpdateSource(t *testing.T) {
 	h := newTestHub(t)
 	h.build.UpdateURL = "https://dl.example.com/dl"
 	h.cfg.Security.PrivateNetworkOnly = true
-	if s := h.updateSource(); s.url != "" {
+	if s := h.updateSource(); s.URL != "" {
 		t.Fatalf("build source used: %+v", s)
 	}
 	if url, _ := h.nodePackages(); url != "" {
 		t.Fatalf("node packages from the build source: %q", url)
 	}
 	h.cfg.Update.URL = "file:///opt/persona-mirror"
-	if s := h.updateSource(); s.url != "file:///opt/persona-mirror" || s.from != updateFromConfig {
+	if s := h.updateSource(); s.URL != "file:///opt/persona-mirror" || s.From != updateFromConfig {
 		t.Fatalf("hub.json source: %+v", s)
 	}
 }

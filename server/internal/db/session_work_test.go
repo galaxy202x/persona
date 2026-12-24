@@ -99,6 +99,22 @@ func TestSessionWorkSettledTurnAtJSON(t *testing.T) {
 	}
 }
 
+func TestSessionWorkOwnerContinuedJSON(t *testing.T) {
+	work := proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient, Line: "Retrying"}
+	encoded, err := json.Marshal(sessionWorkJSON{WorkState: work, OwnerContinued: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored sessionWorkJSON
+	if err := json.Unmarshal(encoded, &restored); err != nil || !restored.OwnerContinued || !reflect.DeepEqual(restored.WorkState, work) {
+		t.Fatalf("owner_continued not restored: %+v err=%v", restored, err)
+	}
+	var legacy sessionWorkJSON
+	if err := json.Unmarshal([]byte(`{"phase":"blocked","on":"transient"}`), &legacy); err != nil || legacy.OwnerContinued {
+		t.Fatalf("legacy row should default owner_continued=false: %+v err=%v", legacy, err)
+	}
+}
+
 func TestSessionWorkRestoresOldModelRetry(t *testing.T) {
 	d, ctx := open(t), context.Background()
 	_, _ = d.pool.Exec(ctx, `TRUNCATE session_work, session_work_events`)

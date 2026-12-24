@@ -136,7 +136,7 @@ func (n *Node) runMCPDiscoverFlight(ctx context.Context, peer *rpc.Peer, params 
 				if c.Decisions == nil {
 					c.Decisions = make(map[string]assistantwire.ToolVisibilityDecision)
 				}
-				c.Decisions[params.SessionID.String()] = discoveryVisibility(res)
+				c.Decisions[params.SessionID.String()] = localext.DiscoveryVisibility(res)
 			}
 			if localext.Cacheable(res) {
 				c.Snapshots.Put(key, curTransport, current, res, localext.NowTime(c))
@@ -209,7 +209,7 @@ func (n *Node) discoverMCP(ctx context.Context, params assistantwire.MCPToolsQue
 				if c.Decisions == nil {
 					c.Decisions = make(map[string]assistantwire.ToolVisibilityDecision)
 				}
-				c.Decisions[session] = discoveryVisibility(hit)
+				c.Decisions[session] = localext.DiscoveryVisibility(hit)
 			}
 			c.Mu.Unlock()
 			return hit, nil
@@ -258,7 +258,7 @@ func (n *Node) discoverMCP(ctx context.Context, params assistantwire.MCPToolsQue
 		if c.Decisions == nil {
 			c.Decisions = make(map[string]assistantwire.ToolVisibilityDecision)
 		}
-		c.Decisions[session] = discoveryVisibility(res)
+		c.Decisions[session] = localext.DiscoveryVisibility(res)
 	}
 	if params.Revision != "" && session != "" && !res.Unchanged {
 		c.Snapshots.Evict(session)
@@ -275,14 +275,6 @@ func (n *Node) discoverMCP(ctx context.Context, params assistantwire.MCPToolsQue
 		}
 	}
 	return res, nil
-}
-
-func discoveryVisibility(res assistantwire.MCPToolsReply) assistantwire.ToolVisibilityDecision {
-	if res.ToolVisibility == nil {
-		// Older managers do not send a decision and have no visibility policy.
-		return assistantwire.ToolVisibilityDecision{Mode: assistantwire.ToolVisibilityOpen}
-	}
-	return *res.ToolVisibility
 }
 
 func (n *Node) localToolVisible(ctx context.Context, session, name string) bool {
@@ -307,7 +299,7 @@ func (n *Node) localToolVisibleThrough(ctx context.Context, session, name, autho
 	res, err := n.discoverMCP(ctx, assistantwire.MCPToolsQuery{
 		SessionID: wireids.SessionID(session), VisibilityOnly: true,
 	})
-	return err == nil && res.Error == "" && discoveryVisibility(res).AllowsAdapter(name, authority)
+	return err == nil && res.Error == "" && localext.DiscoveryVisibility(res).AllowsAdapter(name, authority)
 }
 
 func toolVisibilityDenied() proto.ToolResult {

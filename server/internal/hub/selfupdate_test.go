@@ -640,32 +640,29 @@ func TestUpdateHeldNotNotedWithAutoOff(t *testing.T) {
 	}
 }
 
-// Auto-update is on by default and the app is told once; turning it off sticks and counts as told.
+// Auto-update defaults on and turning it off sticks; the check interval defaults to 60 minutes, persists, and rejects values outside [5, 1440] with a localized 409.
 func TestUpdateSettings(t *testing.T) {
 	p := newPublisher(t, "v2-202611021700", 202611021700)
 	h, _, _, _ := updatingHub(t, p, "release")
-	srv := httptest.NewServer(h.routes())
-	defer srv.Close()
-	call := func(method, path, body string) updateView {
-		req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
-		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		var v updateView
-		json.NewDecoder(resp.Body).Decode(&v)
-		return v
-	}
-	if v := call("GET", "/api/v1/hub/update", ""); !v.Auto || !v.AutoNotice || !v.CanUpdate || v.Channel != "release" {
+	u := h.upd
+	h.store = &settingsStore{vals: map[string][]byte{}}
+	if v, _ := getUpdate(t, u); !v.Auto || !v.AutoNotice || !v.CanUpdate || v.Channel != "release" || v.CheckIntervalMinutes != 60 {
 		t.Fatalf("defaults %+v", v)
 	}
-	if v := call("PUT", "/api/v1/hub/update/settings", `{"auto":false}`); v.Auto || v.AutoNotice {
-		t.Fatalf("turned off %+v", v)
+	var v updateView
+	if w := nodePolicyRequest(t, u, http.MethodPut, `{"auto":false,"check_interval_minutes":15}`); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &v) != nil || v.Auto || v.AutoNotice || v.CheckIntervalMinutes != 15 {
+		t.Fatalf("save settings: %d %s %+v", w.Code, w.Body.String(), v)
 	}
-	h.upd.check(context.Background())
-	if h.upd.wantsAuto() {
+	u.loaded, u.settings = false, updateSettings{}
+	if v, _ := getUpdate(t, u); v.CheckIntervalMinutes != 15 || u.checkInterval() != 15*time.Minute {
+		t.Fatalf("interval did not persist: %+v", v)
+	}
+	for _, body := range []string{`{"check_interval_minutes":4}`, `{"check_interval_minutes":1441}`} {
+		if w := nodePolicyRequest(t, u, http.MethodPut, body); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "1440") {
+			t.Fatalf("out-of-range interval: %d %s", w.Code, w.Body.String())
+		}
+	}
+	if u.check(context.Background()); u.wantsAuto() {
 		t.Fatal("updates automatically with auto off")
 	}
 }

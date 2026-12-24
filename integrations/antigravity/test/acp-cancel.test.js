@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -19,11 +20,11 @@ const SESSION = '0c7d2c4e-5b1a-4f3e-9a6d-2f8b1c3d4e5f' // the session the fake a
 const SLOW = 15_000 // spawning a node process can be slow on a busy machine
 
 /** A temp dir with the fake's record file; afterwards every fake it started is killed and the dir removed. */
-function scratch(t) {
+function scratch(t, { autoCleanup = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'agy-cancel-'))
   const record = join(dir, 'record.jsonl')
   writeFileSync(record, '')
-  t.after(() => {
+  const cleanup = async () => {
     for (const m of received(record)) {
       if (m.started) {
         try {
@@ -31,9 +32,10 @@ function scratch(t) {
         } catch {}
       }
     }
-    rmSync(dir, { recursive: true, force: true })
-  })
-  return { dir, record }
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  }
+  if (autoCleanup) t.after(cleanup)
+  return { dir, record, cleanup }
 }
 
 /** What the fake agent received, in order. */
@@ -286,18 +288,34 @@ test('ACP leaves a native prompt open for its owner to cancel', async (t) => {
 
 /** The agy runtime on a fake node, with an executable fake agy; nobody answers a card on the phone. */
 async function agyRuntime(t, options = {}) {
-  const { dir, record } = scratch(t)
+  const { dir, record, cleanup } = scratch(t, { autoCleanup: false })
+  const win = process.platform === 'win32'
   const agyBin = join(dir, 'agy')
-  writeFileSync(agyBin, `#!/bin/sh\nexec '${process.execPath}' '${FAKE}' --record '${record}' "$@"\n`)
-  chmodSync(agyBin, 0o755)
+  if (!win) {
+    writeFileSync(agyBin, `#!/bin/sh\nexec '${process.execPath}' '${FAKE}' --record '${record}' "$@"\n`)
+    chmodSync(agyBin, 0o755)
+  }
   // agy keeps each conversation in brain/<id>: the runtime lists the sessions it finds there.
   const agyDir = join(dir, 'config')
   mkdirSync(join(agyDir, 'brain', SESSION), { recursive: true })
   const n = await startFakeNode(t, options.node)
   n.resolve = () => new Promise(() => {})
   options.beforeStart?.(agyDir)
-  const runtime = createAgyRuntime({ agyBin, agyDir, home: dir, socketPath: n.path, log: () => {}, ...options.runtime })
-  t.after(() => runtime.stop())
+  const runtime = createAgyRuntime({
+    ...(win ? { agyBin: process.execPath, agyArgs: [FAKE, '--record', record, 'acp'] } : { agyBin }),
+    agyDir,
+    home: dir,
+    socketPath: n.path,
+    log: () => {},
+    ...options.runtime,
+  })
+  t.after(async () => {
+    try {
+      await runtime.stop()
+    } finally {
+      await cleanup()
+    }
+  })
   runtime.start()
   await n.ready
   const start = async (prompt, params) => {

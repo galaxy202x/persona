@@ -12,7 +12,7 @@ import { noteSent } from "../../lib/outbox";
 import { codedFailure, passesBySelf, type CodedFailure } from "../../lib/readiness";
 import { navigate } from "../../lib/router";
 import { assistantLaunchers } from "../../lib/session-models";
-import { getState, hubHas, refreshAssistant } from "../../lib/store";
+import { getState, hubHas, refreshAssistant, upsertSession } from "../../lib/store";
 import { reportError } from "../../lib/error-hook";
 import type { AssistantInfo, Session } from "../../lib/types";
 import { t } from "../../i18n";
@@ -99,6 +99,11 @@ export async function startFromStarter({ out, wanted, main, assistant, retry, st
   try {
     // its own requests (feed, stop…) go to the manager it started with, whatever the page shows later
     noteConversation(session.session_id, chosen);
+    // Seed the just-started row locally before navigating so ChatView has the conversation immediately
+    // even if the hub's full sessions.list index is still catching up.
+    if (session.machine_id && session.session_id) {
+      upsertSession(chosen && !session.manager ? { ...session, manager: chosen } : session);
+    }
     const read = refreshAssistant().catch(() => {});
     if (!wanted()) {
       // hung up meanwhile: the page stays. On the main page what the hub opened is the main conversation now: the page

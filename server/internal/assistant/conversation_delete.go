@@ -328,7 +328,6 @@ func (s *Service) deleteConversation(ctx context.Context, machine, id string) er
 	}
 	if seat, _ := s.activeSupervisor(ctx, id); seat.IsDirection() || s.isLeader(ctx, id) {
 		// A lead chat is protected until its direction ends (#11392).
-		// Unpinning only changes where the chat appears.
 		return &rpc.Error{Code: "conversation_protected", Message: i18n.T(s.lang(ctx), "assistant-conversation_delete.lead_protected")}
 	}
 	c, found := s.session(ctx, machine, id)

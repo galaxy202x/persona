@@ -34,9 +34,10 @@ val Todo.acceptanceStands: Boolean get() = supervision?.acceptanceStands() == tr
 val Todo.reviewState: String
     get() {
         val st = supervision?.state.orEmpty()
-        if (isDone && st == "user_check") return "accepted"
-        if (!isDone && st == "accepted" && !acceptanceStands) return ""
-        if (!isDone && st == "cancelled") return ""
+        val closed = effectiveDoneAt() != null
+        if (closed && st == "user_check") return "accepted"
+        if (!closed && st == "accepted" && !acceptanceStands) return ""
+        if (!closed && st == "cancelled") return ""
         return st
     }
 
@@ -47,20 +48,23 @@ val Todo.reviewState: String
 val Todo.reviewStage: ReviewStage?
     get() {
         val sup = supervision ?: return null
+        val closed = effectiveDoneAt() != null
         return when (sup.state) {
             "pending_review" -> ReviewStage.Pending
-            "user_check" -> if (isDone) ReviewStage.Accepted else ReviewStage.UserCheck
+            "user_check" -> if (closed) ReviewStage.Accepted else ReviewStage.UserCheck
             "rework" -> ReviewStage.Rework
             "needs_user" -> ReviewStage.NeedsUser
-            "accepted" -> if (isDone || sup.acceptanceStands()) ReviewStage.Accepted else ReviewStage.Ongoing
-            "cancelled" -> if (isDone) ReviewStage.Cancelled else ReviewStage.Ongoing
+            "accepted" -> if (closed || sup.acceptanceStands()) ReviewStage.Accepted else ReviewStage.Ongoing
+            "cancelled" -> if (closed) ReviewStage.Cancelled else ReviewStage.Ongoing
             else -> ReviewStage.Ongoing
         }
     }
 
 /** An undismissed decision or personal verification only the owner can move, with the same label on the row and detail as in triage (#5732). */
-fun Todo.waitsForOwner(): Boolean =
-    !isDone && (reviewState == "user_check" || !decisionDismissed() && (reviewState == "needs_user" || openAsk?.outcome == "decide" || openAsk?.outcome == "cannot"))
+fun Todo.waitsForOwner(sessionLookup: ((SessionKey) -> Session?)? = null): Boolean =
+    !isClosedForHistory(sessionLookup) && !isCancelled && !failedToStart(sessionLookup) &&
+        (reviewState == "user_check" || !decisionDismissed() &&
+            (reviewState == "needs_user" || openAsk?.outcome == "decide" || openAsk?.outcome == "cannot"))
 
 /** Delivered work at rest still awaits acceptance; `live` alone never means done (#5732). */
 fun Todo.deliveredAwaitingReview(
@@ -68,7 +72,7 @@ fun Todo.deliveredAwaitingReview(
     now: Long = System.currentTimeMillis(),
     pendingCards: Map<SessionKey, List<Interaction>> = emptyMap(),
 ): Boolean {
-    if (isDone || waitsForOwner()) return false
+    if (isClosedForHistory(lookup) || isCancelled || waitsForOwner(lookup)) return false
     val atRest = triageStatus(lookup, now, pendingCards) in setOf(TriageStatus.FollowUp, TriageStatus.Unread, TriageStatus.NotStarted)
     val reviewRequired = reviewState == "pending_review" || openAsk != null || (kind != "concern" && delivery?.state == "live")
     return atRest && reviewRequired
@@ -81,11 +85,16 @@ fun Todo.shownState(
     pendingCards: Map<SessionKey, List<Interaction>> = emptyMap(),
 ): TodoState = when {
     acceptedAtRest(lookup, now, pendingCards) -> TodoState.Done
-    waitsForOwner() -> TodoState.NeedsYou
+    waitsForOwner(lookup) -> TodoState.NeedsYou
     deliveredAwaitingReview(lookup, now, pendingCards) -> TodoState.Unread
+    hasFollowUpStartDiagnostic(lookup) -> if (currentAgents.isEmpty()) {
+        TodoState.FollowUp
+    } else {
+        copy(doneAt = null).state(lookup)
+    }
     pendingCards.isEmpty() -> state(lookup)
     else -> {
-        if (isDone) TodoState.Done
+        if (isClosedForHistory(lookup)) TodoState.Done
         else {
             val cur = currentAgents
             if (cur.isEmpty()) if (hasActiveStepView()) TodoState.Working else TodoState.NotStarted

@@ -322,6 +322,10 @@ func TestQueuedDigestUncertainDeliveryKeepsIdentity(t *testing.T) {
 
 func TestQueuedDigestDoesNotRememberDrainedSignals(t *testing.T) {
 	s, f, _ := queuedDigestFixture(t, "Reviewed example")
+	draining := func(on bool) { s.relays.mu.Lock(); s.relays.draining["conv1"] = on; s.relays.mu.Unlock() }
+	draining(true)
+	failSupervisionIf(t, len(s.queuedDigestSignals("conv1")) != 0, "signals on their way could go into a later digest too")
+	draining(false)
 	drainQueuedDigest(t, s, f)
 	failSupervisionIf(t, len(s.queuedDigestSignals("conv1")) != 0, "already delivered signals could be merged into a later digest")
 }

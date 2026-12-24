@@ -625,8 +625,15 @@ The hub stores missing samples only, in any order, and returns the current union
 half-open intervals as `held` in seconds. Keep the same origin for retries. The meeting
 socket and the meeting gap uploader do not stage day audio.
 
-The first accepted upload starts one 36-hour window per recording. Further uploads never
-extend it. A consumer reads through `kb.read_recording_audio` and, after consuming all
+The first accepted upload starts one staging window per recording. It lasts 36 hours by default. Set
+`PERSONA_DAY_AUDIO_TTL` on the assistant manager to a Go duration such as `72h` and restart the manager to choose
+another length. Values from 1h through 168h are accepted; a shorter or longer syntactically valid duration is clamped
+to that range, and an unset, empty or invalid value uses the 36-hour default. Further uploads never extend the window.
+A successful upload returns the current `held` spans and `audio_until`, the window's UTC deadline in RFC3339Nano
+format; later uploads return the same deadline and older clients can ignore the added field. Each upload outcome logs
+only the recording-ID prefix, `from_sample`, body size, held-span count, HTTP status, stable error code and
+`audio_until`; audio bytes, transcript text, filesystem paths and raw error text are not logged. A consumer reads
+through `kb.read_recording_audio` and, after consuming all
 intervals, closes the recording's audio with `kb.ack_recording_audio` and the last complete
 `held` list. A changed list requires a fresh read. Acknowledgement deletes all PCM and its
 index immediately. At expiry reads stop and the next writable retention pass removes the

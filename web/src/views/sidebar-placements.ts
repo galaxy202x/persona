@@ -110,11 +110,11 @@ export const sidebarConversationsPlacementBinding = {
     [NAV_CONVERSATION_DIRECTION_TODOS]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [NAV_CONVERSATION_DIRECTION_DETAILS]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [NAV_CONVERSATION_ROW_TODO_TAG]: { defaultVisibility: "pinned" as UIPlacementVisibility },
-    [NAV_CONVERSATION_ROW_MACHINE]: { defaultVisibility: "pinned" as UIPlacementVisibility },
+    [NAV_CONVERSATION_ROW_MACHINE]: { defaultVisibility: "hidden" as UIPlacementVisibility },
     [NAV_CONVERSATION_ROW_ORIGIN]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [NAV_CONVERSATION_ROW_TIMESTAMP]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [NAV_CONVERSATION_ROW_SECONDARY_HINTS]: { defaultVisibility: "pinned" as UIPlacementVisibility },
-    [NAV_CONVERSATION_ROW_DIRECTION_BADGE]: { defaultVisibility: "hidden" as UIPlacementVisibility },
+    [NAV_CONVERSATION_ROW_DIRECTION_BADGE]: { defaultVisibility: "pinned" as UIPlacementVisibility },
   },
 } as const;
 
@@ -391,8 +391,8 @@ export function projectSidebarConversations(
     showDirectionDetails: on(NAV_CONVERSATION_DIRECTION_DETAILS),
     rowDisplay: {
       todoTag: on(NAV_CONVERSATION_ROW_TODO_TAG),
-      directionBadge: pinnedOnly(NAV_CONVERSATION_ROW_DIRECTION_BADGE),
-      machineBadge: on(NAV_CONVERSATION_ROW_MACHINE),
+      directionBadge: on(NAV_CONVERSATION_ROW_DIRECTION_BADGE),
+      machineBadge: pinnedOnly(NAV_CONVERSATION_ROW_MACHINE),
       originMark: on(NAV_CONVERSATION_ROW_ORIGIN),
       timestamp: on(NAV_CONVERSATION_ROW_TIMESTAMP),
       secondaryHints: on(NAV_CONVERSATION_ROW_SECONDARY_HINTS),

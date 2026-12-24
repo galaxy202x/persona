@@ -214,7 +214,8 @@ describe("Web placement composition root", () => {
       }
     }
     expect(hosts.sort()).toEqual(Object.keys(boundHosts).sort());
-    expect(sidebarConversationsPlacementBinding.entries["core/navigation.conversation-row-direction-badge"].defaultVisibility).toBe("hidden");
+    expect(sidebarConversationsPlacementBinding.entries["core/navigation.conversation-row-direction-badge"].defaultVisibility).toBe("pinned");
+    expect(sidebarConversationsPlacementBinding.entries["core/navigation.conversation-row-machine"].defaultVisibility).toBe("hidden");
   });
 
   it("keeps existing navigation attributes under the navigation owner", () => {

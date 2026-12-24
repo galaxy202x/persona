@@ -84,7 +84,7 @@ export function DevicesPage({ onNavigate }: { onNavigate: (cat: V2CategoryId) =>
       <Devices />
       <DesktopSettings />
       <About />
-      <Group anchor="device-local-prefs" title={t("settings-v2.devices_local_title")}>
+      <Group anchor="device-local-prefs" title={t("settings-v2.devices_local_title")} collapsible>
         <Row
           icon="sun"
           anchor="device-local-appearance"

@@ -79,6 +79,7 @@
             "web/src/views/chat/TakeoverAction.tsx",
             "web/src/views/chat/TurnUsage.tsx",
             "web/src/views/link/ContextChips.tsx",
+            "web/src/views/session/files/file-glyph.tsx",
             "web/src/views/spaces/ConversationCategories.tsx",
             "web/src/views/tasks/TasksRailToggle.tsx"
           ],

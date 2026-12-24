@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/peercount"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -105,6 +106,10 @@ type Host interface {
 	MeshRecord(from *Link, rec *Record)
 	View() View
 	RecordOf(id string) *Record
+	// IndexPeerMachines records this hub's current machines in the peer-count index for the admin peer list.
+	IndexPeerMachines(idx *peercount.Index)
+	// RouteMachines is the local-computer rows of the admin routing picture, with their reported paths.
+	RouteMachines() []RouteMachine
 
 	SecurityError(w http.ResponseWriter, r *http.Request, status int, code string, failures int)
 	EnterWS() bool

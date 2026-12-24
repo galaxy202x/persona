@@ -332,7 +332,7 @@ func (c *Component) RecordInboxSessionUpstreamFailure(ctx context.Context, machi
 		}
 	}
 	c.recordInboxUpstreamFailure(ctx, machine, sess.Launcher, cmp.Or(inboxSessionRunningModel(sess), sess.Model),
-		sess.Agent, sess.QuotaScope(), sess.SessionID, class, rawText, HealthSourceSession, dedup, turnAt, at)
+		sess.Agent, sess.QuotaScope(), sess.SessionID, class, rawText, HealthSourceSession, dedup, turnAt, sess.UpdatedAt.UTC(), at)
 }
 
 type inboxStartAttemptKey struct{}
@@ -489,13 +489,13 @@ func (c *Component) RecordInboxStartUpstreamFailureFor(ctx context.Context, mach
 	if startID = strings.TrimSpace(startID); startID != "" {
 		paceSession = "inbox-start:" + startID
 	}
-	c.recordInboxUpstreamFailure(ctx, machine, launcher, model, "", "", paceSession, class, rawText, HealthSourceStart, "", at, at)
+	c.recordInboxUpstreamFailure(ctx, machine, launcher, model, "", "", paceSession, class, rawText, HealthSourceStart, "", at, at, at)
 }
 
 func (c *Component) recordInboxUpstreamFailure(
 	ctx context.Context,
 	machine, launcher, model, agent, scope, sid, class, rawText, source, dedupKey string,
-	turnAt, now time.Time,
+	turnAt, cooldownTurnAt, now time.Time,
 ) {
 	purposeKind, summary := inboxUpstreamDiagnostic(class)
 	if purposeKind == "" {
@@ -577,10 +577,13 @@ func (c *Component) recordInboxUpstreamFailure(
 				Err: summary, Agent: agent, Model: model, Scope: scope,
 				Source: source, Kind: ErrKindUpstream, At: turnAt,
 			})
+			if model != "" {
+				c.recordModelCapacityCooldownAtWithKind(ctx, machine, launcher, scope, model, sid, assistantwire.LauncherErrorUpstream, summary, cooldownTurnAt, now)
+			}
 		}
 	case turnerr.UpstreamOverloaded:
 		if machine != "" && model != "" {
-			c.RecordModelCapacityCooldownAt(ctx, machine, launcher, scope, model, sid, summary, turnAt, now)
+			c.RecordModelCapacityCooldownAt(ctx, machine, launcher, scope, model, sid, summary, cooldownTurnAt, now)
 		}
 	case turnerr.UpstreamRateLimit:
 		key := c.ChannelPaceKey(ctx, machine, launcher, scope, model)

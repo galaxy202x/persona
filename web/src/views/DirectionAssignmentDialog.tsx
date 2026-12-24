@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { t } from "../i18n";
 import { api, enc, errorText } from "../lib/api";
+import { conversationPinIds } from "../lib/assistant-conversation-pins";
 import {
   findFiledDirectionId,
   type DirectionFilingAnswer,
@@ -29,6 +30,20 @@ import { runDirectionMove, type MoveNotifyFn } from "./MoveToDirectionDialog";
 
 type AssignmentMode = "standalone" | "filed" | "direction";
 
+const DEFAULT_DIRECTION_LIMIT = 100;
+
+/** Extracts the numeric cap from a server direction-limit refusal (supports en/zh-Hans/ja and older 20-cap hubs). */
+function parseDirectionLimitError(message: string): number | null {
+  if (!message) return null;
+  const match =
+    /at most\s+(\d+)\s+directions/i.exec(message)
+    ?? /最多只能同时开启\s*(\d+)\s*个方向/.exec(message) // i18n-ignore: matches server zh-Hans direction_limit response
+    ?? /同時に有効にできる方向は最大\s*(\d+)\s*件/.exec(message); // i18n-ignore: matches server ja direction_limit response
+  if (!match) return null;
+  const parsed = Number(match[1]);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
 export interface DirectionAssignmentDialogProps {
   open: boolean;
   session?: Session | null;
@@ -36,6 +51,10 @@ export interface DirectionAssignmentDialogProps {
   leader?: boolean;
   /** Controlled direction choices (skips global direction tree store in tests). */
   directions?: readonly Direction[];
+  /** Controlled active direction cap (defaults to server `direction_limit` or 100). */
+  directionLimit?: number;
+  /** Controlled pinned conversation IDs for sorting/labeling active directions in cleanup view. */
+  pinnedIds?: readonly string[];
   /** Controlled currently filed direction id (skips global direction tree lookup in tests). */
   currentDirectionId?: string | null;
   /** Controlled filing capability (skips store gate in tests). */
@@ -45,6 +64,8 @@ export interface DirectionAssignmentDialogProps {
   onNavigate?: (to: Route) => void;
   onFile?: (machineId: string, sessionId: string, target: DirectionFilingTarget) => Promise<DirectionFilingAnswer>;
   onLead?: (session: Session, on: boolean) => Promise<unknown>;
+  /** Ends an existing active direction by id during in-place quota cleanup. */
+  onEndDirectionById?: (directionId: string) => Promise<unknown>;
   onNotify?: MoveNotifyFn;
   onRefresh?: () => Promise<unknown> | void;
 }
@@ -55,6 +76,8 @@ export function DirectionAssignmentDialog(props: DirectionAssignmentDialogProps)
       <DirectionAssignmentDialogView
         {...props}
         directions={props.directions}
+        directionLimit={props.directionLimit ?? DEFAULT_DIRECTION_LIMIT}
+        pinnedIds={props.pinnedIds ?? []}
         currentDirectionId={props.currentDirectionId}
         canFile={props.canFile}
       />
@@ -67,9 +90,31 @@ function StoreDirectionAssignmentDialog(props: DirectionAssignmentDialogProps) {
   const tree = useDirectionTree();
   const assistant = useStore((s) => s.assistant);
   const sessionsEnabled = useDirectionSessionsOn();
-  const directions = useMemo(
-    () => props.directions ?? leaderDirections(tree),
-    [props.directions, tree],
+  const directions = useMemo(() => {
+    if (props.directions) return props.directions;
+    const fromTree = leaderDirections(tree);
+    const knownIds = new Set(fromTree.map((d) => d.id));
+    const missingFromTree: Direction[] = [];
+    for (const id of assistant?.leaders ?? []) {
+      if (!id || knownIds.has(id)) continue;
+      const conv = assistant?.conversations?.find((c) => c.session_id === id);
+      missingFromTree.push({
+        id,
+        name: conv?.title || id,
+        counts: { working: 0, needs_you: 0, stuck: 0, review: 0 },
+        running: false,
+        tasks: [],
+      });
+    }
+    return missingFromTree.length > 0 ? [...fromTree, ...missingFromTree] : fromTree;
+  }, [props.directions, tree, assistant?.leaders, assistant?.conversations]);
+  const directionLimit = props.directionLimit
+    ?? (typeof assistant?.direction_limit === "number" && assistant.direction_limit > 0
+      ? assistant.direction_limit
+      : DEFAULT_DIRECTION_LIMIT);
+  const pinnedIds = useMemo(
+    () => props.pinnedIds ?? conversationPinIds(assistant),
+    [props.pinnedIds, assistant],
   );
   const inferredCurrent = useMemo(() => {
     if (props.currentDirectionId !== undefined) return props.currentDirectionId;
@@ -85,6 +130,8 @@ function StoreDirectionAssignmentDialog(props: DirectionAssignmentDialogProps) {
     <DirectionAssignmentDialogView
       {...props}
       directions={directions}
+      directionLimit={directionLimit}
+      pinnedIds={pinnedIds}
       currentDirectionId={inferredCurrent}
       canFile={canFile}
     />
@@ -92,8 +139,10 @@ function StoreDirectionAssignmentDialog(props: DirectionAssignmentDialogProps) {
 }
 
 interface DirectionAssignmentDialogViewProps
-  extends Omit<DirectionAssignmentDialogProps, "directions" | "currentDirectionId" | "canFile"> {
+  extends Omit<DirectionAssignmentDialogProps, "directions" | "directionLimit" | "pinnedIds" | "currentDirectionId" | "canFile"> {
   directions: readonly Direction[];
+  directionLimit: number;
+  pinnedIds: readonly string[];
   currentDirectionId: string | null;
   canFile: boolean;
 }
@@ -117,6 +166,8 @@ function DirectionAssignmentDialogView({
   session,
   leader = false,
   directions,
+  directionLimit,
+  pinnedIds,
   currentDirectionId,
   canFile,
   headers,
@@ -124,6 +175,7 @@ function DirectionAssignmentDialogView({
   onNavigate,
   onFile,
   onLead,
+  onEndDirectionById,
   onNotify,
   onRefresh,
 }: DirectionAssignmentDialogViewProps) {
@@ -132,12 +184,31 @@ function DirectionAssignmentDialogView({
   const [selectedDirectionId, setSelectedDirectionId] = useState<string>(currentDirectionId ?? "");
   const [query, setQuery] = useState("");
   const [confirmingEnd, setConfirmingEnd] = useState(false);
+  const [endedInDialog, setEndedInDialog] = useState<readonly string[]>([]);
+  const [confirmCleanupId, setConfirmCleanupId] = useState<string | null>(null);
+  const [endingCleanupId, setEndingCleanupId] = useState<string | null>(null);
+  const [serverLimitHit, setServerLimitHit] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  const activeDirections = useMemo(
+    () => directions.filter((d) => !endedInDialog.includes(d.id)),
+    [directions, endedInDialog],
+  );
   const availableDirections = useMemo(
-    () => directions.filter((d) => !session || d.id !== session.session_id),
-    [directions, session],
+    () => activeDirections.filter((d) => !session || d.id !== session.session_id),
+    [activeDirections, session],
+  );
+  const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
+  const effectiveLimit = serverLimitHit ?? directionLimit;
+  const activeCount = activeDirections.length;
+  const isAtLimit = activeCount >= effectiveLimit;
+  const showCleanupList = isAtLimit || serverLimitHit !== null;
+
+  // Unpinned directions appear first so stale legacy directions are easiest to spot and end.
+  const cleanupDirections = useMemo(
+    () => [...activeDirections].sort((a, b) => Number(pinnedSet.has(a.id)) - Number(pinnedSet.has(b.id))),
+    [activeDirections, pinnedSet],
   );
 
   useEffect(() => {
@@ -146,6 +217,10 @@ function DirectionAssignmentDialogView({
     setSelectedDirectionId(currentDirectionId ?? availableDirections[0]?.id ?? "");
     setQuery("");
     setConfirmingEnd(false);
+    setEndedInDialog([]);
+    setConfirmCleanupId(null);
+    setEndingCleanupId(null);
+    setServerLimitHit(null);
     setBusy(false);
     setError("");
   }, [open, session?.session_id, leader, currentDirectionId]);
@@ -159,12 +234,51 @@ function DirectionAssignmentDialogView({
   const title = session ? (session.title || sessionTitle(session) || t("direction-sessions.agent_fallback")) : "";
   const notify: MoveNotifyFn = onNotify ?? ((msg, tone, action) => toast(msg, tone, action));
   const doLead = onLead ?? ((s: Session, on: boolean) => api(`/assistant/directions/${enc(s.session_id)}/${on ? "make" : "end"}`, { method: "POST", json: {} }));
+  const doEndById = onEndDirectionById ?? ((id: string) => {
+    if (onLead) {
+      return onLead({
+        machine_id: session?.machine_id ?? "",
+        session_id: id,
+        title: "",
+        cwd: "",
+        status: "idle",
+        assistant: true,
+      }, false);
+    }
+    return api(`/assistant/directions/${enc(id)}/end`, { method: "POST", json: {} });
+  });
   const doRefresh = async () => {
     if (onRefresh) {
       await Promise.resolve(onRefresh()).catch(() => {});
       return;
     }
     await Promise.allSettled([refreshAssistant(), refreshDirectionTree({ force: true })]);
+  };
+
+  const handleEndCleanupDirection = async (d: Direction) => {
+    if (busy || endingCleanupId) return;
+    setEndingCleanupId(d.id);
+    setError("");
+    try {
+      await doEndById(d.id);
+      setEndedInDialog((prev) => (prev.includes(d.id) ? prev : [...prev, d.id]));
+      setConfirmCleanupId(null);
+      notify(t("conversation-menu.leader_ended", { title: directionTitle(d) }), "ok");
+      await doRefresh();
+      if (activeCount - 1 < effectiveLimit) {
+        setServerLimitHit(null);
+      }
+    } catch (err) {
+      setError(t("conversation-menu.leader_failed", { error: errorText(err) }));
+    } finally {
+      setEndingCleanupId(null);
+    }
+  };
+  const onCancel = () => setConfirmCleanupId(null);
+  const onConfirm = (d: Direction) => () => void handleEndCleanupDirection(d);
+  const onExpand = (id: string) => () => {
+    setConfirmCleanupId(id);
+    setError("");
   };
 
   const handleOpenDetails = () => {
@@ -197,7 +311,9 @@ function DirectionAssignmentDialogView({
     || (mode === "standalone" && Boolean(currentDirectionId))
     || (mode === "filed" && canFile && Boolean(effectiveSelectedId) && effectiveSelectedId !== (currentDirectionId ?? ""));
 
-  const canSubmit = !busy && hasChanged && (mode !== "filed" || (canFile && Boolean(effectiveSelectedId)));
+  const canSubmit = !busy && !endingCleanupId && hasChanged
+    && (mode !== "filed" || (canFile && Boolean(effectiveSelectedId)))
+    && (mode !== "direction" || !isAtLimit);
 
   const handleSubmit = async () => {
     if (!session || !canSubmit) return;
@@ -227,7 +343,18 @@ function DirectionAssignmentDialogView({
       });
       if (answer) onClose();
     } catch (err) {
-      setError(mode === "direction" ? t("conversation-menu.leader_failed", { error: errorText(err) }) : errorText(err));
+      const msg = errorText(err);
+      if (mode === "direction") {
+        const hitLimit = parseDirectionLimitError(msg);
+        if (hitLimit !== null) {
+          setServerLimitHit(hitLimit);
+          setError(t("direction-sessions.assign_limit_reached", { used: Math.max(activeCount, hitLimit), limit: hitLimit }));
+        } else {
+          setError(t("conversation-menu.leader_failed", { error: msg }));
+        }
+      } else {
+        setError(msg);
+      }
     } finally {
       setBusy(false);
     }
@@ -481,8 +608,21 @@ function DirectionAssignmentDialogView({
                 >
                   <RadioDot checked={mode === "direction"} />
                   <span className="min-w-0 flex-1">
-                    <span className="block text-meta font-medium text-ink">
-                      {t("direction-sessions.assign_direction")}
+                    <span className="flex items-center justify-between gap-2">
+                      <span className="text-meta font-medium text-ink">
+                        {t("direction-sessions.assign_direction")}
+                      </span>
+                      <span
+                        data-direction-quota=""
+                        className={cx(
+                          "shrink-0 rounded-full px-2 py-0.5 text-label font-medium tabular-nums",
+                          isAtLimit ? "bg-red-tint text-red" : "bg-field text-ink-2",
+                        )}
+                      >
+                        {isAtLimit
+                          ? t("direction-sessions.assign_quota_full", { used: activeCount, limit: effectiveLimit })
+                          : t("direction-sessions.assign_quota", { used: activeCount, limit: effectiveLimit })}
+                      </span>
                     </span>
                     <span className="mt-0.5 block text-label text-ink-2">
                       {t("direction-sessions.assign_direction_desc")}
@@ -495,7 +635,82 @@ function DirectionAssignmentDialogView({
                     data-direction-confirm-copy=""
                     className="border-t border-line/70 px-3 py-2 text-label text-ink-2"
                   >
-                    {t("direction-sessions.assign_direction_confirm_detail")}
+                    {showCleanupList ? (
+                      <div className="flex flex-col gap-2" data-direction-cleanup-panel="">
+                        <p className="text-label font-medium text-red" data-direction-limit-notice="">
+                          {t("direction-sessions.assign_limit_reached", { used: activeCount, limit: effectiveLimit })}
+                        </p>
+                        <div className="text-label text-ink-3">
+                          {t("direction-sessions.assign_cleanup_title")}
+                        </div>
+                        {cleanupDirections.length === 0 ? (
+                          <p className="py-1 text-label text-ink-3">{t("direction-sessions.assign_cleanup_empty")}</p>
+                        ) : (
+                          <div role="list" className="flex max-h-[220px] flex-col gap-1 overflow-y-auto">
+                            {cleanupDirections.map((d) => {
+                              const name = directionTitle(d);
+                              const isPinned = pinnedSet.has(d.id);
+                              const isConfirming = confirmCleanupId === d.id;
+                              const isEnding = endingCleanupId === d.id;
+                              return (
+                                <div
+                                  key={d.id}
+                                  role="listitem"
+                                  data-direction-cleanup-item={d.id}
+                                  data-direction-cleanup-pinned={isPinned ? "true" : "false"}
+                                  className="flex items-center gap-2 rounded-control border border-line bg-surface px-2.5 py-1.5"
+                                >
+                                  <Icon name="target" size={12} stroke={1.9} className="shrink-0 text-ink-3" />
+                                  <span className="min-w-0 flex-1 truncate text-meta text-ink" title={name}>
+                                    {name}
+                                  </span>
+                                  <span className="shrink-0 rounded-full bg-field px-1.5 py-0.5 text-label text-ink-3">
+                                    {isPinned ? t("direction-sessions.assign_cleanup_pinned") : t("direction-sessions.assign_cleanup_unpinned")}
+                                  </span>
+                                  {isConfirming ? (
+                                    <div className="flex shrink-0 items-center gap-1">
+                                      <Button
+                                        size="sm"
+                                        tone="quiet"
+                                        disabled={Boolean(endingCleanupId)}
+                                        onClick={onCancel}
+                                        className="whitespace-nowrap"
+                                      >
+                                        {t("common.cancel")}
+                                      </Button>
+                                      <Button
+                                        size="sm"
+                                        tone="danger"
+                                        busy={isEnding}
+                                        disabled={Boolean(endingCleanupId)}
+                                        data-direction-cleanup-confirm={d.id}
+                                        onClick={onConfirm(d)}
+                                        className="whitespace-nowrap"
+                                      >
+                                        {t("direction-sessions.assign_cleanup_confirm")}
+                                      </Button>
+                                    </div>
+                                  ) : (
+                                    <Button
+                                      size="sm"
+                                      tone="quiet"
+                                      disabled={busy || Boolean(endingCleanupId)}
+                                      data-direction-cleanup-end={d.id}
+                                      onClick={onExpand(d.id)}
+                                      className="shrink-0 whitespace-nowrap text-red"
+                                    >
+                                      {t("direction-sessions.assign_cleanup_end")}
+                                    </Button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      t("direction-sessions.assign_direction_confirm_detail")
+                    )}
                   </div>
                 )}
               </div>

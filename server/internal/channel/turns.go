@@ -436,8 +436,8 @@ func (r *Run) Decide(rd Reading, l Look) *Result {
 	if r.Held && rd.Unrelated {
 		return &Result{Quiet: true, End: EndUnrelated, Last: rd.Last, History: rd.History, Rescanned: rd.Rescanned}
 	}
-	if rd.InFlight && rd.Stopped == "" && !l.Failed && !l.Offline && !rd.LastItemAt.IsZero() && l.Now.Sub(rd.LastItemAt) < InFlightMost {
-		return nil // still running: answering now would send the passing line written before its tool call (#31323)
+	if rd.InFlight && rd.Stopped == "" && !l.Failed && !rd.LastItemAt.IsZero() && l.Now.Sub(rd.LastItemAt) < InFlightMost {
+		return nil // the turn may still be running or resume after a restart
 	}
 	if strings.TrimSpace(rd.Answer) == "" {
 		switch {

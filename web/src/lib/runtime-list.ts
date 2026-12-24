@@ -59,12 +59,18 @@ export function onRuntimeChanges(listener: (upsert: Session[], remove: string[])
   changeListeners.add(listener);
   return () => { changeListeners.delete(listener); };
 }
+const agentChangeListeners = new Set<(upsert: Session[], remove: string[]) => void>();
+export function onRuntimeAgentChanges(listener: (upsert: Session[], remove: string[]) => void) {
+  agentChangeListeners.add(listener);
+  return () => { agentChangeListeners.delete(listener); };
+}
 export const runtimeSessions = new SessionList<Session>("/sessions", runtimeIdentity, runtimeOrder, undefined, runtimeRemoval, {
   onDelta: (upsert, remove) => changeListeners.forEach((listener) => listener(upsert, remove)),
   pageCounts: () => pageCounts,
 });
 // A scoped removal can mean that a row is still present in the all-sessions list.
 export const runtimeAgents = new SessionList<Session>(RUNTIME_AGENTS_PATH, runtimeIdentity, runtimeOrder, undefined, runtimeRemoval, {
+  onDelta: (upsert, remove) => agentChangeListeners.forEach((listener) => listener(upsert, remove)),
   onRefresh: () => { void refreshAgentsDisplay(true); },
   pageCounts: () => pageCounts,
   pauseWhenHidden: true,

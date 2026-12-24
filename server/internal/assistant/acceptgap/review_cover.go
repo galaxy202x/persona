@@ -1,9 +1,10 @@
 package acceptgap
 
 import (
-	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
 // ReviewCovered reports whether the carrier task's own text (title, notes, done_when criteria) covers every
@@ -117,7 +118,7 @@ func isMetadataChunk(chunk string) bool {
 }
 
 // lineRangeChunk matches an optional L prefix followed by digits and an optional -end range, e.g. L10-L20 or 12-18.
-var lineRangeChunk = regexp.MustCompile(`^[Ll]?\d+(?:[-–]\d+)?$`)
+var lineRangeChunk = lazyre.New(`^[Ll]?\d+(?:[-–]\d+)?$`)
 
 func isLineRangeChunk(s string) bool {
 	return lineRangeChunk.MatchString(s)
@@ -128,13 +129,13 @@ var positionLineSuffix = `(?:(?::\d+(?:-\d+)?)|(?:#L?\d+(?:-L?\d+)?))*$`
 
 // positionFileRef matches a file name carrying a recognized source or document extension,
 // optionally followed by line references.
-var positionFileRef = regexp.MustCompile(`^[\w.\-@+]+?\.(?:go|ts|tsx|js|jsx|mjs|cjs|py|md|markdown|json|yaml|yml|sql|sh|bash|zsh|rs|java|kt|kts|swift|c|h|cc|cpp|cxx|hpp|hh|rb|php|cs|css|scss|less|html|htm|vue|svelte|toml|xml|proto|graphql|gql|txt|csv|tsv|lock|mod|sum|gradle|properties|env|ini|cfg|conf)` + positionLineSuffix)
+var positionFileRef = lazyre.New(`^[\w.\-@+]+?\.(?:go|ts|tsx|js|jsx|mjs|cjs|py|md|markdown|json|yaml|yml|sql|sh|bash|zsh|rs|java|kt|kts|swift|c|h|cc|cpp|cxx|hpp|hh|rb|php|cs|css|scss|less|html|htm|vue|svelte|toml|xml|proto|graphql|gql|txt|csv|tsv|lock|mod|sum|gradle|properties|env|ini|cfg|conf)` + positionLineSuffix)
 
 // lineRefSuffix matches one or more trailing line references such as ":123", ":10-20", "#L42" or "#L1-L9".
-var lineRefSuffix = regexp.MustCompile(`(?:(?::\d+(?:-\d+)?)|(?:#L?\d+(?:-L?\d+)?))+$`)
+var lineRefSuffix = lazyre.New(`(?:(?::\d+(?:-\d+)?)|(?:#L?\d+(?:-L?\d+)?))+$`)
 
 // pathExtensionRE matches a recognized source/config/doc extension on a path's final segment.
-var pathExtensionRE = regexp.MustCompile(`(?i)\.(?:go|ts|tsx|js|jsx|mjs|cjs|py|md|markdown|json|yaml|yml|toml|sql|sh|bash|zsh|rs|java|kt|kts|swift|c|h|cc|cpp|cxx|hpp|hh|rb|php|cs|css|scss|less|html|htm|vue|svelte|proto|txt|csv|tsv|xml|lock|mod|sum|env|ini|cfg|conf)$`)
+var pathExtensionRE = lazyre.New(`(?i)\.(?:go|ts|tsx|js|jsx|mjs|cjs|py|md|markdown|json|yaml|yml|toml|sql|sh|bash|zsh|rs|java|kt|kts|swift|c|h|cc|cpp|cxx|hpp|hh|rb|php|cs|css|scss|less|html|htm|vue|svelte|proto|txt|csv|tsv|xml|lock|mod|sum|env|ini|cfg|conf)$`)
 
 // isPositionMetadata reports whether chunk is a genuine position reference: a file name with a recognized
 // extension/line reference, or a multi-segment path carrying such a suffix. Ordinary slash phrases that are part
@@ -171,7 +172,7 @@ func isPositionMetadata(chunk string) bool {
 
 // negationRE matches negation/polarity markers in raw statement text, including contractions whose apostrophe is
 // split by tokenization. Polarity is checked on the phrase, not on individual filtered tokens.
-var negationRE = regexp.MustCompile(`(?i)(?:^|[\s\-/])(?:not|no|never|without|none|don'?t|dont|cannot|can'?t|cant|won'?t|wont|mustn'?t|shouldn'?t|isn'?t|aren'?t|doesn'?t|didn'?t|wouldn'?t|couldn'?t)(?:$|[\s\-/])`)
+var negationRE = lazyre.New(`(?i)(?:^|[\s\-/])(?:not|no|never|without|none|don'?t|dont|cannot|can'?t|cant|won'?t|wont|mustn'?t|shouldn'?t|isn'?t|aren'?t|doesn'?t|didn'?t|wouldn'?t|couldn'?t)(?:$|[\s\-/])`)
 
 // isNegated reports whether text expresses a negative polarity.
 func isNegated(text string) bool {

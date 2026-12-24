@@ -24,6 +24,7 @@ type RegisterStartOpts struct {
 	AppID             string // optional: upgrade/add scopes to an existing app
 	EnableGroupAllMsg bool
 	EnableMeeting     bool
+	EnableCalendar    bool // opt-in calendar user scopes (default false)
 }
 
 // acquireRegGate serializes registration begin/poll/cancel operations for a single botID
@@ -92,6 +93,7 @@ func (s *Service) StartRegistration(ctx context.Context, opts RegisterStartOpts)
 		AppID:             appID,
 		EnableGroupAllMsg: opts.EnableGroupAllMsg,
 		EnableMeeting:     enableMeeting,
+		EnableCalendar:    opts.EnableCalendar,
 	})
 	if err != nil {
 		return store.PendingRegistration{}, err
@@ -117,6 +119,7 @@ func (s *Service) StartRegistration(ctx context.Context, opts RegisterStartOpts)
 		Status:            store.RegStatusPending,
 		EnableGroupAllMsg: opts.EnableGroupAllMsg,
 		EnableMeeting:     enableMeeting,
+		EnableCalendar:    opts.EnableCalendar,
 		CreatedAt:         now,
 		UpdatedAt:         now,
 	}
@@ -312,12 +315,8 @@ func switchRegistrationRegion(reg *store.PendingRegistration, tenantBrand string
 func (s *Service) finishRegistration(ctx context.Context, reg store.PendingRegistration) (store.PendingRegistration, error) {
 	cfg, ok := s.store.GetBot(reg.BotID)
 	if !ok {
-		cfg = store.BotConfig{
-			ID:         reg.BotID,
-			Name:       reg.BotID,
-			RouteMode:  store.RoutePerThread,
-			PermitMode: store.PermitAskOwner,
-		}
+		cfg = s.store.GetSettings().NewBotConfig(reg.BotID, true)
+		cfg.Name = reg.BotID
 	}
 	cfg.AppID = reg.AppID
 	cfg.AppSecret = reg.AppSecret
@@ -345,6 +344,7 @@ func (s *Service) finishRegistration(ctx context.Context, reg store.PendingRegis
 		Region:            cfg.Domain,
 		EnableGroupAllMsg: reg.EnableGroupAllMsg,
 		EnableMeeting:     reg.EnableMeeting,
+		EnableCalendar:    reg.EnableCalendar,
 		OwnerOpenID:       cfg.OwnerOpenID,
 	})
 	cancel()

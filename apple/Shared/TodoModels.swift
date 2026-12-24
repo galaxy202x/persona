@@ -347,7 +347,7 @@ nonisolated enum TodosLogic {
             if session.waitsToBeWoken { waiting = true; return nil }
             return session.state
         }
-        let state = TaskState(todo: todo, agents: states, waiting: waiting, view: view)
+        let state = TaskState(todo: todo, agents: states, waiting: waiting, view: view, lookup: lookup)
         if state == .notStarted, !todo.isDone, !todo.isCancelled, let rolled = view?.activeStepTaskState {
             return rolled
         }
@@ -441,7 +441,7 @@ nonisolated enum TodosLogic {
         lookup: SessionLookup? = nil,
         views: [String: TodoSummary] = [:]
     ) -> TaskState {
-        let own = todoStatus(todo, lookup: lookup)
+        let own = todoStatus(todo, lookup: lookup, view: views[todo.id])
         guard own == .notStarted, !todo.isDone, !todo.isCancelled else { return own }
         let viewState = views[todo.id]?.activeStepTaskState
         let childState = activeSubtaskStatus(for: todo.id, in: todos, lookup: lookup, views: views)

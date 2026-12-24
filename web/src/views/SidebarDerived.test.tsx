@@ -902,9 +902,9 @@ describe("SidebarDerived View all chats footer", () => {
 
     const titles = [...document.body.querySelectorAll('[data-all-chats] [role="option"]')].map((el) => el.querySelector(".truncate")?.textContent);
     expect(titles).toEqual([t("sidebar.main_chat"), ...(ordinary ? ["Project notes"] : [])]);
-    // and with the count its sidebar row shows (#38161)
+    // and with the count its sidebar row shows (#38161): with conversation trees enabled by default, the main row uses its direction hint
     expect(host.querySelector("[data-main-chat-row]")?.getAttribute("data-main-waiting")).toBe("1");
-    expect(document.body.querySelector('[data-all-chats] [role="option"] .rounded-full [aria-hidden]')?.textContent).toBe("1");
+    expect(document.body.querySelector('[data-all-chats] [role="option"]')?.textContent).toContain(t("sidebar.leader_needs_you", { count: 1 }));
   });
 
   it("renders View all chats with unarchived count across chat sub-tabs and when Mine is empty", async () => {

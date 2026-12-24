@@ -16,6 +16,9 @@ const media = vi.hoisted(() => {
   return state;
 });
 import { Menu, type MenuItem } from "./atoms";
+import { SubjectPicker } from "../views/WorkspaceRow";
+import { getState } from "../lib/store";
+import type { ChatAgent } from "../lib/workspace";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -188,3 +191,79 @@ it("ignores a lazy submenu's result after the keyboard has left it", async () =>
   press("Enter");
   expect(done).toHaveBeenCalledOnce();
 });
+
+// #40294: a caller cap keeps a long menu compact and scrollable, and placement still pins it below the anchor.
+describe("Menu maxHeight cap", () => {
+  function tallNaturalHeight(natural: number) {
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (!this.hasAttribute("data-menu")) return 0;
+        // honor the inline cap the way a laid-out menu does once placement set it
+        const caps = [...this.style.maxHeight.matchAll(/(\d+(?:\.\d+)?)px/g)].map((m) => parseFloat(m[1]));
+        return Math.min(natural, ...caps);
+      },
+    });
+  }
+
+  it("applies the cap and places the menu under a trigger near the top", () => {
+    setInnerHeight(900);
+    tallNaturalHeight(820);
+    anchor.getBoundingClientRect = () => ({ left: 100, right: 130, top: 70, bottom: 100, width: 30, height: 30, x: 100, y: 70, toJSON: () => ({}) });
+    act(() => root.render(<Menu anchor={anchor} width={208} maxHeight={360} onClose={() => {}} items={[{ key: "a", label: "Alpha", onSelect: () => {} }]} />));
+    expect(panel().style.top).toBe("106px");
+    expect(panel().style.maxHeight).toBe("360px");
+  });
+
+  it("bounds the cap by the room below the anchor when that room is smaller", () => {
+    setInnerHeight(600);
+    tallNaturalHeight(820);
+    anchor.getBoundingClientRect = () => ({ left: 100, right: 130, top: 280, bottom: 310, width: 30, height: 30, x: 100, y: 280, toJSON: () => ({}) });
+    act(() => root.render(<Menu anchor={anchor} width={208} maxHeight={360} onClose={() => {}} items={[{ key: "a", label: "Alpha", onSelect: () => {} }]} />));
+    expect(panel().style.top).toBe("316px");
+    expect(panel().style.maxHeight).toBe("276px");
+  });
+
+  it("lets keyboard movement keep working inside the capped scroll area", () => {
+    setInnerHeight(900);
+    tallNaturalHeight(820);
+    anchor.getBoundingClientRect = () => ({ left: 100, right: 130, top: 70, bottom: 100, width: 30, height: 30, x: 100, y: 70, toJSON: () => ({}) });
+    const items: MenuItem[] = Array.from({ length: 30 }, (_, i) => ({ key: `k${i}`, label: `Row ${i}`, onSelect: () => {} }));
+    act(() => root.render(<Menu anchor={anchor} width={208} maxHeight={360} onClose={() => {}} items={items} />));
+    const press = (key: string) => act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key })));
+    press("Home");
+    for (let i = 0; i < 12; i += 1) press("ArrowDown");
+    const menu = panel();
+    const activeId = menu.getAttribute("aria-activedescendant");
+    expect(document.getElementById(activeId ?? "")?.textContent).toContain("Row 12");
+    // the panel is the scroll container and remains capped
+    expect(menu.classList.contains("overflow-y-auto")).toBe(true);
+    expect(menu.style.maxHeight).toBe("360px");
+  });
+});
+
+// The workspace SubjectPicker opts into the cap so a long Agent list scrolls under its trigger (#40294).
+it("SubjectPicker passes maxHeight to its Menu", () => {
+  setInnerHeight(900);
+  tallNaturalHeightOnce(820);
+  Object.assign(getState(), { machines: [{ id: "m1", name: "Studio", online: true }] });
+  const agent = { key: "m1/s1", mid: "m1", sid: "s1", label: "Live worker" } as unknown as ChatAgent;
+  act(() => root.render(<SubjectPicker agents={[agent]} shown={agent} onPick={() => {}} />));
+  const picker = host.querySelector<HTMLButtonElement>("[data-workspace-subject]")!;
+  picker.getBoundingClientRect = () => ({ left: 20, right: 200, top: 70, bottom: 100, width: 180, height: 30, x: 20, y: 70, toJSON: () => ({}) });
+  act(() => picker.click());
+  const menu = document.querySelector<HTMLElement>("[data-menu]")!;
+  expect(menu.style.maxHeight).toBe("360px");
+  expect(menu.style.top).toBe("106px");
+});
+
+function tallNaturalHeightOnce(natural: number) {
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      if (!this.hasAttribute("data-menu")) return 0;
+      const caps = [...this.style.maxHeight.matchAll(/(\d+(?:\.\d+)?)px/g)].map((m) => parseFloat(m[1]));
+      return Math.min(natural, ...caps);
+    },
+  });
+}

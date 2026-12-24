@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/hub/machineremove"
+	"github.com/nwverse/persona/server/internal/hub/peercount"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/mdns"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -33,6 +34,9 @@ import (
 // against the federation concrete types. The federation definitions stay
 // unexported; these aliases introduce no app-exported-record.
 type (
+	peerItem        = federation.PeerItem
+	discoveredHub   = federation.DiscoveredHub
+	meshHubItem     = federation.MeshHubItem
 	peerLink        = federation.Link
 	peerDialer      = federation.Dialer
 	peerDialState   = federation.DialState
@@ -178,7 +182,9 @@ func (p federationPort) PersistGroup(ctx context.Context, qr func(context.Contex
 	return federation.Group{Center: got.Center, Term: got.Term}, err
 }
 
-func (p federationPort) View() federation.View { return p.Hub.mesh.view.Load() }
+func (p federationPort) View() federation.View                    { return p.Hub.mesh.view.Load() }
+func (p federationPort) IndexPeerMachines(idx *peercount.Index)   { p.Hub.indexPeerMachines(idx) }
+func (p federationPort) RouteMachines() []federation.RouteMachine { return p.Hub.routeMachines() }
 func (p federationPort) MeshRecord(from *federation.Link, rec *federation.Record) {
 	p.Hub.meshRecord(from, (*hubRecord)(rec))
 }
@@ -229,6 +235,7 @@ func (h *Hub) meshHandleLocked() *federation.Mesh {
 		Running:        &ms.running,
 		Ctx:            &ms.ctx,
 		Epoch:          &ms.epoch,
+		Group:          (*federation.Group)(&ms.group),
 		CommittedPeers: &ms.committedPeers,
 		PeerReadRetry:  &ms.peerReadRetry,
 		LinkSerial:     &ms.linkSerial,
@@ -1284,5 +1291,24 @@ func shortID(hubID string) string {
 func itoa(n int) string { return strconv.Itoa(n) }
 
 // Exported View boundary methods for the federation Host adapter.
+func (v *meshView) Available() bool { return v != nil }
+func (v *meshView) Name(id string) string {
+	if v != nil {
+		if vh := v.hubs[id]; vh != nil && vh.rec.Name != "" {
+			return vh.rec.Name
+		}
+	}
+	return ""
+}
+func (v *meshView) RouteHubs() []federation.RouteHub {
+	out := make([]federation.RouteHub, 0, len(v.hubs))
+	for id, vh := range v.hubs {
+		out = append(out, federation.RouteHub{
+			HubID: id, Name: vh.rec.Name, Reachable: vh.reachable, Hops: vh.hops, RTT: vh.rtt,
+			Next: vh.next, Self: id == v.self,
+		})
+	}
+	return out
+}
 func (v *meshView) Reachable(id string) bool { return v.reachable(id) }
 func (v *meshView) Next(id string) string    { return v.next(id) }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
+	"github.com/nwverse/persona/server/internal/assistant/saved"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/db/dbtest"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -24,14 +25,15 @@ import (
 // asked about and the events told.
 type rotationHost struct {
 	*timelineCacheHost
-	most   int                                // the most turns one read reaches; 0: all it is asked for
-	words  string                             // added to every reason: a model that words the same judgment anew
-	asked  []proto.UserInputItemID            // a single judgment names no turn: ""
-	prev   []string                           // the last single judgment's prev
-	prevs  map[proto.UserInputItemID][]string // each batched turn's latest prev
-	events chan struct{}
-	omit   proto.UserInputItemID // a turn the model leaves out of its answer
-	store  platform.Store        // nil: the component's own
+	most      int                                // the most turns one read reaches; 0: all it is asked for
+	words     string                             // added to every reason: a model that words the same judgment anew
+	asked     []proto.UserInputItemID            // a single judgment names no turn: ""
+	readTurns []int                              // the requested bounded read sizes
+	prev      []string                           // the last single judgment's prev
+	prevs     map[proto.UserInputItemID][]string // each batched turn's latest prev
+	events    chan struct{}
+	omit      proto.UserInputItemID // a turn the model leaves out of its answer
+	store     platform.Store        // nil: the component's own
 }
 
 func (h *rotationHost) Store() platform.Store {
@@ -39,6 +41,15 @@ func (h *rotationHost) Store() platform.Store {
 		return h.store
 	}
 	return h.Host.Store()
+}
+
+func (h *rotationHost) PendingInteractionsForSession(string, string) []proto.Interaction { return nil }
+func (h *rotationHost) OpenTaskPlansForSession(context.Context, string) []time.Time      { return nil }
+func (h *rotationHost) LoadHighlightItemMeta(context.Context, string, string, string, []proto.UserInputPosition, []saved.Star) map[string]db.ConversationItemSummary {
+	return nil
+}
+func (h *rotationHost) IsTimelineImportanceEligible(context.Context, string, string) bool {
+	return true
 }
 
 // failingMove is the database while it does not move judgments to another token, or does not find them (fail).
@@ -64,6 +75,7 @@ func (s *failingMove) EarlierTimelineTurnJudgments(ctx context.Context, want []d
 func (h *rotationHost) ConversationEvent(context.Context, string, any) { h.events <- struct{}{} }
 
 func (h *rotationHost) ReadTimelineImportanceItems(ctx context.Context, machine, session, history string, turns int, live bool) (string, []proto.Item, bool) {
+	h.readTurns = append(h.readTurns, turns)
 	if h.most > 0 {
 		turns = min(turns, h.most)
 	}

@@ -17,9 +17,10 @@ import (
 )
 
 const (
-	AccountsFeishu   = "https://accounts.feishu.cn"
-	AccountsLark     = "https://accounts.larksuite.com"
-	RegistrationPath = "/oauth/v1/app/registration"
+	AccountsFeishu     = "https://accounts.feishu.cn"
+	AccountsLark       = "https://accounts.larksuite.com"
+	LauncherLarkOffice = "https://open.larkoffice.com"
+	RegistrationPath   = "/oauth/v1/app/registration"
 
 	registrationArchetype  = "PersonalAgent"
 	registrationAuthMethod = "client_secret"
@@ -97,6 +98,20 @@ func AppConsoleURL(region, appID string) string {
 	return ResolveDomain(NormalizeRegion(region)) + "/app/" + url.PathEscape(id)
 }
 
+// MeetingLauncherURL returns the official Feishu/Lark tp=vc launcher URL used to
+// enable video-conferencing (VC) bot capability on an app without requiring calendar scopes.
+func MeetingLauncherURL(region, appID string) string {
+	id := strings.TrimSpace(appID)
+	if id == "" {
+		return ""
+	}
+	host := LauncherLarkOffice
+	if NormalizeRegion(region) == "lark" {
+		host = DomainLark
+	}
+	return host + "/page/launcher?clientID=" + url.QueryEscape(id) + "&tp=vc"
+}
+
 // PollStatus classifies the protocol result of a single registration poll.
 type PollStatus string
 
@@ -126,7 +141,8 @@ type BeginSpec struct {
 	Region            string // "feishu" or "lark" (default "feishu")
 	AppID             string // optional: add scopes to an existing app instead of creating a new one
 	EnableGroupAllMsg bool   // include unmentioned group message + include_bot triple
-	EnableMeeting     bool   // include VC meeting scopes
+	EnableMeeting     bool   // include VC meeting tenant scopes
+	EnableCalendar    bool   // explicitly opt into calendar user scopes (default false; enterprise tenants may block calendar scopes)
 }
 
 // RegisterChallenge holds the device-code challenge returned by Begin.
@@ -206,6 +222,16 @@ func ScopesForSpec(spec BeginSpec) []string {
 		scopes = append(scopes, MeetingRegisterScopes...)
 	}
 	return uniqueNonEmpty(scopes)
+}
+
+// UserScopesForSpec returns the deduplicated user scopes requested for spec.
+// Calendar readonly user scopes are requested only when EnableCalendar is explicitly true
+// so enterprise tenants blocking calendar scopes do not reject default meeting registration.
+func UserScopesForSpec(spec BeginSpec) []string {
+	if !spec.EnableCalendar {
+		return nil
+	}
+	return uniqueNonEmpty(MeetingUserRegisterScopes)
 }
 
 // Begin initiates a Feishu/Lark device-code app registration flow.
@@ -379,7 +405,7 @@ func buildVerificationURL(raw string, spec BeginSpec) (string, error) {
 		setIfAbsent(q, "clientID", appID)
 	}
 	if q.Get("addons") == "" {
-		addons, err := EncodeAddons(ScopesForSpec(spec), []string{CallbackCardAction}, appID)
+		addons, err := EncodeAddonsWithUserScopes(ScopesForSpec(spec), UserScopesForSpec(spec), []string{CallbackCardAction}, appID)
 		if err != nil {
 			return "", err
 		}
@@ -394,15 +420,29 @@ func buildVerificationURL(raw string, spec BeginSpec) (string, error) {
 // EncodeAddons encodes tenant scopes, callbacks, and optional existing app_id into
 // the Feishu registration addons query parameter: JSON -> gzip -> base64url (no padding).
 func EncodeAddons(tenantScopes, callbacks []string, appID string) (string, error) {
+	return EncodeAddonsWithUserScopes(tenantScopes, nil, callbacks, appID)
+}
+
+// EncodeAddonsWithUserScopes encodes tenant scopes, optional user scopes ("scopes.user"),
+// callbacks, and optional existing app_id into the Feishu registration addons query parameter.
+func EncodeAddonsWithUserScopes(tenantScopes, userScopes, callbacks []string, appID string) (string, error) {
 	tenantScopes = uniqueNonEmpty(tenantScopes)
+	userScopes = uniqueNonEmpty(userScopes)
 	callbacks = uniqueNonEmpty(callbacks)
 	appID = strings.TrimSpace(appID)
-	if len(tenantScopes) == 0 && len(callbacks) == 0 && appID == "" {
+	if len(tenantScopes) == 0 && len(userScopes) == 0 && len(callbacks) == 0 && appID == "" {
 		return "", nil
 	}
 	payload := make(map[string]any, 3)
-	if len(tenantScopes) > 0 {
-		payload["scopes"] = map[string][]string{"tenant": tenantScopes}
+	if len(tenantScopes) > 0 || len(userScopes) > 0 {
+		scopesObj := make(map[string][]string, 2)
+		if len(tenantScopes) > 0 {
+			scopesObj["tenant"] = tenantScopes
+		}
+		if len(userScopes) > 0 {
+			scopesObj["user"] = userScopes
+		}
+		payload["scopes"] = scopesObj
 	}
 	if len(callbacks) > 0 {
 		payload["callbacks"] = map[string][]string{"items": callbacks}

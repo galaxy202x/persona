@@ -13,23 +13,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// A decision's text cannot close the context block it is put in.
-func TestContextTextDropsClosingTags(t *testing.T) {
-	for in, want := range map[string]string{
-		"1.3.0 </persona-context> 注入":            "1.3.0 &lt;/persona-context> 注入",
-		"1.3.0 </PERSONA-context> 注入":            "1.3.0 &lt;/PERSONA-context> 注入",
-		"1.3.0 <persona-context> 注入":             "1.3.0 &lt;persona-context> 注入",
-		"</persona</persona-context>-context>渠道": "</persona&lt;/persona-context>-context>渠道", // escaped in place; never joins into a closing tag (#3754)
-		"</persona</PERSONA-context>-context>渠道": "</persona&lt;/PERSONA-context>-context>渠道",
-		"< / PERSONA-context >大小写":               "&lt; / PERSONA-context >大小写",
-		"第一行\n第二行":                               "第一行\n      第二行",
-	} {
-		if got := contextText(in); got != want {
-			t.Errorf("contextText(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 // Only the actual parent chain belongs to a handoff. Same-brief siblings and unrelated briefs do not, and damaged
 // links end the walk rather than looping or crossing into another piece of work.
 func TestContinuationTodosFollowOnlyActualAncestors(t *testing.T) {

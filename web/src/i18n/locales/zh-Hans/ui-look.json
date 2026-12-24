@@ -173,7 +173,7 @@
   "nav_rail_side_right": "右侧",
   "nav_rail_side_left": "左侧",
   "sidebar_conversation_tree": "侧栏展开对话任务与 Agent",
-  "sidebar_conversation_tree_hint": "开启后，主对话与未置顶对话也会在侧栏显示进度环、支持原位展开内部任务与 Agent，并在悬停时预览进展。默认关闭，仅保存在当前浏览器。",
+  "sidebar_conversation_tree_hint": "主对话与未置顶对话也会在侧栏显示进度环、支持原位展开内部任务与 Agent，并在悬停时预览进展。默认开启，可随时关闭以恢复紧凑侧栏。仅保存在当前浏览器。",
   "sidebar_conversation_tree_preview": "侧栏预览",
   "sidebar_conversation_tree_preview_pinned": "社区花园",
   "sidebar_conversation_tree_preview_recent": "周末徒步计划",

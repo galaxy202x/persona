@@ -337,8 +337,10 @@ describe("assistant-conversation-pins mutations and Manager scoping", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("pins and unpins active direction lead conversations optimistically with rollback on failure in orthogonal mode (#32533)", async () => {
+  it("pins active direction leads and atomically unpins+ends them optimistically with rollback on failure (#32533, #40229)", async () => {
     let failUnpin = false;
+    let unpinLeaderSnapshot: string[] | undefined;
+    let treeRefreshes = 0;
     vi.stubGlobal(
       "fetch",
       vi.fn((url: string, init?: RequestInit) => {
@@ -355,12 +357,17 @@ describe("assistant-conversation-pins mutations and Manager scoping", () => {
             conversations: [chat("main"), chat("dir-1"), chat("c1")],
           });
         }
+        if (path === "/api/v1/assistant/directions/tree") {
+          treeRefreshes++;
+          return json({ directions: [] });
+        }
         if (path === "/api/v1/assistant/conversations/dir-1/pin" && init?.method === "POST") {
           return json({ conversation_id: "dir-1", pinned: true, changed: true });
         }
         if (path === "/api/v1/assistant/conversations/dir-1/pin" && init?.method === "DELETE") {
+          unpinLeaderSnapshot = getState().assistant?.leaders;
           if (failUnpin) return json({ error: "temporary error" }, 500);
-          return json({ conversation_id: "dir-1", pinned: false, changed: true });
+          return json({ conversation_id: "dir-1", pinned: false, changed: true, ended: true });
         }
         return json({});
       }),
@@ -373,13 +380,16 @@ describe("assistant-conversation-pins mutations and Manager scoping", () => {
 
     failUnpin = true;
     await expect(setConversationPinned(chat("dir-1"), false)).rejects.toBeInstanceOf(ApiError);
-    // Rollback keeps dir-1 pinned without touching leaders.
+    // Optimistically removed leader while in flight, then rolled back on failure.
+    expect(unpinLeaderSnapshot).toEqual([]);
     expect(getState().assistant?.leaders).toEqual(["dir-1"]);
 
     failUnpin = false;
+    treeRefreshes = 0;
     await setConversationPinned(chat("dir-1"), true);
     await setConversationPinned(chat("dir-1"), false);
     expect(getState().assistant?.pinned_conversations).toEqual([]);
-    expect(getState().assistant?.leaders).toEqual(["dir-1"]);
+    expect(getState().assistant?.leaders).toEqual([]);
+    expect(treeRefreshes).toBeGreaterThanOrEqual(1);
   });
 });

@@ -107,7 +107,7 @@ fun pendingDecisionItems(
     todos: List<Todo>,
     directionTitleOf: (String) -> String? = { null },
 ): List<PendingDecisionItem> = todos.mapNotNull { todo ->
-    if (todo.isDone || todo.isCancelled) return@mapNotNull null
+    if (todo.isClosedForHistory() || todo.isCancelled) return@mapNotNull null
     if (!todo.decisionReview?.dismissalId.isNullOrEmpty()) return@mapNotNull null
     val viewAsk = todo.view?.asks?.firstOrNull { it.home == "todo" && it.kind == "decision" }
     val blockedChoice = todo.blockedDecisionChoice()

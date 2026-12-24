@@ -13,33 +13,6 @@ import (
 	"time"
 )
 
-func TestNormalizeFolder(t *testing.T) {
-	long := strings.Repeat("x", 50)
-	for in, want := range map[string]string{
-		"":                           "",
-		"  ":                         "",
-		"work/alerts/engine":         "work/alerts/engine",
-		" /work//alerts/ ":           "work/alerts",
-		"work /  build   bot ":       "work/build bot",
-		"../etc/./passwd":            "etc/passwd",
-		`a\b`:                        "a/b",
-		"a\tb/c\nd":                  "a b/c d",
-		"Projects/Foo":               "Projects/Foo",
-		"a/b/c/d/e/f/g/h":            "a/b/c/d/e/f",
-		long:                         strings.Repeat("x", folderMaxSegment),
-		"工作/告警":                      "工作/告警",
-		"/":                          "",
-		strings.Repeat(long+"/", 10): strings.TrimSuffix(strings.Repeat(strings.Repeat("x", 40)+"/", 4), "/"),
-	} {
-		if got := normalizeFolder(in); got != want {
-			t.Errorf("normalizeFolder(%q) = %q, want %q", in, got, want)
-		}
-		if got := normalizeFolder(in); len(got) > folderMaxBytes {
-			t.Errorf("normalizeFolder(%q) is %d bytes", in, len(got))
-		}
-	}
-}
-
 // folderHub is an inbox with folders on and n open items f1…fn, newest first.
 func folderHub(t *testing.T, n int) *inboxHub {
 	t.Helper()

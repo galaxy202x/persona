@@ -1775,6 +1775,7 @@ func RunDailyDerivationUnlocked(
 		res, xerr := ExtractFrameFromPosition(ctx, m, cleanRoute, pos, FrameExtractOptions{
 			PrivateKeywords: opts.PrivateKeywords,
 			Now:             nowFn,
+			Multiple:        len(candidates) >= 2,
 		})
 		if relGate != nil {
 			relGate()

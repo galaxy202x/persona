@@ -239,8 +239,8 @@ func TestAgentTransferQueuedOrdinarySignalOnlyReachesNewSupervisor(t *testing.T)
 		drainRelayTest(t, s, idle)
 	}
 	got := strings.Join(f.noticesTo("lead1"), "\n")
-	if strings.Count(got, "Transferred task") != 2 || strings.Contains(got, "Unchanged task") {
-		// The fixture has two distinct signals for each task, carried in one message.
+	if strings.Count(got, "Transferred task") != 1 || strings.Contains(got, "Unchanged task") || !strings.Contains(got, "signal=interrupted") || !strings.Contains(got, "Capacity unavailable") || !strings.Contains(got, "signal=unjudged") || !strings.Contains(got, "Needs review") {
+		// The fixture has two distinct signals for each task, grouped under one header in one message.
 		t.Fatalf("new supervisor's signals: %s", got)
 	}
 	if len(f.noticesTo("lead1")) != 1 {

@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import persona.core.contracts.Interaction
@@ -145,3 +146,11 @@ internal class ChatPageTaskHost(
 /** A Today-card button writes from data the app read; it is not the user's typed words. */
 internal suspend fun sendTodayCardMessage(sender: MessageSender, key: SessionKey, text: String, clientMessageId: String) =
     sender.send(key, text, clientMessageId, null, null, null, MessageVia.Card)
+
+/** Whether a task is routed to this session, following the task store as it changes. */
+@Composable
+internal fun isRoutedToTask(store: TasksStore, sessionId: String): Boolean {
+    val routes by store.routes.collectAsStateWithLifecycle()
+    val todos by store.todos.collectAsStateWithLifecycle()
+    return routedTask(routes, todos, sessionId) != null
+}

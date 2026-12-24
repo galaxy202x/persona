@@ -1,5 +1,7 @@
 package persona.core.domain.tasks
 
+import persona.core.contracts.Session
+import persona.core.contracts.SessionKey
 import persona.core.contracts.TaskPlan
 import persona.core.contracts.TaskPrerequisite
 import persona.core.contracts.generated.TodoWaitKind
@@ -123,7 +125,7 @@ internal fun List<TaskPrerequisite>.prerequisiteWait(): PrerequisiteWait? {
 }
 
 fun Todo.prerequisiteWait(todosById: Map<String, Todo>): PrerequisiteWait? {
-    if (isDone || isCancelled) return null
+    if (effectiveDoneAt() != null || isCancelled) return null
     prerequisites?.let { return it.prerequisiteWait() }
     if (wait?.kind?.let { it != TodoWaitKind.TodoHandoff } == true) return null
     if (unmetPrerequisiteIds(this, todosById).isEmpty()) return null
@@ -144,15 +146,26 @@ fun feedWake(wake: String?): HandoffWake = when (wake) {
  * Why a task's agent did not start: the to-do's own word, else — from a hub before it, which left the to-do open —
  * its plan's, while it has no agent. Null while it may still start.
  */
-fun startFailure(todo: Todo, plans: Map<String, TaskPlan>): String? {
-    todo.startError?.takeIf { it.isNotBlank() }?.let { return it }
+fun startFailure(
+    todo: Todo,
+    plans: Map<String, TaskPlan>,
+    sessionLookup: ((SessionKey) -> Session?)? = null,
+): String? {
+    if (todo.isCancelled || todo.isSupersededFailedStart()) return null
+    todo.startError?.takeIf { it.isNotBlank() && todo.failedToStart(sessionLookup) }?.let { return it }
     if (todo.agents.isNotEmpty() || todo.planId.isNullOrBlank()) return null
     return plans[todo.planId]?.tasks?.firstOrNull { it.todoId == todo.id }?.error?.takeIf { it.isNotBlank() }
 }
 
 /** The hub's word on the to-do, its plan's, or the Agent's own row. */
-fun whyNotStarted(todo: Todo, plans: Map<String, TaskPlan>): String? =
-    startFailure(todo, plans) ?: todo.agents.firstOrNull { !it.startError.isNullOrBlank() }?.startError
+fun whyNotStarted(
+    todo: Todo,
+    plans: Map<String, TaskPlan>,
+    sessionLookup: ((SessionKey) -> Session?)? = null,
+): String? {
+    if (todo.isCancelled || todo.isSupersededFailedStart() || todo.hasPriorAgentRound(sessionLookup)) return null
+    return startFailure(todo, plans, sessionLookup) ?: todo.agents.firstOrNull { !it.startError.isNullOrBlank() }?.startError
+}
 
 /**
  * A task's cards: one per Agent the hand-off went to, or one for the task while it has none.
@@ -167,8 +180,9 @@ fun taskHandoffs(
     hasOlderTodos: Boolean = false,
     sync: HandoffTodoSync = HandoffTodoSync(loaded),
     todosById: Map<String, Todo> = emptyMap(),
+    sessionLookup: ((SessionKey) -> Session?)? = null,
 ): List<AgentHandoff> {
-    val started = todo?.agents.orEmpty().filter { it.startError.isNullOrBlank() && it.sessionId.isNotBlank() }
+    val started = todo?.agents.orEmpty().filter { it.isPriorAgentRound(sessionLookup) }
     val shown = agentsOfThisHandoff(started)
     if (todo != null && shown.isNotEmpty()) {
         return shown.map { agent ->
@@ -185,14 +199,14 @@ fun taskHandoffs(
             )
         }
     }
-    val failure = (todo?.let { whyNotStarted(it, plans) } ?: planned?.error)?.trim()?.takeIf { it.isNotEmpty() }
+    val failure = (todo?.let { whyNotStarted(it, plans, sessionLookup) } ?: planned?.error)?.trim()?.takeIf { it.isNotEmpty() }
     val missingState = if (todo == null && planned?.todoId != null) {
         missingTodoState(planned.todoId, planned.todoWriteSeq, planned.placementWait, sync)
     } else {
         null
     }
     val gone = missingState == MissingTodoState.Gone
-    val ended = failure == null && if (todo != null) todo.doneAt != null else gone
+    val ended = failure == null && if (todo != null) todo.effectiveDoneAt(sessionLookup) != null else gone
     return listOf(
         AgentHandoff(
             key = todo?.let { "todo:${it.id}" } ?: planned?.key ?: "task",

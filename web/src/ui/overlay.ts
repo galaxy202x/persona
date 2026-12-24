@@ -139,27 +139,51 @@ function placeBand(o: { screenH: number; view?: { top: number; height: number };
 
 /** Where a menu of height `h` opens next to `anchor`, kept 8px inside the area it may use: the window below the macOS
  *  titlebar (`ceiling`), or on a phone the visible viewport (`view`: its top and height, from --kb-top / --kb-h) the
- *  soft keyboard leaves. A menu that fits in the window shows whole, moved over its anchor when neither side has room
- *  for it. `beside` (Menu on a wide screen, which holds itself to `maxHeight` and scrolls): one taller than the window,
- *  which has to scroll anyway, opens on the roomier side of its anchor, as tall as that room, where over the anchor it
- *  hid the button that opened it. */
+ *  soft keyboard leaves. A menu that fits in the window shows whole, moved over its anchor only when neither side has
+ *  room even for the five-row minimum. `beside` (Menu on a wide screen, which holds itself to `maxHeight` and scrolls):
+ *  when the whole menu cannot fit on either side of its anchor, it opens on the roomier side, as tall as that room, so it
+ *  never jumps to the top edge and covers the button and the bar above it (#40294). `maxHeight` is the caller's own
+ *  cap (e.g. 360px for the SubjectPicker): the menu stays compact and scrolls, bounded further by the room on its side. */
 export function placeMenu(
   anchor: { left: number; right: number; top: number; bottom: number },
   h: number,
-  o: { width: number; align: "left" | "right"; side: "top" | "bottom"; screenW: number; screenH: number; view?: { top: number; height: number }; ceiling?: number; gap?: number; beside?: boolean },
+  o: { width: number; align: "left" | "right"; side: "top" | "bottom"; screenW: number; screenH: number; view?: { top: number; height: number }; ceiling?: number; gap?: number; beside?: boolean; maxHeight?: number },
 ): MenuPlace {
   const width = Math.min(o.width, o.screenW - 16);
   const left = Math.max(8, Math.min(o.align === "left" ? anchor.left : anchor.right - width, o.screenW - width - 8));
   const { lo, hi, capped } = placeBand(o);
-  const maxHeight = capped ? Math.max(0, hi - lo) : undefined;
-  const fit = Math.min(h, maxHeight ?? h);
   const gap = o.gap ?? 6; // a menu at the cursor has none: it opens at the pointer
+  // The caller's cap limits how tall the menu wants to be; the room on a side and the band below bound the final cap.
+  const callerCap = o.maxHeight;
+  const effectiveH = callerCap !== undefined ? Math.min(h, callerCap) : h;
   if (o.beside && !o.view) {
     const below = hi - anchor.bottom - gap;
     const above = anchor.top - gap - lo;
-    if (h > hi - lo && Math.max(below, above) >= MENU_MIN_ROOM)
-      return below >= above ? { left, top: anchor.bottom + gap, width, maxHeight: below } : { left, top: lo, width, maxHeight: above };
+    if (o.side === "bottom" && below >= effectiveH) {
+      // The preferred side holds the menu (or its caller-capped height) whole. Keep the cap only when it binds.
+      const maxHeight = callerCap !== undefined && h > callerCap ? Math.min(callerCap, below) : undefined;
+      return { left, top: anchor.bottom + gap, width, ...(maxHeight !== undefined ? { maxHeight } : {}) };
+    }
+    if (o.side === "top" && above >= effectiveH) {
+      const maxHeight = callerCap !== undefined && h > callerCap ? Math.min(callerCap, above) : undefined;
+      return { left, top: anchor.top - effectiveH - gap, width, ...(maxHeight !== undefined ? { maxHeight } : {}) };
+    }
+    // Neither side holds the menu: pin to the roomier one and scroll inside that room. The old `h > hi - lo` test
+    // missed the band `max(below, above) < h <= hi - lo`, where the generic fallback clamped the top to `lo` and the
+    // menu covered its anchor and the bar above (#40294).
+    if (effectiveH > below && effectiveH > above && Math.max(below, above) >= MENU_MIN_ROOM) {
+      if (below >= above)
+        return { left, top: anchor.bottom + gap, width, maxHeight: callerCap !== undefined ? Math.min(callerCap, below) : below };
+      const capAbove = callerCap !== undefined ? Math.min(callerCap, above) : above;
+      // Measured from the anchor up, not from `lo`: with a smaller caller cap the menu hugs the anchor instead of
+      // hanging at the top edge.
+      return { left, top: Math.max(lo, anchor.top - gap - capAbove), width, maxHeight: capAbove };
+    }
   }
+  // The band always bounds an inline cap (the class's viewport cap is only a fallback once an inline cap exists).
+  const bandRoom = Math.max(0, hi - lo);
+  const maxHeight = callerCap !== undefined ? Math.min(callerCap, bandRoom) : capped ? bandRoom : undefined;
+  const fit = Math.min(h, maxHeight ?? h);
   let top = o.side === "bottom" ? anchor.bottom + gap : anchor.top - fit - gap;
   if (o.side === "bottom" && top + fit > hi) top = anchor.top - fit - gap;
   if (top < lo) top = lo;

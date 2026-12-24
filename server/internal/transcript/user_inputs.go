@@ -55,6 +55,9 @@ func inputGroups(items []proto.Item, excerpts func(proto.UserInputRef) bool) []i
 		}
 		g := &order[at]
 		extract := excerpts != nil && excerpts(g.position.Ref())
+		if extract && g.position.TS.IsZero() {
+			g.position.TS = it.TS
+		}
 		ignore, otherExchange := inputIndexOrigin(it)
 		g.excluded = g.excluded || ignore
 		g.otherExchange = g.otherExchange || otherExchange

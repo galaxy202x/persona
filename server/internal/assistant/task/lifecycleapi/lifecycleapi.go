@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -52,27 +51,6 @@ func OwnerReadCloseCtx(ctx context.Context, r *http.Request) context.Context {
 	return ctx
 }
 
-// LatestOwnerDecisionID returns the most recent owner-authored decision ID in rows.
-func LatestOwnerDecisionID(rows []db.TodoDecisionRow) string {
-	for i := len(rows) - 1; i >= 0; i-- {
-		if rows[i].Source == db.DecisionManual || rows[i].Source == db.DecisionCard || rows[i].Source == db.DecisionThread {
-			return rows[i].ID
-		}
-	}
-	return ""
-}
-
-// OwnerAbandonmentMatches verifies that recorded owner abandonment d still exists as an active decision in rows.
-func OwnerAbandonmentMatches(rows []db.TodoDecisionRow, d db.TodoDecisionRow) bool {
-	if d.Source == db.DecisionManual && d.SourceMachine != "" && d.SourceSession != "" && LatestOwnerDecisionID(rows) != d.ID {
-		return false
-	}
-	return slices.ContainsFunc(rows, func(current db.TodoDecisionRow) bool {
-		current.CreatedAt = current.CreatedAt.UTC()
-		return reflect.DeepEqual(current, d) && current.SupersededBy == ""
-	})
-}
-
 // DecisionMatchesFinding reports whether any active decision in rows answers a NeedsUser finding ask.
 func DecisionMatchesFinding(rows []db.TodoDecisionRow, next, headline, reason string, askedAt time.Time, byDefault bool) bool {
 	return slices.ContainsFunc(rows, func(d db.TodoDecisionRow) bool {
@@ -89,22 +67,95 @@ func DropDecisionRecorded(rows []db.TodoDecisionRow, dropID, findingID string, r
 	})
 }
 
-// FormatCloseoutBoundCriteria coalesces newly bound closeout criteria into a single feed summary.
-func FormatCloseoutBoundCriteria(notes []string, oneLine func(string) string, clip func(string, int) string) string {
-	var cleaned []string
-	for _, note := range notes {
-		if s := oneLine(note); s != "" {
-			cleaned = append(cleaned, s)
+// DecodeInvestigationFindings validates the finding count and decodes each reported finding in order.
+func DecodeInvestigationFindings(in []json.RawMessage, max int, add func(id, summary, next, source string)) error {
+	if len(in) > max {
+		return fmt.Errorf("report at most %d investigation findings", max)
+	}
+	seen := make(map[string]bool, len(in))
+	for _, raw := range in {
+		id, summary, next, source, err := taskapp.DecodeReportedFinding(raw, seen)
+		if err != nil {
+			return err
+		}
+		add(id, summary, next, source)
+	}
+	return nil
+}
+
+// ValidateFindingDropScope verifies that every dropped finding ID is valid, distinct, and present in the current report.
+func ValidateFindingDropScope(scope []string, hasCurrent func(string) bool) error {
+	if !taskapp.ValidFindingDropIDs(scope) {
+		return errors.New("drops_findings requires at most 30 distinct valid finding IDs across the options")
+	}
+	for _, id := range scope {
+		if !hasCurrent(id) {
+			return fmt.Errorf("drops_findings: %q is missing or changed in the current investigation report", id)
 		}
 	}
-	switch len(cleaned) {
-	case 0:
-		return ""
-	case 1:
-		return clip(cleaned[0], 600)
-	default:
-		return clip(fmt.Sprintf("(%d) %s", len(cleaned), strings.Join(cleaned, "; ")), 600)
+	return nil
+}
+
+// ValidateReviewedFindings enforces single wait_target and stale-report explicit-disposition rules.
+func ValidateReviewedFindings(wasStale bool, waitIDs, missing []string) error {
+	if len(waitIDs) > 1 {
+		return fmt.Errorf("at most one investigation finding may use wait_target at a time (got %s); give follow_up_todo_id, done_evidence, owner_drop_decision_id, or needs_user_todo_id for the others",
+			strings.Join(waitIDs, ", "))
 	}
+	if wasStale && len(missing) > 0 {
+		return fmt.Errorf("stale investigation findings require fresh verification via rework or an explicit disposition "+
+			"(follow_up_todo_id, done_evidence, owner_drop_decision_id, needs_user_todo_id, or wait_target) for every finding: missing %s",
+			strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// AgentReconnectWaitOpen reports whether a recently reconnected machine is still within its orphan grace window.
+func AgentReconnectWaitOpen(connected, orphanObserved, now time.Time, wait time.Duration, hasOrphan bool) bool {
+	if connected.IsZero() {
+		return false
+	}
+	return now.Sub(connected) < wait || hasOrphan && (orphanObserved.IsZero() || connected.After(orphanObserved))
+}
+
+// InvestigationTransitionError formats the localized investigation review or open-findings guard error.
+func InvestigationTransitionError(supervisor any, reviewRequired bool, missing []string) error {
+	if reviewRequired {
+		if supervisor != nil {
+			return i18n.ErrEnglish("assistant-tasks.investigation_review_required_by_supervisor", i18n.Args{"supervisor": supervisor})
+		}
+		return i18n.ErrEnglish("assistant-tasks.investigation_review_required")
+	}
+	findings := strings.Join(missing, ", ")
+	if supervisor != nil {
+		return i18n.ErrEnglish("assistant-tasks.investigation_findings_open_by_supervisor", i18n.Args{"supervisor": supervisor, "findings": findings})
+	}
+	return i18n.ErrEnglish("assistant-tasks.investigation_findings_open", i18n.Args{"findings": findings})
+}
+
+// InvestigationReviewWake formats the dedupe key and detail for a supervisor review-blocked handoff wake.
+func InvestigationReviewWake(round int, version, confirmed uint64, stale bool, verdict string) (stateKey, detail string) {
+	stateKey = fmt.Sprintf("r%d|v%d|c%d|stale=%t", round, version, confirmed, stale)
+	state := "unconfirmed"
+	if stale {
+		state = "stale"
+	}
+	detail = fmt.Sprintf(
+		"Owner tried to accept or close this task, but closure was blocked because investigation findings (version %d, confirmed %d, %s) require supervisor review. Inspect the task and call task_review(verdict=%q, findings_review=...) to confirm or dispose of every finding so the owner can proceed.",
+		version, confirmed, state, verdict,
+	)
+	return stateKey, detail
+}
+
+// CheckInvestigationWakeCooldown returns the next wake sequence and whether the wake should be suppressed by cooldown.
+func CheckInvestigationWakeCooldown(prevKey string, prevAt time.Time, prevSeq uint64, hasPrev bool, stateKey string, now time.Time, cooldown time.Duration) (uint64, bool) {
+	if !hasPrev || prevKey != stateKey {
+		return 1, false
+	}
+	if now.Sub(prevAt) < cooldown {
+		return 0, true
+	}
+	return prevSeq + 1, false
 }
 
 type silentGuardKey struct{}
@@ -316,6 +367,8 @@ func ServeDelete(
 		case isOutsidePending(err):
 			notifyBlocked(r.Context(), id, err)
 			apierr.WriteCode(w, http.StatusConflict, "outside_decision_pending", err)
+		case errors.Is(err, db.ErrCatchupInProgress):
+			apierr.WriteCode(w, http.StatusConflict, "catchup_in_progress", i18n.Err("assistant-todos.catchup_in_progress"))
 		default:
 			apierr.Write(w, http.StatusInternalServerError, err)
 		}
@@ -684,54 +737,6 @@ func ExecuteCancel(ctx context.Context, store any, id, reason string, expectedVe
 	return ExecuteCancelGuarded(ctx, store, id, reason, expectedVersion, now, readBase, nil)
 }
 
-// OwnerCancellationCard reports whether d is an authentic owner-card cancellation decision.
-func OwnerCancellationCard(d db.TodoDecisionRow, timeKeyLayout, askPrefix string, receiptKey func(time.Time) string) bool {
-	if d.Source != db.DecisionCard || d.SourceMessage == "" {
-		return false
-	}
-	if d.SourceMachine != "" || d.SourceSession != "" {
-		return d.SourceMachine != "" && d.SourceSession != ""
-	}
-	asked, err := time.Parse(timeKeyLayout, strings.TrimPrefix(d.AskID, askPrefix))
-	return err == nil && d.SourceMessage == d.AskID && d.AskID == receiptKey(asked)
-}
-
-// MatchOwnerCancellationDecision locates and verifies the active owner cancellation decision id in rows.
-func MatchOwnerCancellationDecision(
-	rows []db.TodoDecisionRow,
-	todoID, id string,
-	createdAt time.Time,
-	reopenedAt *time.Time,
-	timeKeyLayout, askPrefix string,
-	receiptKey func(time.Time) string,
-	verifiedChat func(db.TodoDecisionRow) bool,
-	matchesAsk func(db.TodoDecisionRow) bool,
-) (db.TodoDecisionRow, bool) {
-	for _, d := range rows {
-		d.CreatedAt = d.CreatedAt.UTC()
-		if d.ID != id || d.TodoID != todoID || d.SupersededBy != "" || strings.TrimSpace(d.Choice) == "" ||
-			d.CreatedAt.Before(createdAt.Truncate(time.Microsecond)) || reopenedAt != nil && d.CreatedAt.Before(reopenedAt.Truncate(time.Microsecond)) {
-			continue
-		}
-		if OwnerCancellationCard(d, timeKeyLayout, askPrefix, receiptKey) {
-			return d, true
-		}
-		if d.Source == db.DecisionManual && d.SourceMachine != "" && d.SourceSession != "" {
-			if LatestOwnerDecisionID(rows) == d.ID && verifiedChat(d) {
-				return d, true
-			}
-			continue
-		}
-		if d.Source != db.DecisionManual || d.SourceMachine != "" || d.SourceSession != "" {
-			continue
-		}
-		if strings.HasPrefix(d.SourceMessage, "inline-answer:") || matchesAsk(d) {
-			return d, true
-		}
-	}
-	return db.TodoDecisionRow{}, false
-}
-
 // WrapCancelDecisionGuard builds the transactional cancel guard callback that skips already-terminal rows
 // and binds the locked in-transaction decision list to ctx before running check with the locked row and supervision.
 func WrapCancelDecisionGuard(id string, check func(context.Context, db.TodoRow, *db.TodoSupervisionRow) error) func(context.Context, db.TodoRow, *db.TodoSupervisionRow, []db.TodoDecisionRow) error {
@@ -904,6 +909,8 @@ func WriteCancelError(w http.ResponseWriter, r *http.Request, err error) {
 		apierr.Write(w, http.StatusConflict, err)
 	case IsInvestigationGuardError(err):
 		apierr.WriteCode(w, http.StatusConflict, "outside_decision_pending", err)
+	case errors.Is(err, db.ErrCatchupInProgress):
+		apierr.WriteCode(w, http.StatusConflict, "catchup_in_progress", i18n.Err("assistant-todos.catchup_in_progress"))
 	case errors.Is(err, db.ErrTodoWorkspaceReclaiming):
 		apierr.WriteCode(w, http.StatusConflict, "todo_workspace_reclaiming", i18n.Err("http-status.conflict"))
 	case errors.Is(err, db.ErrTodoStateConflict):
@@ -932,6 +939,8 @@ func WriteEditCommonError(w http.ResponseWriter, r *http.Request, err error) boo
 		routes.WriteTaskItemNotFound(w, r)
 	case errors.Is(err, db.ErrConcernUnreported):
 		apierr.Write(w, http.StatusConflict, err)
+	case errors.Is(err, db.ErrCatchupInProgress):
+		apierr.WriteCode(w, http.StatusConflict, "catchup_in_progress", i18n.Err("assistant-todos.catchup_in_progress"))
 	case errors.Is(err, db.ErrTodoWorkspaceReclaiming):
 		apierr.WriteCode(w, http.StatusConflict, "todo_workspace_reclaiming", i18n.Err("http-status.conflict"))
 	case errors.Is(err, db.ErrInvalidExpectedVersion), errors.Is(err, db.ErrInvalidTodoWaitingKind),

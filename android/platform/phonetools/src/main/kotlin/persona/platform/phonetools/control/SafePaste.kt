@@ -14,7 +14,7 @@ internal object SafePaste {
 
     /** System Paste menu labels across the languages the app ships in. */
     private val pasteMenuLabels = listOf(
-        "paste", "粘贴", "貼上", "贴上", "ペースト", "貼り付け",
+        "paste", "粘贴", "貼上", "贴上", "ペースト", "貼り付け", // i18n-ignore: system Paste menu labels to match, not shown
     )
 
     fun validHash(value: String?): Boolean =
@@ -72,8 +72,8 @@ internal object SafePaste {
         if (label.isEmpty()) return false
         if (pasteMenuLabels.any { label == it }) return true
         if (pasteWordRe.containsMatchIn(label) && label.length <= 40) return true
-        val cjk = listOf("粘贴", "貼上", "贴上", "ペースト", "貼り付け")
-        return cjk.any { label.startsWith(it) && label.length <= it.length + 8 && !label.contains("板") }
+        val cjk = listOf("粘贴", "貼上", "贴上", "ペースト", "貼り付け") // i18n-ignore: system Paste menu labels to match, not shown
+        return cjk.any { label.startsWith(it) && label.length <= it.length + 8 && !label.contains("板") } // i18n-ignore: system Paste menu labels to match, not shown
     }
 
     /** True when an accessibility node is the system "Paste" menu action. */

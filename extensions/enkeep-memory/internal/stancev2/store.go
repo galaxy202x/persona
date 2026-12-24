@@ -1976,7 +1976,10 @@ func ApplyUnitsUnlocked(
 		}
 
 		rep.UnitsAttempted++
-		xres, xerr := ExtractUnit(ctx, m, cleanRoute, u, opts.PrivateKeywords...)
+		xres, xerr := ExtractUnitWithOptions(ctx, m, cleanRoute, u, ExtractUnitOptions{
+			PrivateKeywords: opts.PrivateKeywords,
+			Multiple:        len(ranked) >= 2,
+		})
 		if releaseGate != nil {
 			releaseGate()
 		}
@@ -2031,7 +2034,8 @@ func ApplyUnitsUnlocked(
 				}
 				linkGateRel = rel
 			}
-			lres, lerr := LinkEvent(ctx, m, cleanRoute, ev, currentPositions)
+			linkMultiple := len(ranked) >= 2 || len(xres.Events) >= 2
+			lres, lerr := LinkEvent(ctx, m, cleanRoute, ev, currentPositions, linkMultiple)
 			if linkGateRel != nil {
 				linkGateRel()
 			}

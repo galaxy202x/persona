@@ -358,6 +358,9 @@ func evaluatePersonaSettingsCard(ix proto.Interaction, tainted bool) GateDecisio
 			if settings.BatchConflictGroup(strings.ToLower(key)) == settings.ParkWatchAutoApproveKey {
 				return "", "park_watch_auto_approve_owner_approval_required"
 			}
+			if strings.EqualFold(key, settings.OutboundUserConfirmKey) {
+				return "", "outbound_user_confirm_owner_approval_required"
+			}
 		}
 		if strings.EqualFold(key, settings.OrchestrationPolicyKey) {
 			val := bytes.TrimSpace(it.Value)
@@ -439,6 +442,9 @@ func evaluatePersonaSettingsCard(ix proto.Interaction, tainted bool) GateDecisio
 //   - DecisionInPerson (including password-manager / keychain / secure_text_field device control)
 //   - Privacy-space cross-boundary confirmation (privacyConfirmOutbound, asked as EvaluatePreparedCard asks it)
 //   - Sensitive settings keys and orchestration_policy self-escalation to autonomous
+//
+// A gated command that sends as the owner is held too, unless the owner turned settings.OutboundUserConfirmKey off and
+// the command is one message the card shows in full (isPreviewedUserMessageSend).
 func EvaluateAgentCard(
 	caller TrustDecision,
 	ix proto.Interaction,
@@ -470,7 +476,7 @@ func EvaluateAgentCard(
 			return denyGate(reason)
 		}
 	}
-	if isGatedCommandUserMessageSend(ix) {
+	if isGatedCommandUserMessageSend(ix) && !(caller.userSends && isPreviewedUserMessageSend(ix)) {
 		return denyGate("outbound_user_identity_owner_approval_required")
 	}
 	if ix.Kind == proto.IxPlan {

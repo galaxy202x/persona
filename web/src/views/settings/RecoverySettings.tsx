@@ -19,7 +19,7 @@ type BundleChecks = { revision: string; inspect?: RecoveryCheck; verify?: Recove
 export function RecoveryEntry({ onOpen }: { onOpen?: () => void }) {
   if (!onOpen) return null;
   return (
-    <Group title={t("settings-recovery.title")} anchor="hub-recovery" footer={t("settings-recovery.entry_footer")}>
+    <Group title={t("settings-recovery.title")} anchor="hub-recovery" footer={t("settings-recovery.entry_footer")} collapsible>
       <Row label={t("settings-recovery.title")} hint={t("settings-recovery.entry_hint")} icon="info" wrapHint onClick={onOpen} />
     </Group>
   );

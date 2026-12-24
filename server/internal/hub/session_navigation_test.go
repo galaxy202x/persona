@@ -80,11 +80,11 @@ func TestSessionNavigationPreviewsAndTargetWindowWire(t *testing.T) {
 		switch method {
 		case proto.MethodSessionInputPreviews:
 			var p proto.InputPreviewRequest
-			want := proto.InputPreviewRequest{SessionID: "s1", History: "h", Positions: []proto.UserInputRef{{ID: id, Seq: 40}, {ID: "gone#0", Seq: 73}}}
+			want := proto.InputPreviewRequest{SessionID: "s1", History: "h", Positions: []proto.UserInputRef{{ID: id, Seq: 40}, {ID: "unknown#0", Seq: 50}, {ID: "gone#0", Seq: 73}}}
 			if json.Unmarshal(params, &p) != nil || !reflect.DeepEqual(p, want) {
 				t.Errorf("preview params: %s", params)
 			}
-			return json.RawMessage(`{"history":"h","inputs":[{"id":"segment:second:question#0","seq":40,"preview":"Question","answer":"Reply","attachments":2,"text":"unused"}],"items":[{"text":"unused"}]}`), nil
+			return json.RawMessage(`{"history":"h","inputs":[{"id":"segment:second:question#0","seq":40,"ts":"2026-03-03T14:02:00Z","preview":"Question","answer":"Reply","attachments":2,"text":"unused"},{"id":"unknown#0","seq":50,"preview":"Next"}],"items":[{"text":"unused"}]}`), nil
 		case proto.MethodSessionItemsWindow:
 			var p proto.ItemsWindowRequest
 			if json.Unmarshal(params, &p) != nil || p != (proto.ItemsWindowRequest{SessionID: "s1", FromSeq: 38, ThroughSeq: 42, History: "h"}) {
@@ -97,8 +97,8 @@ func TestSessionNavigationPreviewsAndTargetWindowWire(t *testing.T) {
 			return nil, nil
 		}
 	})
-	w := navItemsRequest(t, m, "preview="+url.QueryEscape("40:"+id)+"&preview=73:gone%230&history=h")
-	want := `{"inputs":[{"id":"segment:second:question#0","seq":40,"preview":"Question","answer":"Reply","attachments":2}],"history":"h"}`
+	w := navItemsRequest(t, m, "preview="+url.QueryEscape("40:"+id)+"&preview=50:unknown%230&preview=73:gone%230&history=h")
+	want := `{"inputs":[{"id":"segment:second:question#0","seq":40,"ts":"2026-03-03T14:02:00Z","preview":"Question","answer":"Reply","attachments":2},{"id":"unknown#0","seq":50,"preview":"Next"}],"history":"h"}`
 	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != want || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("got %d %s, want %s", w.Code, w.Body, want)
 	}

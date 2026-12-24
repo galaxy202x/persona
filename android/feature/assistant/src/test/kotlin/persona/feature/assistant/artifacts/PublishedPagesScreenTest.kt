@@ -636,7 +636,7 @@ class PublishedPagesScreenTest {
         rule.setContent {
             val (tag, locale, dark) = active
             val baseCtx = LocalContext.current
-            val cfg = Configuration(baseCtx.resources.configuration).apply { setLocale(locale) }
+            val cfg = Configuration(LocalConfiguration.current).apply { setLocale(locale) }
             val localizedCtx = baseCtx.createConfigurationContext(cfg)
             key(mode, tag, dark) {
                 CompositionLocalProvider(
@@ -815,7 +815,7 @@ class PublishedPagesScreenTest {
         rule.setContent {
             val (tag, locale, dark) = active
             val baseCtx = LocalContext.current
-            val cfg = Configuration(baseCtx.resources.configuration).apply { setLocale(locale) }
+            val cfg = Configuration(LocalConfiguration.current).apply { setLocale(locale) }
             val localizedCtx = baseCtx.createConfigurationContext(cfg)
             key(tag, dark) {
                 CompositionLocalProvider(
@@ -1193,7 +1193,7 @@ class PublishedPagesScreenTest {
 
         rule.setContent {
             val baseCtx = LocalContext.current
-            val zhCfg = Configuration(baseCtx.resources.configuration).apply { setLocale(Locale.SIMPLIFIED_CHINESE) }
+            val zhCfg = Configuration(LocalConfiguration.current).apply { setLocale(Locale.SIMPLIFIED_CHINESE) }
             val zhCtx = baseCtx.createConfigurationContext(zhCfg)
             CompositionLocalProvider(
                 LocalContext provides zhCtx,
@@ -1357,7 +1357,7 @@ class PublishedPagesScreenTest {
         rule.setContent {
             val v = active
             val baseCtx = LocalContext.current
-            val cfg = Configuration(baseCtx.resources.configuration).apply { setLocale(v.locale) }
+            val cfg = Configuration(LocalConfiguration.current).apply { setLocale(v.locale) }
             val localizedCtx = baseCtx.createConfigurationContext(cfg)
             key(v.name) {
                 CompositionLocalProvider(

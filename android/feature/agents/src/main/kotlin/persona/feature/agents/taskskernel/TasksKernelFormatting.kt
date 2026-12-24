@@ -78,6 +78,18 @@ object TasksKernelFormat {
     fun isTerminal(phase: CoreTaskPhase): Boolean =
         phase == CoreTaskPhase.Done || phase == CoreTaskPhase.Cancelled
 
+    fun effectivePhase(row: TaskSummary): CoreTaskPhase = when {
+        row.phase == CoreTaskPhase.Cancelled -> CoreTaskPhase.Cancelled
+        row.failedStartSuperseded == true -> CoreTaskPhase.Done
+        else -> row.phase
+    }
+
+    fun isTerminal(row: TaskSummary): Boolean = isTerminal(effectivePhase(row))
+
+    fun phaseStatus(row: TaskSummary): Status = phaseStatus(effectivePhase(row))
+
+    fun phaseIcon(row: TaskSummary): PhIcon = phaseIcon(effectivePhase(row))
+
     fun phaseStatus(phase: CoreTaskPhase): Status = when (phase) {
         CoreTaskPhase.NeedsYou -> Status.NeedsYou
         CoreTaskPhase.Working -> Status.Working
@@ -138,15 +150,18 @@ object TasksKernelFormat {
 
     /** Status pill text for a Core Task row: prefers specific idle reason or needs kind when present, otherwise phase label. */
     fun statusText(row: TaskSummary): UiText {
-        if (row.phase == CoreTaskPhase.Idle) {
-            val idleRes = row.idle?.reason?.let(::idleReasonLabelRes)
-            if (idleRes != null) return UiText.Res(idleRes)
+        when (effectivePhase(row)) {
+            CoreTaskPhase.Idle -> {
+                val idleRes = row.idle?.reason?.let(::idleReasonLabelRes)
+                if (idleRes != null) return UiText.Res(idleRes)
+            }
+            CoreTaskPhase.NeedsYou -> {
+                val needsRes = row.needs?.kind?.let(::needsKindLabelRes)
+                if (needsRes != null) return UiText.Res(needsRes)
+            }
+            else -> Unit
         }
-        if (row.phase == CoreTaskPhase.NeedsYou) {
-            val needsRes = row.needs?.kind?.let(::needsKindLabelRes)
-            if (needsRes != null) return UiText.Res(needsRes)
-        }
-        return UiText.Res(phaseLabelRes(row.phase))
+        return UiText.Res(phaseLabelRes(effectivePhase(row)))
     }
 
     /** Direction or project label for a Core Task row: prefers [TaskSummary.effectiveDirectionName], falls back to [TaskSummary.project]. */
@@ -156,7 +171,7 @@ object TasksKernelFormat {
 
     /** Phase-relevant activity timestamp for a Core Task row, falling back to [TaskSummary.updatedAt] on older managers or missing timestamps. */
     fun activityTimestamp(row: TaskSummary): String {
-        val preferred = when (row.phase) {
+        val preferred = when (effectivePhase(row)) {
             CoreTaskPhase.Cancelled -> row.cancelledAt?.trim()?.takeIf(String::isNotEmpty)
                 ?: row.doneAt?.trim()?.takeIf(String::isNotEmpty)
             CoreTaskPhase.Done -> row.doneAt?.trim()?.takeIf(String::isNotEmpty)
@@ -249,9 +264,9 @@ object TasksKernelFormat {
         val words = query.trim().lowercase(Locale.ROOT)
         val seen = excluding.toMutableSet()
         val local = loaded.filter { row ->
-            !isTerminal(row.phase) && (words.isEmpty() || row.title.raw.lowercase(Locale.ROOT).contains(words))
+            !isTerminal(row) && (words.isEmpty() || row.title.raw.lowercase(Locale.ROOT).contains(words))
         }
-        val remote = found.filterNot { isTerminal(it.phase) }
+        val remote = found.filterNot { isTerminal(it) }
         return (local + remote).filter { seen.add(it.id) }.take(limit)
     }
 

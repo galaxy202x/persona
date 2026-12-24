@@ -52,7 +52,6 @@ import {
   setupKey, setupTime, type RecentCard, type RecentSetup,
 } from "../../lib/recent-setups";
 import { navigate } from "../../lib/router";
-import { useStagedNewAgentLab } from "../../lib/staged-new-agent-lab";
 import { effortTitle, modeTitle, permissionModes } from "../../lib/session-actions";
 import { readModels } from "../../lib/session-models";
 import { startSpeedOptions, startSpeedTier } from "../../lib/session-speed";
@@ -130,11 +129,6 @@ export interface StagedNewAgentPageProps {
 }
 
 export function StagedNewAgentRoute(props: StagedNewAgentPageProps) {
-  const enabled = useStagedNewAgentLab();
-  useEffect(() => {
-    if (!enabled) navigate({ name: "agent-list" }, true);
-  }, [enabled]);
-  if (!enabled) return null;
   return <StagedNewAgentPage {...props} />;
 }
 

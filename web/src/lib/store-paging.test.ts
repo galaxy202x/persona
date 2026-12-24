@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { boundedCounts, useCounts } from "./sessions";
-import { applyCompleteSessions, connect, getSession, getState, patchAssistant, rememberSessionRow, reset, upsertSession } from "./store";
+import { applyCompleteSessions, connect, getSession, getState, patchAssistant, putTodo, refreshTodos, rememberSessionRow, reset, taskSessionLookup, upsertSession } from "./store";
 import { archiveAgent, appArchiveDeps } from "./agent-archives";
 import { runtimeAgents, runtimeSessions } from "./runtime-list";
 import { isWaiting } from "./agent-groups";
@@ -464,5 +464,118 @@ describe("archive failure rollback with negotiated lists", () => {
     const reconciled = getState().assistant?.conversations.find((c) => c.session_id === "conv-1");
     expect(reconciled?.background).toBeUndefined();
     expect(reconciled?.background_working).toBeUndefined();
+  });
+
+  it("links narrow Core task agents from runtimeAgents, refreshes taskRows on baseline, and retries empty exact lookups", async () => {
+    const agentOnlyRow = session("agent-deep", {
+      state: "working",
+      status: "working",
+      rev: 3,
+      updated_at: "2026-01-01T00:10:00Z",
+      todo: { id: "t_deep", title: "Deep task" },
+    });
+    const baselineTaskRow = session("s_base", {
+      state: "working",
+      status: "working",
+      rev: 2,
+      updated_at: "2026-01-01T00:05:00Z",
+    });
+    let lateLookupCount = 0;
+    let lateReady = false;
+    const lateAgent = session("s_late", {
+      state: "working",
+      status: "working",
+      rev: 1,
+      updated_at: "2026-01-01T00:12:00Z",
+    });
+
+    vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+      const url = new URL(path, "http://demo");
+      requests.push(url);
+      if (url.pathname === "/api/v1/sessions") {
+        if (url.searchParams.has("counts")) {
+          return Response.json({
+            total: 100, machine: { demo: 100 }, project: { "/demo": 100 }, group: {},
+            state: { needs_you: 0, working: 2, unread: 0 }, revision: "r1",
+          } satisfies Partial<ListCounts> as ListCounts);
+        }
+        if (url.searchParams.get("session_id") === "s_late") {
+          lateLookupCount++;
+          // Empty while session is not listed yet; returns the row once it appears.
+          return Response.json({ sessions: lateReady ? [lateAgent] : [] });
+        }
+        if (url.searchParams.get("agents_only") === "1") {
+          if (url.searchParams.has("since")) {
+            return Response.json({
+              sessions: [{ ...agentOnlyRow, rev: 4, state: "unread", status: "done", updated_at: "2026-01-01T00:15:00Z" }],
+              remove: [], total: 100, has_more: false, revision: "r2",
+            });
+          }
+          return Response.json({ sessions: [agentOnlyRow], remove: [], total: 100, has_more: false, revision: "r1" });
+        }
+        if (url.searchParams.has("since")) {
+          return Response.json({ sessions: [], remove: [], total: 100, has_more: false, revision: "r2" });
+        }
+        return Response.json({ sessions: [baselineTaskRow], remove: [], total: 100, has_more: false, revision: "r1" });
+      }
+      if (url.pathname === "/api/v1/todos") {
+        return Response.json({
+          todos: [
+            { id: "t_deep", title: "Deep task", created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", phase: "working" },
+            {
+              id: "t_base", title: "Baseline task", created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
+              agents: [{ machine_id: "demo", session_id: "s_base", linked_at: "2026-01-01T00:00:00Z" }],
+            },
+            {
+              id: "t_late", title: "Late task", created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
+              agents: [{ machine_id: "demo", session_id: "s_late", linked_at: "2026-01-01T00:00:00Z" }],
+            },
+          ],
+        });
+      }
+      return Response.json({});
+    }));
+
+    putTodo({
+      id: "t_deep", title: "Deep task", created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", phase: "working",
+    }, true);
+    putTodo({
+      id: "t_base", title: "Baseline task", created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
+      agents: [{ machine_id: "demo", session_id: "s_base", linked_at: "2026-01-01T00:00:00Z" }],
+    }, true);
+    putTodo({
+      id: "t_late", title: "Late task", created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
+      agents: [{ machine_id: "demo", session_id: "s_late", linked_at: "2026-01-01T00:00:00Z" }],
+    }, true);
+
+    hello(["sessions_list", "sessions_lookup", "sessions_hierarchy", "sessions_agents_only"]);
+    await settle();
+
+    // 1. runtimeAgents links narrow task t_deep and exposes its session in taskSessionLookup.
+    const deepTodo = getState().todos.find((x) => x.id === "t_deep");
+    expect(deepTodo?.agents?.map((a) => a.session_id)).toEqual(["agent-deep"]);
+    expect(taskSessionLookup(getState())("demo", "agent-deep")?.state).toBe("working");
+
+    // 2. runtimeSessions baseline populated taskRows for open task t_base.
+    const baseKey = JSON.stringify(["demo", "s_base"]);
+    expect(getState().taskRows[baseKey]?.session_id).toBe("s_base");
+
+    // 3. Initial exact lookup(s) for s_late returned empty, so it was not permanently blacklisted.
+    const lookupsBeforeReady = lateLookupCount;
+    expect(lookupsBeforeReady).toBeGreaterThanOrEqual(1);
+    expect(taskSessionLookup(getState())("demo", "s_late")).toBeUndefined();
+
+    // Once the session appears on the hub, the next todo refresh retries the lookup and populates taskRows.
+    lateReady = true;
+    await refreshTodos({ invalidate: true });
+    await settle();
+    expect(lateLookupCount).toBeGreaterThan(lookupsBeforeReady);
+    expect(taskSessionLookup(getState())("demo", "s_late")?.state).toBe("working");
+
+    // 4. runtimeAgents delta updates both agentSummaries and taskRows.
+    Socket.last.push({ type: "sessions_list", revision: "r2" });
+    await settleThrottled();
+    expect(taskSessionLookup(getState())("demo", "agent-deep")?.state).toBe("unread");
+    expect(getState().taskRows[JSON.stringify(["demo", "agent-deep"])]?.state).toBe("unread");
   });
 });

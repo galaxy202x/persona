@@ -311,6 +311,27 @@ describe("Agent 没开起来的任务 (#1077 / #1142)", () => {
     })).toBe(true);
   });
 
+  it("recognizes a legacy needs_you initial failure only without prior-round evidence", () => {
+    const initial: Todo = { ...failed, phase: "needs_you" };
+    expect(failedToStart(initial)).toBe(true);
+    expect(todoStatus(initial)).toBe("failed");
+    expect(failedToStart({ ...initial, needs: { kind: "retry" } })).toBe(true);
+    expect(failedToStart({
+      ...initial,
+      agents: [{ machine_id: "box", session_id: "dismissed-round", linked_at: "2026-11-04T10:00:00Z", dismissed_at: "2026-11-04T10:01:00Z" }],
+    })).toBe(true);
+    expect(failedToStart({ ...initial, needs: { kind: "question" } })).toBe(false);
+    expect(failedToStart({ ...initial, failed_start_superseded: true })).toBe(false);
+    expect(failedToStart({
+      ...initial,
+      agents: [{ machine_id: "box", session_id: "round-1", linked_at: "2026-11-04T10:00:00Z" }],
+    })).toBe(false);
+    expect(failedToStart({
+      ...initial,
+      view: { phase: "ready", section: "just_finished", reason: "finished_unseen", rank: 0 },
+    })).toBe(false);
+  });
+
   it("排在在做的前面，不跟已完成一起沉底（#4896）", () => {
     const open: Todo = { id: "t1", title: "在做", created_at: "2026-11-04T09:00:00Z", updated_at: "2026-11-04T09:00:00Z", agents: [] };
     const done: Todo = { ...open, id: "t2", done_at: "2026-11-04T09:30:00Z" };

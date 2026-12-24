@@ -20,21 +20,9 @@ const (
 	updateFromBuild  = updateprogram.UpdateFromBuild
 )
 
-// updateSource is the effective release source and where it came from. Resolution lives in updateprogram; the root
-// keeps its lowercase fields for the channel selection and private-network tests.
-type updateSource struct {
-	url  string // where latest.json is, without a trailing slash; "" nowhere
-	from string // updateFromConfig or updateFromBuild; "" with no url
-	// proxy is update.proxy; nil: the environment's (HTTPS_PROXY…), as before there was a setting.
-	proxy *url.URL
-	// urlErr: update.url does not read, and there is no source (not the build's either: it is the one replaced).
-	// proxyErr: update.proxy does not read, and every check and download fails with it rather than going around it.
-	urlErr, proxyErr error
-}
-
-func (s updateSource) program() updateprogram.Source {
-	return updateprogram.Source{URL: s.url, From: s.from, Proxy: s.proxy, URLErr: s.urlErr, ProxyErr: s.proxyErr}
-}
+// updateSource is the effective release source and where it came from. Resolution and fields live in updateprogram;
+// the root keeps this short alias for its channel selection and tests.
+type updateSource = updateprogram.Source
 
 // updateSource is read again at every use: the tests give the hub its build after it was made.
 func (h *Hub) updateSource() updateSource {
@@ -46,12 +34,11 @@ func (h *Hub) updateSource() updateSource {
 	if h.cfg != nil {
 		in.ConfiguredURL, in.ConfiguredProxy = h.cfg.Update.URL, h.cfg.Update.Proxy
 	}
-	s := updateprogram.ResolveSource(in)
-	return updateSource{url: s.URL, from: s.From, proxy: s.Proxy, urlErr: s.URLErr, proxyErr: s.ProxyErr}
+	return updateprogram.ResolveSource(in)
 }
 
 // updateURL is where this hub looks for releases, or empty when there is no source.
-func (h *Hub) updateURL() string { return h.updateSource().url }
+func (h *Hub) updateURL() string { return h.updateSource().URL }
 
 // selfUpdates is Build.SelfUpdates with the update source hub.json may give.
 func (h *Hub) selfUpdates() bool {
@@ -63,10 +50,10 @@ func (h *Hub) selfUpdates() bool {
 // proxyFor is the update client's Proxy: update.proxy for every request; one that does not read fails the request;
 // none, the environment's as before.
 func (u *updater) proxyFor(r *http.Request) (*url.URL, error) {
-	return updateprogram.ProxyFor(u.h.updateSource().program(), r)
+	return updateprogram.ProxyFor(u.h.updateSource(), r)
 }
 
 // logSource says at the start what hub.json's update section changes, and what in it does not read.
 func (u *updater) logSource() {
-	updateprogram.LogSource(u.h.updateSource().program(), u.h.logf)
+	updateprogram.LogSource(u.h.updateSource(), u.h.logf)
 }

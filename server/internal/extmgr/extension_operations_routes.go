@@ -56,7 +56,7 @@ func (h *Manager) writeOp(w http.ResponseWriter, op *extOp) {
 }
 
 // operationRoutes list, show, retry and cancel the operations. Who may is who may start them: a full-rights device
-// for a market's extension, the owner over loopback for everything.
+// for a market's install/upgrade or a removable installed package's uninstall, the owner over loopback for everything.
 func (h *Manager) operationRoutes(api *http.ServeMux) {
 	may := func(r *http.Request, op *extOp) bool {
 		return h.fromThisMachine(r) || (principalOf(r.Context()).Role == roleFull && (op == nil || op.ofMarket))

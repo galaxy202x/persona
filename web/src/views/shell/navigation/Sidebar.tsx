@@ -572,7 +572,12 @@ function SidebarDefault({ route, onSearch, onNewAgent, onNavigate, workspaceActi
   const visibleDirectionIds = (showDirectionsSubsection ? directions : showPinnedChatsSubsection ? externalDirections : []).map((d) => d.id);
   const leaderTotal = visibleSectionCounts(counts, visibleDirectionIds, visibleChatIds);
   const homes = sidebarHomes(directionTree, conversationNodes, new Set([...visibleDirectionIds, ...visibleChatIds]), assistant?.background_supervisor);
-  const mainCounts = mainDirectionCounts(secretary, mainWaiting, homes);
+  const rawMainCounts = mainDirectionCounts(secretary, mainWaiting, homes);
+  const mainCounts = useMemo(
+    () => rawMainCounts,
+    // Keep reference identity across unrelated session pushes so memoized PersonaRow skips redundant renders.
+    [rawMainCounts.running, rawMainCounts.needs_you, rawMainCounts.user_check, rawMainCounts.starting],
+  );
   if (allChats && (personaFolded || (hasRecentGroup && recentFolded) || !convPlacement.showViewAll)) setAllChats(null);
   const { nav, track, reg, hover, hoverOver, highlight } = useSidebarGlide(activeKey, { request: locate.request, onSettled: locate.markRevealed, opening });
   const historyRef = useMemo(() => reg("history"), [reg]);

@@ -270,6 +270,9 @@ func WriteTodoStateTx(ctx context.Context, tx pgx.Tx, prior TodoStateRow, next T
 		next.WaitActor, next.CanWait, next.WaitSource, next.WaitReference, next.Wake, next.WakeAt,
 		next.ReopenEpoch, next.RunEpoch, legacy.DoneAt, legacy.DoneBy, legacy.DoneReason, legacy.StartError,
 		legacy.SomedayUntil, legacy.SeenAt, legacy.ReopenedAt, legacy.AutoSeenUndone, legacy.UpdatedAt)
+	if err == nil {
+		err = trackTodoWriteTx(ctx, tx, prior.id)
+	}
 	if err != nil {
 		return err
 	}

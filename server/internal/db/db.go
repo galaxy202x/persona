@@ -84,6 +84,9 @@ type DB struct {
 	reconcileDecisionDial reconcileDecisionDialFunc
 	// nowFn overrides Go's time.Now() for clock-skew tests (nil in production).
 	nowFn func() time.Time
+	// projectTodoNotesKey is the notes HMAC key of project-todo evidence (project_todo_admin.go); nil: none, and
+	// whatever needs a notes HMAC fails closed rather than falling back to a public digest.
+	projectTodoNotesKey atomic.Pointer[[]byte]
 }
 
 // QueryRow runs one ordinary read on the existing pool. It carries no manager-owned types.

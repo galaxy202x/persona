@@ -43,7 +43,19 @@ func (s *Service) seedFleetSessionViews(ctx context.Context) {
 	r := &s.fleet.rep
 	r.mu.RLock()
 	ready := r.got || r.seedComplete
+	needTodos := !r.got && r.links == nil && r.completed == nil && r.quiet == nil && r.originWork == nil
 	r.mu.RUnlock()
+	if needTodos {
+		if err := s.ensureTodosLoaded(ctx); err == nil {
+			if report := s.loadedTodoReport(); report != nil {
+				r.mu.Lock()
+				if !r.got {
+					r.links, r.completed, r.quiet, r.originWork, _ = fleetinventory.SeedTodoLinks(report, r.links, r.completed, r.quiet, r.originWork)
+				}
+				r.mu.Unlock()
+			}
+		}
+	}
 	if ready {
 		return
 	}
@@ -96,24 +108,13 @@ func (s *Service) fleetKeepSnapshot(snap Snapshot) func() {
 		r.sessions, r.got = views, !snap.Partial
 	}
 	if w := snap.Work; w != nil {
-		r.work = make(map[[2]string]proto.WorkState, len(w.Sessions))
-		for _, sw := range w.Sessions {
-			r.work[[2]string{sw.MachineID, sw.SessionID}] = sw.Work
-		}
-		r.workOn = w.On
+		r.work, r.workOn = fleetinventory.IndexWorkSnapshot(w)
 	}
 	if t := snap.Todos; t != nil {
 		r.links, r.completed, r.quiet, r.originWork = fleetinventory.IndexTodoSnapshot(t)
 	}
 	if c := snap.Channels; c != nil {
-		r.marks = make(map[[2]string][]string, len(c.Marks))
-		for _, m := range c.Marks {
-			r.marks[[2]string{m.MachineID, m.SessionID}] = m.Channels
-		}
-		r.turns = make(map[[2]string]time.Time, len(c.Turns))
-		for _, t := range c.Turns {
-			r.turns[[2]string{t.MachineID, t.SessionID}] = t.Answered
-		}
+		r.marks, r.turns = fleetinventory.IndexChannelSnapshot(c)
 	}
 	if snap.Tasks != nil {
 		r.tasks = snap.Tasks
@@ -122,10 +123,7 @@ func (s *Service) fleetKeepSnapshot(snap Snapshot) func() {
 		r.profile = snap.Profile
 	}
 	if in := snap.Inbox; in != nil {
-		r.inbox = map[string]bool{}
-		for _, a := range in.Agents {
-			r.inbox[a.SessionID] = true
-		}
+		r.inbox = fleetinventory.IndexInboxAgents(in)
 	}
 	add := func(mid string) {
 		if !slices.Contains(changed, mid) {

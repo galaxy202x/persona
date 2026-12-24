@@ -190,8 +190,8 @@ export function ConversationGroupEditor(p: ConversationGroupEditorProps) {
       role="dialog"
       aria-label={t(editing ? "conversation-groups.edit_title" : "conversation-groups.new_title")}
       data-conversation-group-editor={p.mode}
-      className="fixed z-50 flex flex-col gap-2 rounded-card bg-surface p-2 shadow-overlay"
-      style={{ left: place?.left ?? -9999, top: place?.top ?? 0, width: place?.width ?? WIDTH, animation: "pop-in 160ms var(--ease-spring) both" }}
+      className="fixed z-50 flex max-h-[calc(100dvh-(--spacing(4)))] flex-col gap-2 overflow-y-auto rounded-card bg-surface p-2 shadow-overlay"
+      style={{ left: place?.left ?? -9999, top: place?.top ?? 0, width: place?.width ?? WIDTH, maxHeight: place?.maxHeight, animation: "pop-in 160ms var(--ease-spring) both" }}
     >
       {field}
       {suggestions}

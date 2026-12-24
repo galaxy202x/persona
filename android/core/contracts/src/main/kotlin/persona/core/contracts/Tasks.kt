@@ -311,6 +311,8 @@ data class Todo(
     @WireTime @SerialName("seen_at") val seenAt: String? = null,
     /** Why the task's agent did not start (#1077): the hub ended the todo with it; "Retry" clears it (#1396). */
     @SerialName("start_error") val startError: String? = null,
+    /** Authoritative superseded state for this failed start; absent from older managers. */
+    @SerialName("failed_start_superseded") val failedStartSuperseded: Boolean? = null,
     /** Opened from the main conversation while "Notify main-chat tasks only in the main chat" was on (#1731): not in the to-dos badge. */
     val quiet: Boolean = false,
     val agents: List<TodoAgent> = emptyList(),

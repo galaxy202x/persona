@@ -966,3 +966,25 @@ func TestResumedTurnHasNoNewWork(t *testing.T) {
 		t.Fatal("peer with roundStart.Counts() must block even with older node timestamps")
 	}
 }
+
+func TestReviewNoNewWorkStaleProof(t *testing.T) {
+	at := time.Now()
+	row := proto.Session{MachineID: "box", SessionID: "worker", Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: at, Rev: 1}
+	checked := false
+	check, blocked := ReviewNoNewWork(t.Context(), at, nil, time.Time{}, 0, nil, nil, time.Time{}, nil, true, at,
+		false, false, false, false, false, "", "", "", time.Time{}, time.Time{}, time.Time{}, 0, false, 1,
+		func(int) (string, string, time.Time) { return row.MachineID, row.SessionID, at },
+		func(context.Context, string) ([]proto.Session, map[string]bool, bool, error) {
+			return []proto.Session{row}, nil, true, nil
+		},
+		func(string, string) (proto.Session, bool, error) { return row, true, nil },
+		func(string) bool { return true }, func(string) (uint64, time.Time) { return 1, at }, func(string) int { return 0 },
+		func(proto.Session) bool { return false }, nil, func([]proto.Session, proto.Session) bool { return true },
+		func(proto.Session) ([]proto.Item, bool, string, time.Time, bool, bool, bool, bool) {
+			return []proto.Item{{ID: "end", Kind: "turn_duration", TS: at}}, true, "end", at, true, false, false, false
+		}, nil, nil, func(proto.Session, string) (bool, RoundStart) { return false, RoundStart{} },
+		func() bool { checked = true; return false })
+	if !checked || check != nil || !blocked {
+		t.Fatalf("task rechecked=%v, recheck returned=%v, blocked=%v", checked, check != nil, blocked)
+	}
+}

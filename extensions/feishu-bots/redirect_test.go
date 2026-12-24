@@ -208,3 +208,48 @@ func TestFeishuRegistrarDoesNotFollowRedirects(t *testing.T) {
 		})
 	}
 }
+
+func TestFeishuUserOAuthDoesNotFollowRedirects(t *testing.T) {
+	const (
+		appID        = "cli_oauth_redir"
+		appSecret    = "sec_oauth_should_not_leak"
+		deviceCode   = "dev_oauth_should_not_leak"
+		refreshToken = "ref_oauth_should_not_leak"
+	)
+	for _, code := range []int{http.StatusTemporaryRedirect, http.StatusFound} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			target := newRedirectTarget(t)
+			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, target.srv.URL+r.URL.Path, code)
+			}))
+			defer origin.Close()
+
+			oauth := feishu.NewUserOAuthClient().WithHosts(origin.URL, origin.URL)
+			if _, err := oauth.BeginCalendarDeviceAuth(context.Background(), "feishu", appID, appSecret); err == nil || !strings.Contains(err.Error(), "HTTP "+strconv.Itoa(code)) {
+				t.Fatalf("BeginCalendarDeviceAuth error = %v; want HTTP %d", err, code)
+			}
+			if _, err := oauth.PollDeviceAuth(context.Background(), "feishu", appID, appSecret, deviceCode); err == nil || !strings.Contains(err.Error(), "HTTP "+strconv.Itoa(code)) {
+				t.Fatalf("PollDeviceAuth error = %v; want HTTP %d", err, code)
+			}
+			if _, err := oauth.RefreshUserToken(context.Background(), "feishu", appID, appSecret, refreshToken); err == nil || !strings.Contains(err.Error(), "HTTP "+strconv.Itoa(code)) {
+				t.Fatalf("RefreshUserToken error = %v; want HTTP %d", err, code)
+			}
+			hits, auths, bodies := target.snapshot()
+			if hits != 0 {
+				t.Fatalf("redirect target received %d request(s); want 0", hits)
+			}
+			for _, auth := range auths {
+				if auth != "" {
+					t.Fatalf("redirect target received Authorization header")
+				}
+			}
+			for _, body := range bodies {
+				for _, secret := range []string{appSecret, deviceCode, refreshToken} {
+					if strings.Contains(body, secret) {
+						t.Fatalf("redirect target received secret %q in body", secret)
+					}
+				}
+			}
+		})
+	}
+}

@@ -78,6 +78,7 @@
   "source_flows_title": "更新去向",
   "source_flows_hint": "以下待办和方向会接收来自该扩展的更新，点击任意一项即可修改转发规则。",
   "market_installed_footer": "此扩展安装自扩展市场，卸载后随时可从市场重新安装。",
+  "local_installed_footer": "卸载将停止并移除该本地安装的扩展；如需再次使用，需从原来源重新安装。",
   "uninstall": "卸载",
   "disable_dependents_title": "停用「{name}」及依赖它的扩展？",
   "disable_all": "一起停用",

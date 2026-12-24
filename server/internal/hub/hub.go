@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -745,34 +746,19 @@ func (h *Hub) callPhoneWithWait(ctx context.Context, name string, args json.RawM
 // OS permission sheets (phone_health_request_access), secret clipboard files (phone_clipboard_set with file),
 // and physical home-security controls (locks/doors/garage/security systems) always stay owner-confirmed.
 func phoneToolAutonomousEligible(name string, args json.RawMessage) bool {
-	if name == "phone_health_request_access" {
+	read := func(in any) bool { return len(args) == 0 || json.Unmarshal(args, in) == nil }
+	switch name {
+	case "phone_health_request_access":
 		return false
+	case "phone_clipboard_set":
+		var in struct{ File string }
+		return read(&in) && strings.TrimSpace(in.File) == ""
+	case "phone_home_control":
+		var in struct{ Control string }
+		guarded := []string{"lock", "door", "garage_door", "security_system"}
+		return read(&in) && !slices.Contains(guarded, strings.ToLower(strings.TrimSpace(in.Control)))
 	}
-	if name == "phone_clipboard_set" {
-		var in struct {
-			File string `json:"file"`
-		}
-		if len(args) > 0 && json.Unmarshal(args, &in) != nil {
-			return false
-		}
-		return strings.TrimSpace(in.File) == ""
-	}
-	if !phoneConfirmedTools[name] {
-		return false
-	}
-	if name == "phone_home_control" {
-		var in struct {
-			Control string `json:"control"`
-		}
-		if len(args) > 0 && json.Unmarshal(args, &in) != nil {
-			return false
-		}
-		switch strings.ToLower(strings.TrimSpace(in.Control)) {
-		case "lock", "door", "garage_door", "security_system":
-			return false
-		}
-	}
-	return true
+	return phoneConfirmedTools[name]
 }
 
 func (h *Hub) callPhoneWithWaitAutonomous(ctx context.Context, name string, args json.RawMessage, report func(proto.MCPWaitKind), autonomous bool) proto.ToolResult {
@@ -871,7 +857,8 @@ func (h *Hub) callPhoneWithWaitAutonomous(ctx context.Context, name string, args
 		wireCall["autonomous"] = true
 	}
 	c.sendJSON(wireCall)
-	wait, confirmed := phoneCallWait, phoneConfirmedTools[name]
+	// A playlist asks on a card too, but is not in phoneConfirmedTools: it never runs without its card nor queues (#38337).
+	wait, confirmed := phoneCallWait, phoneConfirmedTools[name] || name == "phone_music_create_playlist"
 	if confirmed {
 		wait = phoneConfirmWait
 	}
@@ -901,8 +888,12 @@ func (h *Hub) callPhoneWithWaitAutonomous(ctx context.Context, name string, args
 	case <-ctx.Done():
 		if confirmed {
 			return proto.TextResult("Timed out waiting for the user to approve this on the phone. The approval may still be "+
-				"open there, or the change may already be saved: check first (list the events / reminders / alarms / contacts) "+
-				"and do not just call it again.", true)
+				"open there, or the change may already be saved: check first (list the events / reminders / alarms / contacts, or "+
+				"ask the user about a playlist) and do not just call it again.", true)
+		}
+		if phoneMediaActs(name, args) {
+			return proto.TextResult("Timed out waiting for the iPhone (is the Persona app still open?). It may have been done "+
+				"already: check what is playing first (phone_media_control with action status) and do not just call it again.", true)
 		}
 		return proto.TextResult("Timed out waiting for the iPhone (is the Persona app still open?).", true)
 	}
@@ -916,6 +907,14 @@ var (
 	phoneCallWait    = 2 * time.Minute
 	phoneConfirmWait = 30 * time.Minute
 )
+
+// phoneMediaActs says whether a call changes what plays (play, pause, next, previous) and does not only read it: past
+// its wait it may have been done, and "next" done again skips two songs (#38337).
+func phoneMediaActs(name string, args json.RawMessage) bool {
+	var in struct{ Action string }
+	_ = json.Unmarshal(args, &in)
+	return name == "phone_media_play" || name == "phone_media_control" && in.Action != "status"
+}
 
 // phoneConfirmedTools are the phone's tools that wait for the user before they finish (docs/apple/phone-tools.md
 // "Confirmation flow"): writes approved on a card, and the ones the user finishes in a system sheet (a message they

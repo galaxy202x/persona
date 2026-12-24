@@ -136,6 +136,9 @@ func Run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	if len(args) == 0 {
 		return clitext.UsageError(help)
 	}
+	if args[0] == "project" { // the owner's project to-do admin commands (project.go)
+		return runProject(ctx, args[1:], in, out)
+	}
 	o := options{command: args[0]}
 	if len(args) == 1 && (clitext.IsHelpArg(args[0]) || args[0] == "help") {
 		_, err := fmt.Fprintln(out, help)

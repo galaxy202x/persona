@@ -46,28 +46,12 @@
       ]
     },
     {
-      "id": "e2b-wf-old-null-scope",
-      "text": "archive quarterly design notes in the shared handbook",
-      "facet": "workflow",
-      "status": "active",
-      "standing": true,
-      "rank": 986,
-      "subjects": [
-        "archive",
-        "quarterly",
-        "design",
-        "notes",
-        "shared",
-        "handbook"
-      ]
-    },
-    {
       "id": "e2b-wf-global-class",
       "text": "原则：verify builds thoroughly before shipping（如 before shipping run full suite）",
       "facet": "workflow",
       "status": "active",
       "standing": true,
-      "rank": 985,
+      "rank": 986,
       "subjects": [
         "开工",
         "task"
@@ -79,7 +63,7 @@
       "facet": "judgement",
       "status": "active",
       "standing": true,
-      "rank": 984
+      "rank": 985
     },
     {
       "id": "e2b-tools-object",
@@ -113,6 +97,21 @@
         "milestone",
         "risk",
         "tables"
+      ]
+    },
+    {
+      "id": "e2b-wf-old-null-scope",
+      "text": "archive quarterly design notes in the shared handbook",
+      "facet": "workflow",
+      "status": "active",
+      "rank": 820,
+      "subjects": [
+        "archive",
+        "quarterly",
+        "design",
+        "notes",
+        "shared",
+        "handbook"
       ]
     },
     {

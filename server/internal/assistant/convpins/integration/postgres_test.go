@@ -430,7 +430,9 @@ func TestPostgresDirectionsMigrateOnce(t *testing.T) {
 	if !strings.Contains(answer.Body.String(), "conversation_pin_limit") {
 		t.Fatal(answer.Body)
 	}
-	edit(t, service, "DELETE", pin, true)
+	// Unpinning migrated direction g.Other drops its pin and atomically ends its direction.
+	editWithEnded(t, service, "DELETE", pin, true, true)
+	afterUnpin := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id == g.Other })
 	for _, method := range []string{"PUT", "PATCH"} {
 		new(g.Trace).Do(t, service, method, g.Root, `{"pinned_directions_migrated":false,"pinned_conversations":[],"notes":"stale"}`, 200)
 	}
@@ -438,34 +440,40 @@ func TestPostgresDirectionsMigrateOnce(t *testing.T) {
 	peer, _, _ := pooltest.OpenObserved(t, url)
 	restarted, _ := manager(repositorystore.New(peer))
 	got = view(t, restarted, "full", true, true)
-	wantStoredDirectionIDs(t, store, ids...)
+	wantStoredDirectionIDs(t, store, afterUnpin...)
 	if !slices.Equal(got.PinnedConversations, slices.Delete(want, convpins.Limit, convpins.Limit+1)) || observed(t, observer) != before || !profile(t, store).PinnedDirectionsMigrated {
 		t.Fatal("restart repeated migration or changed supervision")
 	}
 	edit(t, restarted, "POST", g.Root+"/directions/remote/end-and-pin", true)
-	wantStoredDirectionIDs(t, store, slices.DeleteFunc(ids, func(id string) bool { return id == "remote" })...)
+	wantStoredDirectionIDs(t, store, slices.DeleteFunc(afterUnpin, func(id string) bool { return id == "remote" })...)
 }
 
-func TestPostgresPinEditsKeepDirectionTasks(t *testing.T) {
+func TestPostgresUnpinEndsDirectionAndHandsBackTasks(t *testing.T) {
 	store, _, _ := postgres(t)
 	ctx, now := t.Context(), time.Now().UTC()
 	service, _ := manager(store)
 	new(g.Trace).Do(t, service, "POST", direction+"/make", "", 200)
-	edit(t, service, "DELETE", pin, true)
 	if err := store.CreateTodo(ctx, db.TodoRow{ID: "task", Title: "Make a plan", ItemType: db.ItemTypeTask, Origin: g.Other, CreatedAt: now, UpdatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.PutTodoSupervision(ctx, db.TodoSupervisionRow{TodoID: "task", Supervisor: g.Other, SupervisorSource: "manual", DoneWhen: []string{"Plan ready"}, Reviews: json.RawMessage(`[]`), UpdatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
-	for _, method := range []string{"POST", "DELETE"} {
-		edit(t, service, method, pin, true)
-		supervision, err := store.ListTodoSupervision(ctx)
-		wantActiveDirection(t, service, g.Other, true)
-		wantStoredDirectionIDs(t, store, g.Other)
-		if err != nil || len(supervision) != 1 || supervision[0].Supervisor != g.Other {
-			t.Fatalf("%s changed supervision: %+v, %v", method, supervision, err)
-		}
+	// Re-pinning an already pinned direction is a no-op and keeps its tasks.
+	edit(t, service, "POST", pin, false)
+	supervision, err := store.ListTodoSupervision(ctx)
+	wantActiveDirection(t, service, g.Other, true)
+	wantStoredDirectionIDs(t, store, g.Other)
+	if err != nil || len(supervision) != 1 || supervision[0].Supervisor != g.Other {
+		t.Fatalf("POST changed supervision: %+v, %v", supervision, err)
+	}
+	// Unpinning the active direction atomically ends it and hands open tasks back to main.
+	editWithEnded(t, service, "DELETE", pin, true, true)
+	wantActiveDirection(t, service, g.Other, false)
+	wantStoredDirectionIDs(t, store)
+	supervision, err = store.ListTodoSupervision(ctx)
+	if err != nil || len(supervision) != 1 || supervision[0].Supervisor != g.Main {
+		t.Fatalf("DELETE did not hand back supervision to main (%s): %+v, %v", g.Main, supervision, err)
 	}
 }
 

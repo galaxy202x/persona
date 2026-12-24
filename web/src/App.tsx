@@ -58,7 +58,7 @@ import { CloseAgentLauncher } from "./views/shell/overlays/CloseAgentLauncher";
 import { CloseSpaceHost } from "./views/shell/overlays/CloseSpaceHost";
 import { WorktreeActionsHost } from "./views/WorktreeActions";
 import { openWorktreeActions } from "./lib/worktree-actions";
-import { stagedNewAgentLabOn, stagedNewAgentRouteNode } from "./pages/staged-new-agent/StagedNewAgentEntry";
+import { stagedNewAgentRouteNode } from "./pages/staged-new-agent/StagedNewAgentEntry";
 import { selectWorkspace } from "./lib/workspace-selection";
 import { locateInSidebar, onSidebarLocate, setWorkspaceTree, sidebarLocateTarget } from "./lib/sidebar-api";
 import type { WorkspaceTarget } from "./lib/workspace-target";
@@ -581,7 +581,7 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
   const [drawer, setDrawer] = useState(false);
   const openAgentLauncher = useCallback((p: NewAgentPreset | null = null) => {
     setPreset(p);
-    if (stagedNewAgentLabOn() && !p?.workSession) {
+    if (!p?.workSession) {
       setDrawer(false);
       setStagedRev((n) => n + 1);
       navigate({ name: "agent-new" });

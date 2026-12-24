@@ -85,6 +85,9 @@ func (b *Bridge) UpdateDescriptor(peer *rpc.Peer, params json.RawMessage) error 
 	desc.Identity.Family = reg.key.Family
 	desc.Identity.Protocol = reg.key.Protocol
 	desc.Identity.RuntimeID = agentexec.RuntimeID(reg.key.Family)
+	if reg.extID != "" {
+		desc.Identity.ExtID = agentexec.ExtensionID(reg.extID)
+	}
 	// A sparse hot update must not blank the stable brand name the hello
 	// established; fall back to the resolved display name Attach used.
 	if desc.Presentation.DisplayName == "" {

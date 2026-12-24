@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "feishu-bots",
   "name": "飞书多机器人",
-  "version": "0.1.4",
+  "version": "0.1.9",
   "description": "在一台 Persona 上发布并管理多只独立飞书自建应用机器人：支持一键飞书扫码自动化创建、配置长连接权限事件并发布上线，每只机器人拥有专属系统提示词、模型/执行器与隔离会话（默认不进入主对话）；支持群聊四级主动分诊（L1 暗中预研、L2 确认卡外发、L2.5 智能分诊 NO_REPLY、L3 自动回复）、动态通配群与进群首轮分诊、非 Owner 分级放行卡与出站脱敏，并支持按规则自动加入飞书会议并沉淀纪要。",
   "icon": "assets/icon.png",
   "publisher": "nwverse",
@@ -35,7 +35,7 @@
     "mcp_tools": [
       {
         "id": "feishubots_list",
-        "description": "List all configured Feishu bot instances, their connection status, redacted in-progress/recent one-click registration summaries, custom system prompt summaries, proactive trigger rules, group permits, meeting auto-join rules, and wake-triggered in-meeting Q&A settings.",
+        "description": "List all configured Feishu bot instances, their connection status, redacted in-progress/recent one-click registration summaries, plugin default settings, custom system prompt summaries, proactive trigger rules, group permits, meeting auto-join & calendar OAuth status summaries, and wake-triggered in-meeting Q&A settings.",
         "access": "read",
         "input_schema": {
           "type": "object",
@@ -65,7 +65,15 @@
             "domain": {"type": "string", "enum": ["feishu", "lark"]},
             "app_id": {"type": "string", "maxLength": 80},
             "enable_group_all_msg": {"type": "boolean"},
-            "enable_meeting": {"type": "boolean"}
+            "enable_meeting": {"type": "boolean"},
+            "enable_calendar": {"type": "boolean"},
+            "meeting_auto_join": {"type": "boolean"},
+            "meeting_accept_invites": {"type": "boolean"},
+            "meeting_title_keywords": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {"type": "string", "maxLength": 64}
+            }
           }
         }
       },

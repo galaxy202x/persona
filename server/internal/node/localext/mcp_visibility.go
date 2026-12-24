@@ -41,7 +41,7 @@ func ProbePrepareAndWarm(
 	guest bool,
 	warm func(),
 ) string {
-	digest := Probe(ctx, discover, session, cwd, set, guest)
+	digest := Probe(ctx, discover, session, cwd, set, guest, false)
 	if digest != "" && !guest {
 		PrepareCatalog(c, id, digest)
 	}
@@ -49,6 +49,14 @@ func ProbePrepareAndWarm(
 		warm()
 	}
 	return digest
+}
+
+// DiscoveryVisibility returns the visibility decision carried by res, defaulting to open for older managers.
+func DiscoveryVisibility(res assistantwire.MCPToolsReply) assistantwire.ToolVisibilityDecision {
+	if res.ToolVisibility == nil {
+		return assistantwire.ToolVisibilityDecision{Mode: assistantwire.ToolVisibilityOpen}
+	}
+	return *res.ToolVisibility
 }
 
 // EvictSession invalidates every discovery variant when a session's schema is outdated.

@@ -109,6 +109,15 @@ type TrustDecision struct {
 	originTaint string
 	machineID   string
 	sessionID   string
+	userSends   bool
+}
+
+// WithUserSends notes that the owner turned off the card of their own for each message sent as them
+// (settings.OutboundUserConfirmKey). It widens nothing by itself: EvaluateAgentCard still asks Allowed, and every
+// check before the sender guard, first.
+func (d TrustDecision) WithUserSends(v bool) TrustDecision {
+	d.userSends = v
+	return d
 }
 
 // Allowed reports whether the caller belongs to a clean trusted internal session chain under autonomous mode.

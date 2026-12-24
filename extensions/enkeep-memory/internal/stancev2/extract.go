@@ -66,11 +66,24 @@ type extractOutputPayload struct {
 	Candidates []Candidate `json:"candidates"`
 }
 
+// ExtractUnitOptions configures one stance-v2 extraction call.
+type ExtractUnitOptions struct {
+	PrivateKeywords []string
+	// Multiple marks an enclosing pass with at least two processed units.
+	Multiple bool
+}
+
 // ExtractUnit extracts and dual-track-gates exchange-pair StanceEvents from a
 // single Unit with ZERO historical records injected. It strictly enforces the
 // non-GPT model allowlist, StrictModels=true, post-response chain checking, and
 // optional post-extraction privacy filtering.
 func ExtractUnit(ctx context.Context, m model.Model, rt *model.Route, u Unit, privateKeywords ...string) (ExtractResult, error) {
+	return ExtractUnitWithOptions(ctx, m, rt, u, ExtractUnitOptions{PrivateKeywords: privateKeywords})
+}
+
+// ExtractUnitWithOptions is ExtractUnit with explicit batch-cache multiplicity.
+func ExtractUnitWithOptions(ctx context.Context, m model.Model, rt *model.Route, u Unit, opts ExtractUnitOptions) (ExtractResult, error) {
+	privateKeywords := opts.PrivateKeywords
 	if u.IsMetadataOnly() {
 		return ExtractResult{SkippedMetadataOnly: true}, nil
 	}
@@ -123,7 +136,7 @@ func ExtractUnit(ctx context.Context, m model.Model, rt *model.Route, u Unit, pr
 		Schema:       json.RawMessage(extractSchemaBytes),
 		Timeout:      timeout,
 		StrictModels: true,
-		CacheSystem:  true,
+		CacheSystem:  model.BatchCache(extractModelStep, opts.Multiple),
 	}
 
 	resp, err := completeNoGPT(ctx, m, rt, req)

@@ -1478,6 +1478,7 @@
     <string name="spacepro_transcript_load_older">以前のメッセージを読み込む</string>
     <string name="spacepro_transcript_loading_older">以前のメッセージを読み込み中…</string>
     <string name="spacepro_transcript_show_full">全文を表示（%1$s）</string>
+    <string name="spacepro_transcript_full_unavailable">全文を取得できませんでした。もう一度お試しください。</string>
     <string name="spacepro_transcript_expanding_full">全文を読み込み中…</string>
     <string name="spacepro_transcript_retry_full">全文を再試行（%1$s）</string>
     <string name="spacepro_transcript_jump_to_latest">最新へ移動</string>

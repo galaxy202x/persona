@@ -89,3 +89,17 @@ type EndpointHealth struct {
 	Millis    int                 `json:"millis,omitempty"`
 	CheckedAt time.Time           `json:"checked_at"`
 }
+
+// ModelCapacityCooldown is one active short-lived per-model capacity or transient
+// upstream cooldown on a computer, surfaced in read-only health snapshots.
+type ModelCapacityCooldown struct {
+	Machine    string            `json:"machine"`
+	Launcher   string            `json:"launcher"`
+	Scope      string            `json:"scope,omitempty"`
+	Model      string            `json:"model"`
+	Kind       LauncherErrorKind `json:"kind,omitempty"`
+	Failures   int               `json:"failures"`
+	RecordedAt time.Time         `json:"recorded_at"`
+	Until      time.Time         `json:"until"`
+	Detail     LauncherErrorText `json:"detail,omitempty"`
+}

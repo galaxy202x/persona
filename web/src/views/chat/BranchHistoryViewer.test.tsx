@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { projectBranchView, selectBranchVersion, slicePrefix, type BranchViewInput } from "../../lib/branch-view";
 import { chatLines } from "../../lib/turns";
 import type { BranchGroup, BranchPayload, Item } from "../../lib/types";
-import { BranchSwitcherPill, HistoryBranchBanner } from "./BranchHistoryViewer";
+import { BranchSwitcherPill, HistoryBranchBanner, HistoryReadOnlyComposer } from "./BranchHistoryViewer";
 
 const group: BranchGroup = {
   group_id: "edit",
@@ -56,7 +56,8 @@ describe("history version switching", () => {
     const switcher = historical.switchers["first#0"];
     expect(switcher).toMatchObject({ current_index: 1, total: 3, can_prev: false, can_next: true });
     expect(renderToStaticMarkup(<BranchSwitcherPill switcher={switcher} onSelect={() => {}} />)).toContain(">1/3<");
-    expect(renderToStaticMarkup(<HistoryBranchBanner banner={historical.banner} onReturn={() => {}} />))
+    // The banner only renders in an attention state (partial truncation here); its copy stays correct.
+    expect(renderToStaticMarkup(<HistoryBranchBanner banner={historical.banner} partial onReturn={() => {}} />))
       .toContain("返回当前版本（3/3）");
     expect(selectBranchVersion(group, 2)).toEqual({ group_id: "edit", branch_id: "second" });
     expect(selectBranchVersion(group, 3)).toBeNull();
@@ -91,12 +92,12 @@ describe("history version switching", () => {
     const older = view(tail);
     expect(older.viewing_history).toBe(true);
     expect(older.banner).toBeNull();
-    const html = renderToStaticMarkup(<HistoryBranchBanner banner={older.banner} onReturn={() => {}} />);
+    const html = renderToStaticMarkup(<HistoryBranchBanner banner={older.banner} partial onReturn={() => {}} />);
     expect(html).toContain("正在查看历史版本 · 只读");
     expect(html).toContain("返回当前版本");
     expect(html).not.toMatch(/\d\/\d/);
     expect(renderToStaticMarkup(
-      <HistoryBranchBanner banner={view({ ...tail, total: 2, return_version_index: 2 }).banner} onReturn={() => {}} />,
+      <HistoryBranchBanner banner={view({ ...tail, total: 2, return_version_index: 2 }).banner} partial onReturn={() => {}} />,
     )).toContain("正在查看历史版本（1/2）· 只读");
   });
 
@@ -126,5 +127,50 @@ describe("history version switching", () => {
     expect(oldReply.streaming).toBe(true);
     const lines = chatLines(historical.visible_items, { live: !historical.viewing_history });
     expect(lines.at(-1)).toMatchObject({ kind: "segment", live: false, seg: { answer: { id: "reply#0" } } });
+  });
+
+  it("makes the bottom composer the single version hint and return entry (#40309)", () => {
+    // An older hub / branch outside the version group sends no count: say what is on screen without numbers.
+    const tail: BranchPayload = {
+      branch_id: "tail",
+      group_id: "bg_tail",
+      anchor_item_id: anchor.id,
+      replaced_item_id: "rewound#0",
+      version_index: 1,
+      kind: "rewind",
+      read_only: true,
+      items: [{ id: "rewound#0", seq: 3, role: "user", kind: "text", text: "Rewound question" }],
+    };
+    const uncounted = projectBranchView({
+      ...input,
+      active_items: [prior, anchor],
+      branch_payloads: { tail },
+      selected_branch: { group_id: "bg_tail", branch_id: "tail" },
+    });
+    expect(uncounted.banner).toBeNull();
+    const html = renderToStaticMarkup(<HistoryReadOnlyComposer banner={uncounted.banner} onReturn={() => {}} />);
+    // The composer states the version/read-only info and the keep-chatting hint together.
+    expect(html).toContain("正在查看历史版本 · 只读");
+    expect(html).toContain("返回当前版本后可继续发送");
+    // It owns the stable return-current test id (the top banner no longer carries it).
+    expect(html).toContain('data-testid="return-current"');
+    expect(html).toContain("返回当前版本");
+
+    const counted = renderToStaticMarkup(
+      <HistoryReadOnlyComposer banner={{ version_index: 1, total: 2, return_version_index: 2 }} onReturn={() => {}} />,
+    );
+    expect(counted).toContain("正在查看历史版本（1/2）· 只读");
+    expect(counted).toContain("返回当前版本（2/2）");
+  });
+
+  it("renders nothing in the normal read-only state and keeps the top banner test id-free in attention states", () => {
+    expect(renderToStaticMarkup(
+      <HistoryBranchBanner banner={{ version_index: 1, total: 2, return_version_index: 2 }} onReturn={() => {}} />,
+    )).toBe("");
+    const html = renderToStaticMarkup(
+      <HistoryBranchBanner banner={{ version_index: 1, total: 2, return_version_index: 2 }} partial onReturn={() => {}} />,
+    );
+    expect(html).not.toContain('data-testid="return-current"');
+    expect(html).toContain("返回当前版本（2/2）");
   });
 });

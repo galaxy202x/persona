@@ -33,6 +33,8 @@ import { writeSettingsFocusMode } from "../../lib/settings/focus-mode";
 import { writeSettingsScrollMode } from "../../lib/settings/scroll-mode";
 import { patchAssistant, refreshAssistant, reset as resetStore } from "../../lib/store";
 import { readIntegrationsAddress } from "../settings/integrations/compat/legacy-routes";
+import { resetReadSettingForTest } from "../../lib/read-setting";
+import { resetWorkspaceBoardSettingForTest } from "../../lib/workspace-board-setting";
 import { AssistantScopeBar, PORTABLE_COPY_KEYS } from "./AssistantScopeBar";
 import { SettingsV2Shell } from "./SettingsV2Shell";
 
@@ -52,6 +54,15 @@ const flush = async (times = 10) => {
     });
   }
 };
+
+function expectFold(anchor: string, open: boolean) {
+  const group = host.querySelector<HTMLElement>(`[data-settings-group="${anchor}"]`);
+  expect(group, anchor).not.toBeNull();
+  const toggle = group!.querySelector<HTMLButtonElement>('[data-group-title] button[aria-expanded]');
+  expect(toggle, anchor).not.toBeNull();
+  expect(toggle!.getAttribute("aria-expanded"), anchor).toBe(String(open));
+  expect(group!.querySelector(".rounded-card")!.closest("[inert]") !== null, anchor).toBe(!open);
+}
 
 function installMockObservers(scrollerWidth = 1052) {
   class FakeResizeObserver {
@@ -102,6 +113,8 @@ beforeEach(async () => {
   resetRoster();
   resetManagerChoice();
   resetStore();
+  resetReadSettingForTest();
+  resetWorkspaceBoardSettingForTest();
   setRosterDefault("m-default");
   await initI18n("en");
   installMockObservers(1052);
@@ -132,6 +145,8 @@ afterEach(async () => {
   resetRoster();
   resetManagerChoice();
   resetStore();
+  resetReadSettingForTest();
+  resetWorkspaceBoardSettingForTest();
   delete (window as { personaDesktop?: unknown }).personaDesktop;
   localStorage.clear();
   writeSettingsScrollMode(false);
@@ -351,7 +366,10 @@ describe("Settings v2 System & Integrations pages", () => {
             json({
               current: "tok-1",
               online: ["tok-1"],
-              tokens: [{ id: "tok-1", name: "Chrome Browser", kind: "web", role: "full" }],
+              tokens: [
+                { id: "tok-1", name: "Chrome Browser", kind: "web", role: "full" },
+                { id: "tok-old", name: "Old phone", kind: "phone", role: "full", revoked_at: "2026-12-01T00:00:00Z" },
+              ],
             }),
           );
         }
@@ -373,14 +391,26 @@ describe("Settings v2 System & Integrations pages", () => {
     expect(host.querySelector('[data-settings-group="desktop-options"]')).not.toBeNull();
     expect(host.querySelector('[data-settings-group="this-browser"]')).not.toBeNull();
     expect(host.querySelector('[data-settings-group="device-local-prefs"]')).not.toBeNull();
+    expect(host.querySelector('[data-settings-group="devices"] [data-group-title] button[aria-expanded]')).toBeNull();
+    expect(host.querySelector('[data-settings-group="devices"] .rounded-card')!.closest("[inert]")).toBeNull();
+    for (const anchor of ["desktop-options", "this-browser", "device-local-prefs", "revoked-devices"]) expectFold(anchor, false);
 
-    // Clicking DesktopSettings row triggers desktop shell handler.
-    const desktopRow = host.querySelector<HTMLButtonElement>('[data-settings-group="desktop-options"] button');
+    const expand = async (anchor: string) => {
+      const toggle = host.querySelector<HTMLButtonElement>(`[data-settings-group="${anchor}"] [data-group-title] button[aria-expanded="false"]`)!;
+      expect(toggle, anchor).not.toBeNull();
+      await act(async () => toggle.click());
+      await flush();
+    };
+
+    // Clicking DesktopSettings row triggers desktop shell handler after one outer disclosure.
+    await expand("desktop-options");
+    const desktopRow = host.querySelector<HTMLButtonElement>('[data-settings-group="desktop-options"] [data-row]');
     expect(desktopRow).not.toBeNull();
     await act(async () => desktopRow!.click());
     expect(openLocal).toHaveBeenCalledTimes(1);
 
-    // Clicking local appearance guidance navigates to Appearance.
+    // Clicking local appearance guidance navigates to Appearance after one outer disclosure.
+    await expand("device-local-prefs");
     const localAppearanceRow = host.querySelector<HTMLButtonElement>('[data-settings-row="device-local-appearance"]');
     await act(async () => localAppearanceRow!.click());
     await flush();
@@ -438,8 +468,12 @@ describe("Settings v2 System & Integrations pages", () => {
     expect(host.querySelector('[data-settings-group="hubs"]')).not.toBeNull();
     expect(host.querySelector('[data-settings-group="about-persona"]')).toBeNull();
 
-    // Open Recovery subpage.
-    const recoveryRow = host.querySelector<HTMLButtonElement>('[data-settings-group="hub-recovery"] button');
+    // Open Recovery subpage after one outer disclosure.
+    const recoveryToggle = host.querySelector<HTMLButtonElement>('[data-settings-group="hub-recovery"] [data-group-title] button[aria-expanded="false"]');
+    expect(recoveryToggle).not.toBeNull();
+    await act(async () => recoveryToggle!.click());
+    await flush();
+    const recoveryRow = host.querySelector<HTMLButtonElement>('[data-settings-group="hub-recovery"] [data-row]');
     expect(recoveryRow).not.toBeNull();
     await act(async () => recoveryRow!.click());
     await flush();
@@ -454,6 +488,54 @@ describe("Settings v2 System & Integrations pages", () => {
     });
     await flush();
     expect(host.querySelector('[data-settings-v2-page="hub"]')).not.toBeNull();
+  });
+
+  it("reveals a folded update source from a real Settings search result", async () => {
+    await initI18n("zh-Hans");
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/v1/hub/update/history")) return json({ records: [] });
+      if (url.includes("/api/v1/hub/update")) {
+        return json({
+          version: "v1.0",
+          channel: "release",
+          source: "release",
+          state: "idle",
+          can_update: true,
+          auto: false,
+          check_interval_minutes: 60,
+          development: { configured: true, branch: "main" },
+        });
+      }
+      if (url.includes("/api/v1/workspace-board/settings")) return json({ enabled: false, can_write: true });
+      if (url.includes("/api/v1/read-settings")) return json({ manual: false, can_write: true });
+      return json({});
+    }));
+
+    history.replaceState(null, "", "/settings");
+    await act(async () => root.render(<SettingsV2Shell onToggleSidebar={() => {}} />));
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+
+    const sourceGroup = () => host.querySelector('[data-settings-row="hub-channel"]')!.closest("section[data-settings-advanced]")!;
+    const sourceToggle = () => sourceGroup().querySelector<HTMLButtonElement>('[data-group-title] button[aria-expanded]')!;
+
+    const search = host.querySelector<HTMLInputElement>("[data-settings-search-input]")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, t("settings-hubsettings.channel"));
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+    expect(search.value).toBe(t("settings-hubsettings.channel"));
+    const results = [...document.querySelectorAll<HTMLButtonElement>(".sv2-search-result")];
+    const result = results.find(button => button.textContent?.endsWith(`›${t("settings-hubsettings.channel")}`));
+    expect(result, results.map(button => button.textContent).join("\n")).not.toBeUndefined();
+    await act(async () => result!.click());
+    await flush();
+
+    expect(location.search + location.hash).toBe("?tab=hub#hub-channel");
+    expect(sourceToggle().getAttribute("aria-expanded")).toBe("true");
+    expect(sourceGroup().querySelector(".rounded-card")!.closest("[inert]")).toBeNull();
   });
 
   it("renders seven category links in the Labs outline", async () => {

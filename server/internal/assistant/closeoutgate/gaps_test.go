@@ -117,6 +117,29 @@ func TestForFindingOwnerAbandonment(t *testing.T) {
 	}
 }
 
+func TestForFindingDeletedAbandonedFollowUp(t *testing.T) {
+	// An explicitly archived deleted owner-abandoned follow-up satisfies the finding
+	// without being mistaken for completed work, while a plain unknown follow-up
+	// stays fail-closed even if ownerAbandoned is true.
+	facts := NewFacts("issue", "Missing logs", "Check logs").DeletedAbandonedFollowUp("child").Build()
+	if gaps := ForFinding(facts); len(gaps) != 0 || facts.followUps[0].completedMet || !facts.followUps[0].ownerAbandoned {
+		t.Fatalf("archived deleted owner-abandoned follow-up failed: %+v, gaps: %+v", facts.followUps, gaps)
+	}
+	// Combined with an unresolved sibling follow-up, closeout still refuses on the sibling.
+	mixed := NewFacts("issue", "Missing logs", "Check logs").
+		DeletedAbandonedFollowUp("child-1").
+		FollowUp("child-2", true, FollowUp{id: "child-2", parentID: "parent", supervised: true}, false).Build()
+	if gaps := ForFinding(mixed); len(gaps) != 1 || gaps[0].Kind() != KindFollowUpUnbound {
+		t.Fatalf("expected unbound gap on live sibling, got %+v", gaps)
+	}
+	// Unknown follow-up without explicit DeletedAbandonedFollowUp still fails closed.
+	unknown := NewFacts("issue", "Missing logs", "Check logs").
+		FollowUp("missing", false, FollowUp{}, true).Build()
+	if gaps := ForFinding(unknown); len(gaps) != 1 || gaps[0].Kind() != KindFollowUpUnbound {
+		t.Fatalf("unknown follow-up must remain fail-closed, got %+v", gaps)
+	}
+}
+
 func TestForFindingHealthyFollowUpHasNoGap(t *testing.T) {
 	got := ForFinding(NewFacts("fok", "OK", "next ok").
 		FollowUp("todo_ok", true, FollowUp{id: "todo_ok", supervised: true, partOf: "parent", parentID: "parent"}, false).Build())

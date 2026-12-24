@@ -159,20 +159,20 @@ class IndexParserTests(unittest.TestCase):
 
         def fake_run(argv, **kwargs):
             calls.append((list(argv), kwargs.get("cwd")))
-            if argv[:4] == ["git", "ls-tree", "-r", "-z"]:
+            if argv[:7] == ["git", "ls-tree", "-r", "-t", "--full-tree", "-z", BASE_OID]:
                 return subprocess.CompletedProcess(argv, 0, self._record(
                     "100644", "blob", OID, "REVIEW.md"), b"")
             raise AssertionError("unexpected argv %r" % (argv,))
 
-        with mock.patch.object(r.subprocess, "run", side_effect=fake_run):
+        with mock.patch.object(r.pr_watch_common, "run", side_effect=fake_run):
             index = r.build_review_index("/repo/wt", BASE_OID)
         self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][0][:5], ["git", "ls-tree", "-r", "-z", BASE_OID])
+        self.assertEqual(calls[0][0][:7], ["git", "ls-tree", "-r", "-t", "--full-tree", "-z", BASE_OID])
         self.assertEqual(calls[0][1], "/repo/wt")
         self.assertIn("REVIEW.md", index.entries)
 
     def test_invalid_base_or_worktree_runs_no_git(self):
-        with mock.patch.object(r.subprocess, "run", side_effect=AssertionError("must not run")):
+        with mock.patch.object(r.pr_watch_common, "run", side_effect=AssertionError("must not run")):
             for base in ("", "-x", "a b", "a\nb", None, 123):
                 index = r.build_review_index("/wt", base)
                 self.assertEqual(index.entries, {})
@@ -267,6 +267,11 @@ class GitFixture:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
 
+    def write_bytes(self, relpath, content):
+        target = self.root / relpath
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+
     def commit(self, files):
         for relpath, content in files.items():
             self.write(relpath, content)
@@ -314,8 +319,8 @@ class TrustedBaseTests(unittest.TestCase):
         index = r.build_review_index(fx.root, base)
         self.assertNotIn("REVIEW.md", index.entries)
         self.assertTrue(any(d["reason"] == "unsupported_entry_type" for d in index.diagnostics))
-        bundle = r.build_guide_bundle(fx.root, base, ["a.py"], index=index)
-        self.assertEqual(bundle.blocks, [])
+        with self.assertRaises(pr_watch_common.WatchError):
+            r.build_guide_bundle(fx.root, base, ["a.py"], index=index)
 
 
 class BlobSafetyTests(unittest.TestCase):
@@ -331,7 +336,7 @@ class BlobSafetyTests(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, str(r.REVIEW_ROOT_LIMIT + 1).encode() + b"\n", b"")
             raise AssertionError("must not read blob: %r" % (argv,))
 
-        with mock.patch.object(r.subprocess, "run", side_effect=fake_run):
+        with mock.patch.object(r.pr_watch_common, "run", side_effect=fake_run):
             text, diag = r.load_guide_entry("/wt", self._entry("REVIEW.md"))
         self.assertEqual(text, "")
         self.assertEqual(diag["reason"], "oversize")
@@ -347,7 +352,7 @@ class BlobSafetyTests(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, str(r.REVIEW_SUBDIR_LIMIT + 1).encode() + b"\n", b"")
             raise AssertionError("must not read blob")
 
-        with mock.patch.object(r.subprocess, "run", side_effect=fake_run):
+        with mock.patch.object(r.pr_watch_common, "run", side_effect=fake_run):
             _, diag = r.load_guide_entry("/wt", entry)
         self.assertEqual(diag["reason"], "oversize")
         self.assertEqual(r.REVIEW_SUBDIR_LIMIT, 12288)
@@ -361,7 +366,7 @@ class BlobSafetyTests(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, b"abcd", b"")  # 4 != 5
             raise AssertionError(argv)
 
-        with mock.patch.object(r.subprocess, "run", side_effect=fake_run):
+        with mock.patch.object(r.pr_watch_common, "run", side_effect=fake_run):
             text, diag = r.load_guide_entry("/wt", self._entry())
         self.assertEqual(text, "")
         self.assertEqual(diag["reason"], "truncated")
@@ -374,7 +379,7 @@ class BlobSafetyTests(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, str(len(payload)).encode() + b"\n", b"")
             return subprocess.CompletedProcess(argv, 0, payload, b"")
 
-        with mock.patch.object(r.subprocess, "run", side_effect=fake_run):
+        with mock.patch.object(r.pr_watch_common, "run", side_effect=fake_run):
             text, diag = r.load_guide_entry("/wt", self._entry())
         self.assertEqual(text, "")
         self.assertEqual(diag["reason"], "invalid_utf8")
@@ -387,7 +392,7 @@ class BlobSafetyTests(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, str(len(payload)).encode() + b"\n", b"")
             return subprocess.CompletedProcess(argv, 0, payload, b"")
 
-        with mock.patch.object(r.subprocess, "run", side_effect=fake_run):
+        with mock.patch.object(r.pr_watch_common, "run", side_effect=fake_run):
             _, diag = r.load_guide_entry("/wt", self._entry())
         self.assertEqual(diag["reason"], "nul_byte")
 
@@ -401,7 +406,7 @@ class BlobSafetyTests(unittest.TestCase):
                     return subprocess.CompletedProcess(argv, rc, blob_out, b"")
                 raise AssertionError(argv)
 
-            with mock.patch.object(r.subprocess, "run", side_effect=fake_run):
+            with mock.patch.object(r.pr_watch_common, "run", side_effect=fake_run):
                 text, diag = r.load_guide_entry("/wt", self._entry())
             self.assertEqual(text, "")
             self.assertIn(diag["reason"], ("bad_size_output", "size_unreadable", "truncated", "read_failed"))
@@ -414,7 +419,7 @@ class BlobSafetyTests(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, str(len(payload)).encode() + b"\n", b"")
             return subprocess.CompletedProcess(argv, 0, payload, b"")
 
-        with mock.patch.object(r.subprocess, "run", side_effect=fake_run):
+        with mock.patch.object(r.pr_watch_common, "run", side_effect=fake_run):
             text, diag = r.load_guide_entry("/wt", self._entry())
         self.assertIsNone(diag)
         self.assertEqual(text, "hello guide")
@@ -430,7 +435,7 @@ class BlobSafetyTests(unittest.TestCase):
             return subprocess.CompletedProcess(argv, 0, payload, b"")
 
         cache = {}
-        with mock.patch.object(r.subprocess, "run", side_effect=fake_run):
+        with mock.patch.object(r.pr_watch_common, "run", side_effect=fake_run):
             first, _ = r.load_guide_entry("/wt", self._entry(), cache=cache)
             second, _ = r.load_guide_entry("/wt", self._entry(), cache=cache)
         self.assertEqual(first, second)
@@ -438,47 +443,55 @@ class BlobSafetyTests(unittest.TestCase):
 
 
 class BudgetTests(unittest.TestCase):
-    def _index(self, texts):
+    def _index(self, paths):
         entries = {}
-        for path, _ in texts:
+        for path in paths:
             entries[path] = r.ReviewGuideEntry(path, "100644", "o" + str(abs(hash(path)))[:38],
                                                path.count("/"))
         return r.ReviewIndex(entries=entries)
 
-    def test_root_packed_first_and_total_budget_truncates(self):
+    def test_bundle_over_budget_fails_closed_instead_of_truncating(self):
         root_text = "R" * r.REVIEW_ROOT_LIMIT
         deep_text = "D" * r.REVIEW_SUBDIR_LIMIT
-        index = self._index([("REVIEW.md", root_text), ("web/REVIEW.md", deep_text)])
+        index = self._index(["REVIEW.md", "web/REVIEW.md"])
 
         def fake_load(worktree, entry, deadline=None, cache=None):
             text = {"REVIEW.md": root_text, "web/REVIEW.md": deep_text}[entry.relpath]
             return text, None
 
         with mock.patch.object(r, "load_guide_entry", side_effect=fake_load):
-            bundle = r.build_guide_bundle(
-                "/wt", BASE_OID, ["web/a.ts"], index=index,
-                total_budget=r.REVIEW_ROOT_LIMIT + 100)
-        paths = [e.relpath for e, _ in bundle.blocks]
-        self.assertEqual(paths[0], "REVIEW.md")
-        # The deep guide is partially fitted with a truncation marker.
-        self.assertTrue(any(d["reason"] == "budget_truncated" for d in bundle.diagnostics))
-        section = r.format_guide_section(BASE_OID, bundle.blocks)
-        self.assertLessEqual(len(section.encode("utf-8")),
-                             r.REVIEW_GUIDE_TOTAL_BUDGET + 4000)  # tags/header overhead bound
+            with self.assertRaises(pr_watch_common.WatchError):
+                r.build_guide_bundle(
+                    "/wt", BASE_OID, ["web/a.ts"], index=index,
+                    total_budget=r.REVIEW_ROOT_LIMIT + 100)
 
-    def test_omitted_deeper_guides_recorded(self):
-        index = self._index([("REVIEW.md", "R" * 100),
-                             ("a/REVIEW.md", "A" * 100),
-                             ("b/REVIEW.md", "B" * 100)])
+    def test_exact_budget_keeps_every_guide_complete(self):
+        root_text = "R" * 1000
+        deep_text = "D" * 1000
+        index = self._index(["REVIEW.md", "web/REVIEW.md"])
+
+        def fake_load(worktree, entry, deadline=None, cache=None):
+            return {"REVIEW.md": root_text, "web/REVIEW.md": deep_text}[entry.relpath], None
+
+        with mock.patch.object(r, "load_guide_entry", side_effect=fake_load):
+            bundle = r.build_guide_bundle(
+                "/wt", BASE_OID, ["web/a.ts"], index=index, total_budget=2000)
+        self.assertEqual([e.relpath for e, _ in bundle.blocks], ["REVIEW.md", "web/REVIEW.md"])
+        self.assertEqual([text for _, text in bundle.blocks], [root_text, deep_text])
+        self.assertFalse(any(d["reason"] in ("budget_truncated", "budget_omitted", "budget_exhausted")
+                             for d in bundle.diagnostics))
+        self.assertNotIn("per-chunk byte budget", r.format_guide_section(BASE_OID, bundle.blocks))
+
+    def test_omitted_deeper_guides_fail_closed(self):
+        index = self._index(["REVIEW.md", "a/REVIEW.md", "b/REVIEW.md"])
 
         def fake_load(worktree, entry, deadline=None, cache=None):
             return "x" * 100, None
 
         with mock.patch.object(r, "load_guide_entry", side_effect=fake_load):
-            bundle = r.build_guide_bundle(
-                "/wt", BASE_OID, ["a/f.py", "b/f.py"], index=index, total_budget=150)
-        self.assertTrue(any(d["reason"] in ("budget_omitted", "budget_exhausted",
-                                            "budget_truncated") for d in bundle.diagnostics))
+            with self.assertRaises(pr_watch_common.WatchError):
+                r.build_guide_bundle(
+                    "/wt", BASE_OID, ["a/f.py", "b/f.py"], index=index, total_budget=150)
 
 
 class DedupeAndCapTests(unittest.TestCase):
@@ -529,7 +542,8 @@ class ReviewOrchestrationTests(unittest.TestCase):
         empty_index = r.ReviewIndex()
         patches = [
             mock.patch.object(r, "changed_paths", return_value=list(names)),
-            mock.patch.object(r, "checked", side_effect=["diff", "stat", "\n".join(names)]),
+            mock.patch.object(r, "_checked_git",
+                              side_effect=["diff", "stat", "\n".join(names)] + ["diff"] * len(names)),
             mock.patch.object(r, "changed_lines", return_value={n: set(range(1, 40)) for n in names}),
             mock.patch.object(r, "split_diff_with_paths",
                              return_value=[("chunk", tuple(names))]),
@@ -579,7 +593,7 @@ class ReviewOrchestrationTests(unittest.TestCase):
 
         empty_index = r.ReviewIndex()
         with mock.patch.object(r, "changed_paths", return_value=["a.py"]), \
-                mock.patch.object(r, "checked", side_effect=["diff", "stat", "a.py"]), \
+                mock.patch.object(r, "_checked_git", side_effect=["diff", "stat", "a.py", "diff"]), \
                 mock.patch.object(r, "changed_lines", return_value={"a.py": {1}}), \
                 mock.patch.object(r, "split_diff_with_paths",
                                   return_value=[("c1", ("a.py",)), ("c2", ("a.py",))]), \
@@ -598,7 +612,7 @@ class ReviewOrchestrationTests(unittest.TestCase):
 
         empty_index = r.ReviewIndex()
         with mock.patch.object(r, "changed_paths", return_value=["a.py"]), \
-                mock.patch.object(r, "checked", side_effect=["diff", "stat", "a.py"]), \
+                mock.patch.object(r, "_checked_git", side_effect=["diff", "stat", "a.py", "diff"]), \
                 mock.patch.object(r, "changed_lines", return_value={}), \
                 mock.patch.object(r, "split_diff_with_paths",
                                   return_value=[("a", ("a.py",)), ("b", ("a.py",))]), \
@@ -608,6 +622,34 @@ class ReviewOrchestrationTests(unittest.TestCase):
             with self.assertRaises(pr_watch_common.WatchError):
                 r.review("o/r", _pr(), ".", {"timeout_seconds": 60})
         self.assertEqual(execute.call_count, 1)
+
+
+    def test_review_aborts_when_index_unavailable_without_model(self):
+        index = r.ReviewIndex(diagnostics=[r._diagnostic("index_unavailable")])
+        with mock.patch.object(r, "changed_paths", return_value=["a.py"]), \
+                mock.patch.object(r, "_checked_git", side_effect=["diff", "stat", "a.py", "diff"]), \
+                mock.patch.object(r, "changed_lines", return_value={}), \
+                mock.patch.object(r, "split_diff_with_paths", return_value=[("chunk", ("a.py",))]), \
+                mock.patch.object(r, "build_review_index", return_value=index), \
+                mock.patch.object(r, "run") as execute:
+            with self.assertRaises(pr_watch_common.WatchError):
+                r.review("o/r", _pr(), ".", {})
+        execute.assert_not_called()
+
+    def test_review_aborts_when_root_guide_read_fails_without_model(self):
+        index = r.ReviewIndex(entries={
+            "REVIEW.md": r.ReviewGuideEntry("REVIEW.md", "100644", OID, 0)})
+        with mock.patch.object(r, "changed_paths", return_value=["a.py"]), \
+                mock.patch.object(r, "_checked_git", side_effect=["diff", "stat", "a.py", "diff"]), \
+                mock.patch.object(r, "changed_lines", return_value={}), \
+                mock.patch.object(r, "split_diff_with_paths", return_value=[("chunk", ("a.py",))]), \
+                mock.patch.object(r, "build_review_index", return_value=index), \
+                mock.patch.object(r, "load_guide_entry",
+                                  return_value=("", r._diagnostic("read_failed", "REVIEW.md"))), \
+                mock.patch.object(r, "run") as execute:
+            with self.assertRaises(pr_watch_common.WatchError):
+                r.review("o/r", _pr(), ".", {})
+        execute.assert_not_called()
 
 
 class LockfileIntegrationTests(unittest.TestCase):
@@ -651,6 +693,253 @@ class LockfileIntegrationTests(unittest.TestCase):
             self.assertNotIn("diff --git a/%s b/%s" % (name, name), chunk)
 
 
+class InheritedGitEnvironmentTests(unittest.TestCase):
+    def test_linked_worktree_inherited_git_env_still_finds_full_tree_guides(self):
+        fx = GitFixture(self)
+        fx.init()
+        base = fx.commit({
+            "REVIEW.md": "ROOT\n",
+            "server/REVIEW.md": "SERVER\n",
+            "server/a.go": "one\n",
+            "web/b.ts": "one\n",
+        })
+        linked = fx.root.parent / (fx.root.name + "-linked")
+        fx.git("worktree", "add", "-q", "-b", "pr", str(linked), base)
+        self.addCleanup(lambda: subprocess.run(
+            ["git", "worktree", "remove", "--force", str(linked)],
+            cwd=fx.root, env=fx.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        for relpath, content in (("server/a.go", "two\n"), ("web/b.ts", "two\n")):
+            (linked / relpath).write_text(content, encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=linked, env=fx.env, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-qm", "head"], cwd=linked, env=fx.env, check=True,
+                       capture_output=True)
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=linked, env=fx.env,
+                                       text=True).strip()
+        git_dir = Path(fx.git("rev-parse", "--absolute-git-dir").strip())
+        self.assertEqual(set(r.changed_paths(linked, base, head)), {"server/a.go", "web/b.ts"})
+        with mock.patch.dict(os.environ, {
+                "GIT_DIR": str(git_dir),
+                "GIT_WORK_TREE": str(linked.parent),
+        }):
+            self.assertEqual(set(r.changed_paths(linked, base, head)), {"server/a.go", "web/b.ts"})
+            index = r.build_review_index(linked, base)
+            self.assertEqual(set(index.entries), {"REVIEW.md", "server/REVIEW.md"})
+            self.assertEqual(index.diagnostics, [])
+            bundle = r.build_guide_bundle(linked, base, ["server/a.go"], index=index)
+            self.assertEqual([entry.relpath for entry, _ in bundle.blocks],
+                             ["REVIEW.md", "server/REVIEW.md"])
+
+
+class ProcessWrapperTests(unittest.TestCase):
+    def test_bounded_git_and_guide_commands_use_configured_wrapper(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.dict(os.environ, {"PR_WATCH_PROCESS_WRAPPER": "/usr/bin/false"}):
+                with self.assertRaises(pr_watch_common.WatchError):
+                    pr_watch_common.checked(["git", "--version"], cwd=directory, timeout=10)
+                with self.assertRaises(pr_watch_common.WatchError):
+                    r._checked_git(["git", "--version"], directory)
+                with self.assertRaises(pr_watch_common.WatchError):
+                    r.changed_paths(directory, BASE_OID, OID)
+                index = r.build_review_index(directory, BASE_OID)
+                self.assertEqual([diag["reason"] for diag in index.diagnostics],
+                                 ["index_unreadable"])
+                with self.assertRaises(pr_watch_common.WatchError):
+                    r.build_guide_bundle(directory, BASE_OID, ["a.py"], index=index)
+
+    def test_binary_mode_preserves_raw_bytes_for_strict_decoding(self):
+        result = pr_watch_common.run(
+            [sys.executable, "-I", "-c", "import sys; sys.stdout.buffer.write(b'a\\xff')"],
+            timeout=10, binary=True)
+        self.assertEqual(result.stdout, b"a\xff")
+        with self.assertRaises(pr_watch_common.WatchError):
+            r._decode_git_text(result.stdout, "output")
+
+    def test_binary_input_encode_failure_never_starts_process(self):
+        with mock.patch.object(pr_watch_common.subprocess, "Popen") as popen:
+            with self.assertRaises(pr_watch_common.WatchError):
+                pr_watch_common.run(["true"], binary=True, input_text="\udcff", timeout=10)
+        popen.assert_not_called()
+
+
+class ChangedLineAnchorTests(unittest.TestCase):
+    def test_spaced_utf8_and_quoted_paths_anchor_on_raw_nul_paths(self):
+        fx = GitFixture(self)
+        fx.init()
+        spaced = "报告 文档/notes.py"
+        quoted = '带 "引号" 的.py'
+        fx.write(spaced, "one\n")
+        fx.write(quoted, "one\n")
+        base = fx.commit({})
+        fx.write(spaced, "one\ntwo\n")
+        fx.write(quoted, "one\ntwo\n")
+        head = fx.commit({})
+        self.assertEqual(set(r.changed_paths(fx.root, base, head)), {spaced, quoted})
+        anchors = r.changed_lines(fx.root, base, head)
+        self.assertEqual(set(anchors), {spaced, quoted})
+        for path in (spaced, quoted):
+            self.assertIn(2, anchors[path], path)
+        findings = [
+            {"path": spaced, "line": 2, "severity": "P2", "summary": "spaced", "suggestion": "fix"},
+            {"path": quoted, "line": 2, "severity": "P2", "summary": "quoted", "suggestion": "fix"},
+        ]
+        parsed = r.parse_result(envelope(findings), anchors)
+        self.assertEqual({item["path"] for item in parsed}, {spaced, quoted})
+        self.assertEqual(r.changed_lines(fx.root, base, head, paths=[spaced]), {spaced: {2}})
+
+    def test_unicode_line_separators_do_not_split_diff_lines(self):
+        fx = GitFixture(self)
+        fx.init()
+        fx.write("a.py", "old\n")
+        base = fx.commit({})
+        payload = "old\nprefix\u2028@@ -998 +998,2 @@ suffix\n"
+        fx.write("a.py", payload)
+        head = fx.commit({})
+        anchors = r.changed_lines(fx.root, base, head)
+        self.assertEqual(anchors, {"a.py": {2}})
+        finding = {"path": "a.py", "line": 2, "severity": "P2",
+                   "summary": "note", "suggestion": "fix"}
+        self.assertEqual(r.parse_result(envelope([finding]), anchors)[0]["line"], 2)
+        # A long hunk also splits only on LF and never invents a hunk from U+2028 content.
+        fx.write("a.py", "old\n" + "".join(
+            "line-%d\u2028@@ -777 +777,2 @@\n" % i for i in range(12)))
+        head = fx.commit({})
+        text = subprocess.check_output(
+            ["git", "--literal-pathspecs", "diff", "--unified=0", "--no-renames",
+             base + "..." + head], cwd=fx.root, env=fx.env, text=True)
+        chunks = r.split_diff(text, limit=180, worktree=fx.root, base=base, head=head)
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all("@@ -777" in chunk for chunk in chunks))
+        for chunk in chunks:
+            for line in r._split_lf(chunk):
+                if line.startswith("+line-"):
+                    self.assertIn("\u2028@@ -777 +777,2 @@", line)
+
+    def test_leading_and_trailing_space_path_is_preserved_exactly(self):
+        fx = GitFixture(self)
+        fx.init()
+        spaced = " notes.py "
+        fx.write(spaced, "one\n")
+        base = fx.commit({})
+        fx.write(spaced, "one\ntwo\n")
+        head = fx.commit({})
+        self.assertEqual(r.changed_paths(fx.root, base, head), [spaced])
+        anchors = r.changed_lines(fx.root, base, head)
+        self.assertEqual(anchors, {spaced: {2}})
+        finding = {"path": spaced, "line": 2, "severity": "P2",
+                   "summary": "  note  ", "suggestion": "  fix  "}
+        parsed = r.parse_result(envelope([finding]), anchors)
+        self.assertEqual(parsed[0]["path"], spaced)
+        self.assertEqual(parsed[0]["summary"], "note")
+        self.assertEqual(parsed[0]["suggestion"], "fix")
+
+
+class LinearGuideComplexityTests(unittest.TestCase):
+    def test_review_ancestor_enumeration_is_linear_in_changed_files(self):
+        names = ["f%03d.py" % index for index in range(400)]
+        pieces = ["diff --git a/%s b/%s\n@@ -1 +1 @@\n-old\n+new\n" % (name, name)
+                  for name in names]
+        text = "".join(pieces)
+        index = r.ReviewIndex(entries={
+            "REVIEW.md": r.ReviewGuideEntry("REVIEW.md", "100644", OID, 0)})
+        original = r.ancestor_guide_paths
+        calls = []
+
+        def counting(path):
+            calls.append(path)
+            return original(path)
+
+        git_calls = []
+
+        def git_sequence(argv, worktree, deadline=None):
+            git_calls.append(list(argv))
+            if argv[:2] == ["git", "--stat"]:
+                return "stat"
+            if "--name-only" in argv:
+                return "\n".join(names)
+            if "--" in argv:
+                path = argv[argv.index("--") + 1]
+                return pieces[names.index(path)]
+            return text
+
+        prompts = []
+
+        def fake_model(argv, **kwargs):
+            prompts.append(kwargs["input_text"])
+            return subprocess.CompletedProcess(argv, 0, envelope([]), "")
+
+        original_changed_lines = r.changed_lines
+        with mock.patch.object(r, "changed_paths", return_value=names), \
+                mock.patch.object(r, "changed_lines", side_effect=original_changed_lines) as changed, \
+                mock.patch.object(r, "_checked_git", side_effect=git_sequence), \
+                mock.patch.object(r, "build_review_index", return_value=index), \
+                mock.patch.object(r, "load_guide_entry", return_value=("ROOT", None)), \
+                mock.patch.object(r, "ancestor_guide_paths", side_effect=counting), \
+                mock.patch.object(r, "run", side_effect=fake_model):
+            findings = r.review("o/r", _pr(), ".", {"timeout_seconds": 300})
+        self.assertEqual(findings, [])
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("ROOT", prompts[0])
+        self.assertEqual(changed.call_count, 1)
+        self.assertLessEqual(len(calls), 4 * len(names) + 10)
+        self.assertEqual(len(git_calls), len(names) + 3)
+
+    def test_changed_lines_fetches_each_file_once(self):
+        names = ["f%03d.py" % index for index in range(400)]
+        pieces = ["diff --git a/%s b/%s\n@@ -1 +1 @@\n-old\n+new\n" % (name, name)
+                  for name in names]
+        git_calls = []
+
+        def git_sequence(argv, worktree, deadline=None):
+            git_calls.append(list(argv))
+            path = argv[argv.index("--") + 1]
+            return pieces[names.index(path)]
+
+        with mock.patch.object(r, "changed_paths", return_value=names), \
+                mock.patch.object(r, "_checked_git", side_effect=git_sequence):
+            anchors = r.changed_lines(".", BASE_OID, OID)
+        self.assertEqual(len(git_calls), len(names))
+        self.assertEqual(set(anchors), set(names))
+        self.assertTrue(all(lines == {1} for lines in anchors.values()))
+
+
+class SpecialPathReviewTests(unittest.TestCase):
+    def test_mixed_lockfile_and_pathspec_like_source_reviews_real_diff(self):
+        fx = GitFixture(self)
+        fx.init()
+        base = fx.commit({"REVIEW.md": "ROOT GUIDE\n", "go.sum": "old\n",
+                          ":(glob)notes.py": "one\n"})
+        head = fx.commit({"go.sum": "new\n", ":(glob)notes.py": "two\n"})
+        prompts = []
+
+        def fake_run(argv, **kwargs):
+            prompts.append(kwargs["input_text"])
+            return subprocess.CompletedProcess(argv, 0, envelope([]), "")
+
+        with mock.patch.object(r, "run", side_effect=fake_run):
+            findings = r.review("o/r", _pr(head=head, base=base), fx.root,
+                                {"timeout_seconds": 300})
+        self.assertEqual(findings, [])
+        self.assertEqual(len(prompts), 1)
+        prompt = prompts[0]
+        self.assertIn(":(glob)notes.py", prompt)
+        self.assertIn("+two", prompt)
+        self.assertIn("ROOT GUIDE", prompt)
+        self.assertIn('path="REVIEW.md"', prompt)
+
+    def test_review_rejects_empty_aggregate_diff_for_review_paths(self):
+        with mock.patch.object(r, "changed_paths", return_value=["a.py"]), \
+                mock.patch.object(r, "_checked_git", return_value="") as git, \
+                mock.patch.object(r, "run") as execute:
+            with self.assertRaises(pr_watch_common.WatchError):
+                r.review("o/r", _pr(), ".", {})
+        git.assert_called_once()
+        execute.assert_not_called()
+
+    def test_split_diff_rejects_empty_text_for_known_paths(self):
+        with self.assertRaises(pr_watch_common.WatchError):
+            r.split_diff_with_paths("", worktree=".", base=BASE_OID, head=OID, names=["a.py"])
+
+
 class RealRepositorySmokeTests(unittest.TestCase):
     """Bind the loader to the real colocated REVIEW.md baseline (#39657 step 2)."""
 
@@ -675,6 +964,321 @@ class RealRepositorySmokeTests(unittest.TestCase):
         bundle = r.build_guide_bundle(ROOT, base, ["web/src/X.tsx"], index=index)
         self.assertEqual([e.relpath for e, _ in bundle.blocks], ["REVIEW.md", "web/REVIEW.md"])
         self.assertEqual(bundle.diagnostics, [])
+
+
+class GuideFailClosedTests(unittest.TestCase):
+    def _entry(self, path="REVIEW.md", oid=OID):
+        return r.ReviewGuideEntry(path, "100644", oid, path.count("/"))
+
+    def _index(self, paths=("REVIEW.md",)):
+        return r.ReviewIndex(entries={path: self._entry(path) for path in paths})
+
+    def test_index_failure_diagnostics_fail_closed(self):
+        for reason in ("index_unavailable", "index_unreadable", "invalid_base"):
+            index = r.ReviewIndex(diagnostics=[r._diagnostic(reason)])
+            with self.assertRaises(pr_watch_common.WatchError):
+                r.build_guide_bundle("/wt", BASE_OID, ["a.py"], index=index)
+
+    def test_build_index_timeout_and_failure_fail_closed(self):
+        with mock.patch.object(r.pr_watch_common, "run",
+                               side_effect=pr_watch_common.WatchError("command timed out after 30s: git")):
+            index = r.build_review_index("/wt", BASE_OID)
+            self.assertIn("index_unavailable", [d["reason"] for d in index.diagnostics])
+            with self.assertRaises(pr_watch_common.WatchError):
+                r.build_guide_bundle("/wt", BASE_OID, ["a.py"], index=index)
+        failed = subprocess.CompletedProcess(["git"], 128, b"", b"fatal")
+        with mock.patch.object(r.pr_watch_common, "run", return_value=failed):
+            index = r.build_review_index("/wt", BASE_OID)
+            self.assertIn("index_unreadable", [d["reason"] for d in index.diagnostics])
+            with self.assertRaises(pr_watch_common.WatchError):
+                r.build_guide_bundle("/wt", BASE_OID, ["a.py"], index=index)
+
+    def test_applicable_invalid_ancestor_entries_fail_closed(self):
+        def record(mode, kind, oid, path):
+            return ("%s %s %s\t" % (mode, kind, oid)).encode() + path.encode() + b"\0"
+
+        cases = [
+            (record("120000", "blob", OID, "REVIEW.md"), ["a.py"]),
+            (record("120000", "blob", OID, "web/REVIEW.md"), ["web/a.ts"]),
+            (record("160000", "commit", OID, "server/REVIEW.md"), ["server/a.go"]),
+            (record("040000", "tree", OID, "web/REVIEW.md"), ["web/a.ts"]),
+            (record("100644", "blob", "c" * 41, "REVIEW.md"), ["a.py"]),
+            (b"100644 blob\tREVIEW.md\0", ["a.py"]),
+        ]
+        for raw, paths in cases:
+            entries, diags = r.parse_review_index(raw)
+            self.assertEqual(entries, {})
+            self.assertTrue(diags)
+            index = r.ReviewIndex(entries=entries, diagnostics=diags)
+            with self.assertRaises(pr_watch_common.WatchError):
+                r.build_guide_bundle("/wt", BASE_OID, paths, index=index)
+
+    def test_unrelated_and_excluded_invalid_entries_are_ignored(self):
+        index = r.ReviewIndex(
+            entries={"REVIEW.md": self._entry()},
+            diagnostics=[
+                r._diagnostic("unsupported_entry_type", "apple/REVIEW.md"),
+                r._diagnostic("unsupported_entry_type", "node_modules/REVIEW.md"),
+                r._diagnostic("unsupported_entry_type", "node_modules/pkg/REVIEW.md"),
+                r._diagnostic("unsupported_entry_type", "vendor/REVIEW.md"),
+                r._diagnostic("unsupported_entry_type", "web/Tests/REVIEW.md"),
+            ])
+        with mock.patch.object(r, "load_guide_entry", return_value=("ROOT", None)):
+            bundle = r.build_guide_bundle(
+                "/wt", BASE_OID,
+                ["web/a.ts", "node_modules/pkg/x.js", "vendor/y.js"], index=index)
+        self.assertEqual([e.relpath for e, _ in bundle.blocks], ["REVIEW.md"])
+
+    def test_excluded_paths_alone_never_fail_on_invalid_guides(self):
+        index = r.ReviewIndex(diagnostics=[
+            r._diagnostic("unsupported_entry_type", "node_modules/pkg/REVIEW.md"),
+            r._diagnostic("empty_guide", "vendor/REVIEW.md"),
+        ])
+        bundle = r.build_guide_bundle("/wt", BASE_OID, ["node_modules/pkg/x.js", "vendor/y.js"],
+                                      index=index)
+        self.assertEqual(bundle.blocks, [])
+
+    def test_root_read_failure_fails_closed_before_model(self):
+        index = self._index()
+        failed = subprocess.CompletedProcess(["git", "cat-file", "-s"], 1, b"", b"")
+        with mock.patch.object(r.pr_watch_common, "run", return_value=failed):
+            with self.assertRaises(pr_watch_common.WatchError):
+                r.build_guide_bundle("/wt", BASE_OID, ["a.py"], index=index)
+
+    def test_any_applicable_load_diagnostic_fails_closed(self):
+        index = self._index()
+        for reason in ("size_unreadable", "bad_size_output", "oversize", "read_failed",
+                       "truncated", "nul_byte", "invalid_utf8", "empty_guide", "cached_skip"):
+            with mock.patch.object(r, "load_guide_entry",
+                                   return_value=("", r._diagnostic(reason, "REVIEW.md"))):
+                with self.assertRaises(pr_watch_common.WatchError, msg=reason):
+                    r.build_guide_bundle("/wt", BASE_OID, ["a.py"], index=index)
+
+    def test_deadline_exhaustion_fails_closed(self):
+        index = self._index()
+        with mock.patch.object(r, "_guide_run", return_value=None):
+            with self.assertRaises(pr_watch_common.WatchError):
+                r.build_guide_bundle("/wt", BASE_OID, ["a.py"], index=index)
+
+    def test_cached_load_failure_still_fails_closed(self):
+        index = self._index()
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(list(argv))
+            if argv[:3] == ["git", "cat-file", "-s"]:
+                return subprocess.CompletedProcess(argv, 0, str(r.REVIEW_ROOT_LIMIT + 1).encode() + b"\n", b"")
+            raise AssertionError("must not read blob")
+
+        cache = {}
+        with mock.patch.object(r.pr_watch_common, "run", side_effect=fake_run):
+            text, diag = r.load_guide_entry("/wt", self._entry(), cache=cache)
+            self.assertEqual(text, "")
+            self.assertEqual(diag["reason"], "oversize")
+            with self.assertRaises(pr_watch_common.WatchError):
+                r.build_guide_bundle("/wt", BASE_OID, ["a.py"], index=index, cache=cache)
+        self.assertEqual(len(calls), 1)
+
+
+class RealGuideFailureTests(unittest.TestCase):
+    def _fixture(self):
+        fx = GitFixture(self)
+        fx.init()
+        return fx
+
+    def test_invalid_root_guides_fail_closed_in_real_git(self):
+        cases = {
+            "oversize": b"R" * (r.REVIEW_ROOT_LIMIT + 1),
+            "empty": b"  \n\t\n",
+            "nul": b"root\x00guide",
+            "invalid_utf8": b"root \xff guide",
+        }
+        for name, payload in cases.items():
+            with self.subTest(name):
+                fx = self._fixture()
+                fx.write_bytes("REVIEW.md", payload)
+                fx.write("a.py", "one\n")
+                base = fx.commit({})
+                with self.assertRaises(pr_watch_common.WatchError):
+                    r.build_guide_bundle(fx.root, base, ["a.py"])
+
+    def test_subdir_oversize_fails_closed_in_real_git(self):
+        fx = self._fixture()
+        fx.write("REVIEW.md", "ROOT\n")
+        fx.write_bytes("web/REVIEW.md", b"W" * (r.REVIEW_SUBDIR_LIMIT + 1))
+        fx.write("web/a.ts", "one\n")
+        base = fx.commit({})
+        with self.assertRaises(pr_watch_common.WatchError):
+            r.build_guide_bundle(fx.root, base, ["web/a.ts"])
+
+    def test_expired_deadline_fails_closed_in_real_git(self):
+        import time
+
+        fx = self._fixture()
+        fx.write("REVIEW.md", "ROOT\n")
+        fx.write("a.py", "one\n")
+        base = fx.commit({})
+        index = r.build_review_index(fx.root, base)
+        with self.assertRaises(pr_watch_common.WatchError):
+            r.build_guide_bundle(fx.root, base, ["a.py"], index=index,
+                                 deadline=time.monotonic() - 1)
+
+    def test_symlink_subdir_guide_fails_only_its_subtree(self):
+        fx = self._fixture()
+        fx.write("REVIEW.md", "ROOT\n")
+        fx.write("server/real.md", "real\n")
+        (fx.root / "server/REVIEW.md").symlink_to("real.md")
+        fx.write("apple/X.swift", "one\n")
+        fx.write("server/x.go", "one\n")
+        base = fx.commit({})
+        index = r.build_review_index(fx.root, base)
+        self.assertIn("REVIEW.md", index.entries)
+        self.assertNotIn("server/REVIEW.md", index.entries)
+        with self.assertRaises(pr_watch_common.WatchError):
+            r.build_guide_bundle(fx.root, base, ["server/x.go"], index=index)
+        bundle = r.build_guide_bundle(fx.root, base, ["apple/X.swift"], index=index)
+        self.assertEqual([e.relpath for e, _ in bundle.blocks], ["REVIEW.md"])
+
+    def test_directory_named_review_md_fails_closed(self):
+        fx = self._fixture()
+        fx.write("REVIEW.md", "ROOT\n")
+        fx.write("web/REVIEW.md/inside.md", "not a guide\n")
+        fx.write("web/a.ts", "one\n")
+        base = fx.commit({})
+        index = r.build_review_index(fx.root, base)
+        self.assertTrue(any(d.get("path") == "web/REVIEW.md" for d in index.diagnostics))
+        with self.assertRaises(pr_watch_common.WatchError):
+            r.build_guide_bundle(fx.root, base, ["web/a.ts"], index=index)
+
+    def test_excluded_directory_invalid_guides_are_ignored(self):
+        fx = self._fixture()
+        fx.write("REVIEW.md", "ROOT\n")
+        fx.write_bytes("vendor/REVIEW.md", b"bad \xff guide")
+        fx.write("vendor/real.md", "real\n")
+        (fx.root / "node_modules").mkdir()
+        (fx.root / "node_modules/REVIEW.md").symlink_to("../vendor/real.md")
+        fx.write("vendor/x.js", "one\n")
+        fx.write("node_modules/pkg/x.js", "one\n")
+        base = fx.commit({})
+        index = r.build_review_index(fx.root, base)
+        bundle = r.build_guide_bundle(
+            fx.root, base, ["vendor/x.js", "node_modules/pkg/x.js"], index=index)
+        self.assertEqual([e.relpath for e, _ in bundle.blocks], ["REVIEW.md"])
+
+
+class BudgetSplitTests(unittest.TestCase):
+    def test_multidomain_review_splits_chunks_by_guide_budget_without_truncation(self):
+        fx = GitFixture(self)
+        fx.init()
+        files = {
+            "REVIEW.md": "R" * 6000,
+            "a/REVIEW.md": "A" * 10000,
+            "b/REVIEW.md": "B" * 10000,
+            "c/REVIEW.md": "C" * 10000,
+            "a/x.py": "one\n",
+            "b/x.py": "one\n",
+            "c/x.py": "one\n",
+        }
+        base = fx.commit(files)
+        head = fx.commit({"a/x.py": "two\n", "b/x.py": "two\n", "c/x.py": "two\n"})
+        prompts = []
+
+        def fake_run(argv, **kwargs):
+            prompts.append(kwargs["input_text"])
+            return subprocess.CompletedProcess(argv, 0, envelope([]), "")
+
+        with mock.patch.object(r, "run", side_effect=fake_run):
+            findings = r.review("o/r", _pr(head=head, base=base), fx.root,
+                                {"timeout_seconds": 300})
+        self.assertEqual(findings, [])
+        self.assertEqual(len(prompts), 2)
+        first, second = prompts
+        for guide in ("a/REVIEW.md", "b/REVIEW.md"):
+            self.assertIn('path="%s" depth="1"' % guide, first)
+        self.assertNotIn('path="c/REVIEW.md"', first)
+        self.assertIn('path="REVIEW.md" depth="0"', first)
+        self.assertIn('path="REVIEW.md" depth="0"', second)
+        self.assertIn('path="c/REVIEW.md" depth="1"', second)
+        self.assertNotIn('path="a/REVIEW.md"', second)
+        self.assertIn("A" * 10000, first)
+        self.assertIn("B" * 10000, first)
+        self.assertIn("C" * 10000, second)
+        for prompt in prompts:
+            self.assertNotIn("[review guide truncated", prompt)
+            self.assertNotIn("per-chunk byte budget", prompt)
+
+    def test_single_file_ancestor_chain_over_budget_fails_closed(self):
+        fx = GitFixture(self)
+        fx.init()
+        files = {
+            "REVIEW.md": "R" * 8000,
+            "a/REVIEW.md": "A" * 12000,
+            "a/b/REVIEW.md": "B" * 12000,
+            "a/b/c/REVIEW.md": "C" * 12000,
+            "a/b/c/x.py": "one\n",
+        }
+        base = fx.commit(files)
+        head = fx.commit({"a/b/c/x.py": "two\n"})
+        index = r.build_review_index(fx.root, base)
+        with self.assertRaises(pr_watch_common.WatchError):
+            r.build_guide_bundle(fx.root, base, ["a/b/c/x.py"], index=index)
+        with mock.patch.object(r, "run") as execute:
+            with self.assertRaises(pr_watch_common.WatchError):
+                r.review("o/r", _pr(head=head, base=base), fx.root,
+                         {"timeout_seconds": 300})
+        execute.assert_not_called()
+
+
+class NonUtf8PathTests(unittest.TestCase):
+    def test_changed_paths_rejects_non_utf8_bytes_as_watch_error(self):
+        listed = subprocess.CompletedProcess(
+            ["git", "diff"], 0, b"ok.py\0bad_\xff.py\0", b"")
+        with mock.patch.object(r.pr_watch_common, "run", return_value=listed):
+            with self.assertRaises(pr_watch_common.WatchError) as caught:
+                r.changed_paths("/wt", BASE_OID, OID)
+        self.assertNotIsInstance(caught.exception, UnicodeDecodeError)
+        self.assertIn("UTF-8", str(caught.exception))
+
+    def test_checked_git_rejects_non_utf8_output_as_watch_error(self):
+        diff = subprocess.CompletedProcess([], 0, b"+++ b/bad_\xff.py\n@@ -1 +1 @@\n+x\n", b"")
+        with mock.patch.object(r.pr_watch_common, "run", return_value=diff):
+            with self.assertRaises(pr_watch_common.WatchError):
+                r.changed_lines("/wt", BASE_OID, OID)
+
+    def test_real_git_non_utf8_changed_path_fails_closed(self):
+        fx = GitFixture(self)
+        fx.init()
+        fx.write("a.py", "one\n")
+        base = fx.commit({})
+        # Put a raw non-UTF-8 path in the Git index without creating it on disk
+        # (macOS rejects invalid UTF-8 filenames at the filesystem layer).
+        blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], input=b"new\n",
+                              cwd=fx.root, env=fx.env, check=True, capture_output=True).stdout
+        blob_oid = blob.decode("ascii").strip()
+        subprocess.run([b"git", b"update-index", b"--add", b"--cacheinfo",
+                        ("100644,%s," % blob_oid).encode() + b"bad_\xff.py"],
+                       cwd=fx.root, env=fx.env, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-qm", "bad path"], cwd=fx.root, env=fx.env,
+                       check=True, capture_output=True)
+        head = fx.git("rev-parse", "HEAD").strip()
+        with self.assertRaises(pr_watch_common.WatchError):
+            r.changed_paths(fx.root, base, head)
+        with self.assertRaises(pr_watch_common.WatchError):
+            r.changed_lines(fx.root, base, head)
+        with mock.patch.object(r, "run") as execute:
+            with self.assertRaises(pr_watch_common.WatchError):
+                r.review("o/r", _pr(head=head, base=base), fx.root, {"timeout_seconds": 300})
+        execute.assert_not_called()
+
+    def test_valid_utf8_non_ascii_changed_path_is_accepted(self):
+        fx = GitFixture(self)
+        fx.init()
+        fx.write("caf\u00e9.py", "one\n")
+        base = fx.commit({})
+        fx.write("caf\u00e9.py", "one\ntwo\n")
+        head = fx.commit({})
+        self.assertEqual(r.changed_paths(fx.root, base, head), ["caf\u00e9.py"])
+        self.assertEqual(r.changed_lines(fx.root, base, head), {"caf\u00e9.py": {2}})
 
 
 def _pr(head="a" * 40, base=BASE_OID):

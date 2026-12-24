@@ -169,8 +169,8 @@ func TestRapidUsageLineFilterGrammar(t *testing.T) {
 	})
 }
 
-// TestRapidVerdictEligibilityExactlyOneCall pins the display-only eligibility
-// predicate against structurally generated verdicts.
+// TestRapidVerdictEligibilityExactlyOneCall pins which structurally generated
+// verdicts may have a message preview.
 func TestRapidVerdictEligibilityExactlyOneCall(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		calls := rapid.IntRange(0, 3).Draw(t, "calls")

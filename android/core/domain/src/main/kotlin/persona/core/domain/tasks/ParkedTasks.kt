@@ -28,7 +28,7 @@ fun parkedWaitStartMs(todo: Todo, now: Long): Long? {
     if (wait != null) {
         return parseTime(wait.since)?.toEpochMilli()?.takeIf { it > 0L }
     }
-    if (todo.isDone || todo.supervision?.state != "parked") return null
+    if (todo.effectiveDoneAt() != null || todo.supervision?.state != "parked") return null
     val reviews = todo.supervision?.reviews.orEmpty()
     var earliest: Long? = null
     for (i in reviews.lastIndex downTo 0) {

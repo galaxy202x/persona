@@ -649,6 +649,17 @@ func (a *launcherAvailability) CheckQuota(ctx context.Context, launcher string, 
 		} else if a.s.AgyDefaultModelExhausted(ctx, a.machine, launcher, result.agent) {
 			r, _ = a.s.LauncherHealth(ctx, a.machine, launcher)
 			bad = true
+		} else if defModel := cmp.Or(a.s.cachedLauncherDefaultModel(ctx, a.machine, launcher), strings.TrimSpace(target.Model)); defModel != "" {
+			now := a.now
+			if now.IsZero() {
+				now = time.Now()
+			}
+			if until, cooling := a.s.ModelCapacityCooldown(ctx, a.machine, launcher, target.QuotaScope, defModel, now); cooling {
+				result.capacityLimited = true
+				result.Reset = until
+				result.reason = launcher + " (" + defModel + ") is temporarily cooling down after capacity shortage (until " + until.UTC().Format(time.RFC3339) + ")"
+				return result
+			}
 		}
 	}
 	if bad {

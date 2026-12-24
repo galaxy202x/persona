@@ -241,10 +241,10 @@ func TestProjectionOfTheManagersList(t *testing.T) {
 	e.f.setSessions("server", proto.Session{MachineID: "server", SessionID: "s1", Title: "Hedge trimming",
 		Status: proto.StatusWorking, State: proto.StateWorking, StateSince: began, UpdatedAt: began,
 		Activity: "measuring the hedge"})
-	// The failed start's earlier run moved ten hours after the failure (its session's times are what dates it).
+	// The failed start's own failed run moved ten hours after the failure (its session's times are what dates it).
 	moved := began.Add(10 * time.Hour)
 	e.f.setSessions("box", proto.Session{MachineID: "box", SessionID: "s2", Title: "Ferry booking",
-		Status: proto.StatusIdle, State: proto.StateIdle, StateSince: moved, UpdatedAt: moved})
+		Status: proto.StatusIdle, State: proto.StateIdle, StateSince: moved, UpdatedAt: moved, StartError: "The computer is offline"})
 	var created struct{ Todo Todo }
 	_ = json.Unmarshal(e.must("POST", "/api/v1/todos", `{"title":"Water the roses","project":"Garden"}`).Body.Bytes(), &created)
 	plain := created.Todo

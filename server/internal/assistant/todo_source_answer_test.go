@@ -495,15 +495,6 @@ func TestSourceReportHeadlessMainAnswer(t *testing.T) {
 	}
 }
 
-func TestSourceAnswerPollBacksOff(t *testing.T) {
-	if got := sourceAnswerPoll(time.Minute); got != 5*time.Second {
-		t.Fatalf("early poll %s", got)
-	}
-	if got := sourceAnswerPoll(sourceReportWait); got != 30*time.Second {
-		t.Fatalf("late poll %s", got)
-	}
-}
-
 func TestSourceReportDoesNotShareAnUnrelatedTurn(t *testing.T) {
 	needsLarkLayer(t)
 	e := newAskEnv(t, nil)

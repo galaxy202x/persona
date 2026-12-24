@@ -398,28 +398,28 @@ test('chat appearance options default off, persist apart from the Hub, and resto
   assert.deepEqual(deviceLookBoundary.calls, []);
 });
 
-test('sidebar conversation trees default off and are restored from the device across Hub changes', async () => {
+test('sidebar conversation trees default on and are restored from the device across Hub changes', async () => {
   deviceLookBoundary.reset();
   const look = await openModel();
-  assert.equal(look.sidebarConversationTreeEnabled, false);
-  assert.equal(await look.setSidebarConversationTreeEnabled(true), true);
+  assert.equal(look.sidebarConversationTreeEnabled, true);
+  assert.equal(await look.setSidebarConversationTreeEnabled(false), true);
   assert.deepEqual(deviceLookBoundary.calls, []);
 
   const restored = new DeviceLook();
   const changes = [];
   const unsubscribe = restored.subscribeSidebarConversationTree(value => changes.push(value));
   await restored.initialize({ filesDir: '/private/app' });
-  assert.equal(restored.sidebarConversationTreeEnabled, true);
-  assert.deepEqual(changes, [true]);
+  assert.equal(restored.sidebarConversationTreeEnabled, false);
+  assert.deepEqual(changes, [false]);
   await restored.bind(makeClient({ profileId: 'profile-2', hubId: 'hub-2' }));
   await restored.forgetHub('profile-2', 'hub-2');
-  assert.equal(restored.sidebarConversationTreeEnabled, true);
-  assert.deepEqual(changes, [true]);
+  assert.equal(restored.sidebarConversationTreeEnabled, false);
+  assert.deepEqual(changes, [false]);
 
   unsubscribe();
-  assert.equal(await restored.setSidebarConversationTreeEnabled(false), true);
-  assert.equal((await openModel()).sidebarConversationTreeEnabled, false);
-  assert.deepEqual(changes, [true]);
+  assert.equal(await restored.setSidebarConversationTreeEnabled(true), true);
+  assert.equal((await openModel()).sidebarConversationTreeEnabled, true);
+  assert.deepEqual(changes, [false]);
 });
 
 test('sidebar conversation trees switch immediately during saves and restore the last saved choice on failure', async () => {
@@ -430,26 +430,26 @@ test('sidebar conversation trees switch immediately during saves and restore the
   const firstSave = Promise.withResolvers();
   const firstStarted = Promise.withResolvers();
   deviceLookBoundary.putGate = async (_key, value) => {
-    if (value === 'false') throw new Error('disk unavailable');
+    if (value === 'true') throw new Error('disk unavailable');
     firstStarted.resolve();
     await firstSave.promise;
   };
 
-  const enabling = look.setSidebarConversationTreeEnabled(true);
-  assert.equal(look.sidebarConversationTreeEnabled, true);
-  await firstStarted.promise;
   const disabling = look.setSidebarConversationTreeEnabled(false);
   assert.equal(look.sidebarConversationTreeEnabled, false);
-  assert.deepEqual(changes, [true, false]);
+  await firstStarted.promise;
+  const enabling = look.setSidebarConversationTreeEnabled(true);
+  assert.equal(look.sidebarConversationTreeEnabled, true);
+  assert.deepEqual(changes, [false, true]);
   firstSave.resolve();
 
-  assert.deepEqual(await Promise.all([enabling, disabling]), [true, false]);
-  assert.equal(look.sidebarConversationTreeEnabled, true);
+  assert.deepEqual(await Promise.all([disabling, enabling]), [true, false]);
+  assert.equal(look.sidebarConversationTreeEnabled, false);
   assert.equal(look.error, 'device_look_storage_failed');
-  assert.deepEqual(changes, [true, false, true]);
+  assert.deepEqual(changes, [false, true, false]);
   deviceLookBoundary.putGate = undefined;
-  assert.equal(await look.setSidebarConversationTreeEnabled(false), true);
-  assert.equal((await openModel()).sidebarConversationTreeEnabled, false);
+  assert.equal(await look.setSidebarConversationTreeEnabled(true), true);
+  assert.equal((await openModel()).sidebarConversationTreeEnabled, true);
 });
 
 test('device-only menu choices persist together, survive invalid storage, and keep the last saved value on write failure', async () => {

@@ -34,6 +34,7 @@ type AutoConfigureOpts struct {
 	Region            string // "feishu" or "lark" (used for developer console links)
 	EnableGroupAllMsg bool
 	EnableMeeting     bool
+	EnableCalendar    bool   // opt-in calendar user scopes (default false)
 	OwnerOpenID       string // optional: send a best-effort welcome DM after publish
 }
 
@@ -70,10 +71,16 @@ func (c *Client) AutoConfigure(ctx context.Context, opts AutoConfigureOpts) Conf
 		return rep
 	}
 
-	scopes := ScopesForSpec(BeginSpec{
+	spec := BeginSpec{
 		EnableGroupAllMsg: opts.EnableGroupAllMsg,
 		EnableMeeting:     opts.EnableMeeting,
-	})
+		EnableCalendar:    opts.EnableCalendar,
+	}
+	tenantScopes := ScopesForSpec(spec)
+	userScopes := UserScopesForSpec(spec)
+	addScopes := tokenScopesPayload(tenantScopes, "tenant")
+	addScopes = append(addScopes, tokenScopesPayload(filterAppConfigUserScopes(userScopes), "user")...)
+
 	events := append([]string(nil), BaseConfigureEvents...)
 	if opts.EnableMeeting {
 		events = append(events, MeetingConfigureEvents...)
@@ -82,7 +89,7 @@ func (c *Client) AutoConfigure(ctx context.Context, opts AutoConfigureOpts) Conf
 
 	configBody := map[string]any{
 		"scope": map[string]any{
-			"add_scopes": tenantScopesPayload(scopes),
+			"add_scopes": addScopes,
 		},
 		"event": map[string]any{
 			"subscription_type": "websocket",
@@ -158,13 +165,28 @@ func (c *Client) tryGreetOwner(ctx context.Context, opts AutoConfigureOpts, rep 
 	}
 }
 
-func tenantScopesPayload(names []string) []map[string]string {
+func tokenScopesPayload(names []string, tokenType string) []map[string]string {
 	out := make([]map[string]string, 0, len(names))
 	for _, n := range names {
-		out = append(out, map[string]string{
-			"scope_name": n,
-			"token_type": "tenant",
-		})
+		if trimmed := strings.TrimSpace(n); trimmed != "" {
+			out = append(out, map[string]string{
+				"scope_name": trimmed,
+				"token_type": tokenType,
+			})
+		}
+	}
+	return out
+}
+
+// filterAppConfigUserScopes strips OAuth-only pseudo-scopes such as offline_access
+// that are passed in device_authorization requests but rejected by Open Platform add_scopes.
+func filterAppConfigUserScopes(names []string) []string {
+	out := make([]string, 0, len(names))
+	for _, n := range uniqueNonEmpty(names) {
+		if strings.EqualFold(n, ScopeOfflineAccess) {
+			continue
+		}
+		out = append(out, n)
 	}
 	return out
 }

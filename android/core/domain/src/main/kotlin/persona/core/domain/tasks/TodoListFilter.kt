@@ -123,7 +123,7 @@ fun hiddenWaiting(
     now: Long,
     restored: Map<String, Long> = emptyMap(),
     zone: ZoneId = ZoneId.systemDefault(),
-    superseded: Set<String> = supersededFailedStarts(todos),
+    superseded: Set<String> = supersededFailedStarts(todos, lookup),
     pendingCards: Map<SessionKey, List<Interaction>> = emptyMap(),
 ): Int {
     val ids = shown.mapTo(HashSet()) { it.id }

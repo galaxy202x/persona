@@ -33,7 +33,7 @@ func openNavigationTestDB(t *testing.T) *db.DB {
 
 func navigationDurableItems() []proto.Item {
 	return []proto.Item{
-		{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "First question"},
+		{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "First question", TS: time.Unix(100, 0).UTC()},
 		{ID: "u1#1", Seq: 1, Role: "user", Kind: proto.KindImage, Image: &proto.Image{Mime: "image/png", Lazy: true}},
 		{ID: "a1#0", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "First answer"},
 		{ID: "u2#0", Seq: 3, Role: "user", Kind: proto.KindText, Text: "Second question"},

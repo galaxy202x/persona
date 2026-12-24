@@ -445,8 +445,10 @@ func FormatResumedAcceptWaitForRound(
 	})
 	// How the round ended is read only now, past the workers still at work (stop is read lazily: transcripts). An
 	// interrupted round is run again or left to the owner, whatever holds its settle (named, so the supervisor knows
-	// whose round it is). A round otherwise unfinished or unread keeps the holders' own advice when it has holders
-	// (reconnect, check the transcript): its workers may still finish it, and a rerun would duplicate the work.
+	// whose round it is). So is one whose stopped worker cannot show that it finished (RoundStop.unsure): waiting for
+	// that one changes nothing, only for a worker whose computer is away. A round otherwise unfinished or unread keeps
+	// the holders' own advice when it has holders (reconnect, check the transcript): its workers may still finish it,
+	// and a rerun would duplicate the work.
 	var round RoundStop
 	if stop != nil {
 		round = stop()
@@ -457,6 +459,18 @@ func FormatResumedAcceptWaitForRound(
 			reason += "; settle held by " + holders
 		}
 		return reason + "; run this round again, or ask the owner to decide"
+	}
+	if round.unsure != "" {
+		reason := round.reason()
+		if holders != "" {
+			reason += "; settle held by " + holders
+		}
+		if hasUnreachable {
+			reason += "; wait for the unreachable machine to reconnect: its worker may still finish the round. Otherwise"
+		} else {
+			reason += ";"
+		}
+		return reason + " run this round again, or ask the owner to check the result and mark the task done in the app"
 	}
 	if holders == "" && round.reason() != "" {
 		return round.reason() + "; run this round again, or ask the owner to decide"

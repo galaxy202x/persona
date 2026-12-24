@@ -310,10 +310,16 @@ func ReviewCancelApplies(reviewAt time.Time, reopenedAt *time.Time) bool {
 	return reopenedAt == nil || !reviewAt.Before(*reopenedAt)
 }
 
-// cancelNote is why the to-do was cancelled: for direct cancellations its own cancelled_reason, else the first line
-// of the current cancelling review's note, falling back to cancelled_reason.
+// DirectCancelOverride reports whether a stored cancellation's done_reason came from a non-review cancellation
+// (such as direct HTTP cancel or merge) rather than task_review, which stores an empty reason or a prefixed one.
+func DirectCancelOverride(doneBy, doneReason string) bool {
+	return doneBy == doneByCancelled && doneReason != "" && !strings.HasPrefix(doneReason, "取消：") // i18n-ignore: matches task_review's stored done_reason prefix
+}
+
+// cancelNote is why the to-do was cancelled: for explicit direct cancellations its own cancelled_reason, else the first
+// line of the current cancelling review's note, falling back to cancelled_reason.
 func cancelNote(f *Facts) string {
-	if f.DoneBy == doneByCancelled || f.DirectCancel {
+	if f.DirectCancel || DirectCancelOverride(f.DoneBy, f.CancelledReason) {
 		return firstLine(f.CancelledReason)
 	}
 	if v := f.Supervision; v != nil {
@@ -330,7 +336,7 @@ func cancelNote(f *Facts) string {
 			}
 		}
 	}
-	return f.CancelledReason
+	return firstLine(f.CancelledReason)
 }
 
 // ---- row 1: a failed start ----

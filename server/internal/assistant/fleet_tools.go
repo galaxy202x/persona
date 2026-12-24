@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/mcpdedup"
 	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
+	"github.com/nwverse/persona/server/internal/assistant/notifygate"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/phonetools"
 	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
@@ -100,7 +101,7 @@ var (
 func (s *Service) phoneTools(ctx context.Context) []proto.Tool {
 	return s.phoneKept.List(ctx, phoneToolTries, phoneToolRetry, func(ctx context.Context, out any) error {
 		return s.appCall(ctx, assistantwire.AppPhone, assistantwire.PhoneTools, map[string]any{}, out)
-	}, augmentPhoneNotifyTools, s.logf)
+	}, notifygate.AugmentPhoneNotifyTools, s.logf)
 }
 
 func readAccess(s *Service) toolscope.Access {
@@ -604,7 +605,7 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 					held:       true,
 					heldReason: heldReason,
 				})
-				return proto.TextResult(phoneNotifyHeldText(s.lang(ctx), heldReason), false)
+				return proto.TextResult(notifygate.HeldText(s.lang(ctx), heldReason), false)
 			}
 			phoneNotifyDecision = decision
 			stripped := false

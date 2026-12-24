@@ -350,20 +350,19 @@ var assistantScriptPrefilter = compileAC16Prefilter([]ac16PatGroup{
 	},
 })
 
-// --- Adhoc incident shell & step-checklist prefilter ---
+// --- Adhoc incident shell prefilter ---
 
 const (
 	v06BitAdhocIncident uint16 = 1 << iota
 	v06BitAdhocCommit
 	v06BitAdhocDateMonth
 	v06BitAdhocShell
-	v06BitStepChecklist
 	v06BitExplicitCorrection
 	// Synthesized from inline year check or digit + month.
 	v06BitAdhocDate
 
 	v06AdhocBitAll = v06BitAdhocIncident | v06BitAdhocCommit | v06BitAdhocDate |
-		v06BitAdhocShell | v06BitStepChecklist | v06BitExplicitCorrection
+		v06BitAdhocShell | v06BitExplicitCorrection
 )
 
 var v06AdhocAC = compileAC16Prefilter([]ac16PatGroup{
@@ -393,12 +392,6 @@ var v06AdhocAC = compileAC16Prefilter([]ac16PatGroup{
 			"adhoc", "ad-hoc", "one-off", "off",
 			"failed", "crashed", "timed", "broken", "expired",
 			"临时", "单次", "一次性", "这次", "本次",
-		},
-	},
-	{
-		bit: v06BitStepChecklist,
-		pats: []string{
-			"step", "步", "先做",
 		},
 	},
 	{
@@ -443,7 +436,7 @@ func scanV06AdhocPrefilter(s string) uint16 {
 			acMask |= v06AdhocAC.nodes[state].mask
 		}
 	}
-	mask := acMask & (v06BitAdhocCommit | v06BitAdhocShell | v06BitStepChecklist | v06BitExplicitCorrection)
+	mask := acMask & (v06BitAdhocCommit | v06BitAdhocShell | v06BitExplicitCorrection)
 	if hasTwoDigits && acMask&v06BitAdhocIncident != 0 {
 		mask |= v06BitAdhocIncident
 	}

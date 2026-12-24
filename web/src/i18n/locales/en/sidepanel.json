@@ -66,5 +66,6 @@
   "new_tab_heading": "What would you like to open?",
   "new_tab_no_agent": "Once this chat hands a task to an Agent, you can open its chat and files here too.",
   "pick_agent": "Choose the Agent these tabs show",
-  "agent_needs_you": "An Agent needs you"
+  "agent_needs_you": "An Agent needs you",
+  "agent_cancelled": "Cancelled"
 }

@@ -37,12 +37,15 @@ describe("conversation origins (docs/protocol/protocol.md「Origin of assistant 
     expect(parseOriginFilter(undefined)).toBe("all");
     expect(parseOriginFilter("bogus")).toBe("all");
     expect(parseOriginFilter("mine")).toBe("mine");
+    expect(parseOriginFilter("directions")).toBe("directions");
     expect(parseOriginFilter("inbox")).toBe("inbox");
     expect(matchesOrigin(conv("a", { origin: "inbox" }), "mine")).toBe(false);
     expect(matchesOrigin(conv("a", { origin: "channel" }), "mine")).toBe(true);
     expect(matchesOrigin(conv("a", { origin: "inbox" }), "inbox")).toBe(true);
     expect(matchesOrigin(conv("a", { origin: "task" }), "inbox")).toBe(false);
     expect(matchesOrigin(conv("a", { origin: "task" }), "all")).toBe(true);
+    expect(matchesOrigin(conv("lead-1"), "directions", undefined, undefined, new Set(["lead-1"]))).toBe(true);
+    expect(matchesOrigin(conv("plain"), "directions", undefined, undefined, new Set(["lead-1"]))).toBe(false);
   });
 
   it("filters to every chat an external source opened for the phone tab bar's External", () => {

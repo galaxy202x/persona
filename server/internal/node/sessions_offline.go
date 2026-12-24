@@ -285,30 +285,24 @@ func (n *Node) scanOffline() []proto.Session {
 			cands = append(cands, cand{p, st, count})
 			continue
 		}
-		// For transcripts older than the ordinary window, avoid opening every coding workspace just to classify it.
-		// Node state can decide directly; otherwise only a project that can encode a Space directory needs a head read.
-		if age > offlineWindow {
-			if n.state != nil {
-				if state, ok := n.state.get(id); ok && state.Cwd != "" {
-					if !identity.InSpace(state.Cwd) {
-						continue
-					}
-					cands = append(cands, cand{p, st, spaceOnes})
-					continue
-				}
-			}
-			if !assistantSpace && !spaceProjectPossible(base) {
-				continue
+		var stateCwd string
+		if n.state != nil {
+			if state, ok := n.state.get(id); ok {
+				stateCwd = state.Cwd
 			}
 		}
-		// A Space directory is known from the transcript's start/current directory, not from the lossy encoded
-		// project name. Read the cached meta before applying the ordinary seven-day cutoff so a 7–30 day old Space
-		// conversation is neither dropped nor charged to the others' budget.
-		m := n.meta(p, st)
-		cwd := m.cwd
-		if cwd == "" {
-			cwd = m.start
+		switch sessionexec.OfflineBucket(age, stateCwd, assistantSpace, base) {
+		case -1:
+			continue
+		case 0:
+			cands = append(cands, cand{p, st, others})
+			continue
+		case 1:
+			cands = append(cands, cand{p, st, spaceOnes})
+			continue
 		}
+		m := n.metaQuick(p, st)
+		cwd := cmp.Or(m.cwd, m.start)
 		inSpace := identity.InSpace(n.assistantHome(id, cwd))
 		if age > offlineWindow && !inSpace {
 			continue

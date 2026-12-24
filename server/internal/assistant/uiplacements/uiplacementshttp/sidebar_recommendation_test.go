@@ -148,7 +148,8 @@ func TestDirectionBadgeDefaultsHiddenAndAdoptsPerScope(t *testing.T) {
 		compact       assistantwire.UIPlacementScope    = "web:compact"
 	)
 
-	// 1. Fresh install initializes the direction badge as hidden on both Web form factors.
+	// 1. Fresh install initializes the direction badge as pinned on both Web form factors
+	// (one-in-one-out swap with conversation-row-machine=hidden) while native scopes stay hidden.
 	freshStore := &platformtest.MemStore{}
 	freshMux := http.NewServeMux()
 	Routes(muxBinder(freshMux), "carrier", func() Store { return freshStore }, nil, nil)
@@ -156,8 +157,11 @@ func TestDirectionBadgeDefaultsHiddenAndAdoptsPerScope(t *testing.T) {
 		uiPlacementRequest(freshMux, http.MethodGet, assistantwire.UIPlacementsPath, hub, "full", nil), http.StatusOK)
 	for _, scope := range []assistantwire.UIPlacementScope{regular, compact} {
 		got := placementsOn(fresh.Effective, scope, conversations, "web")
-		if !slices.Contains(got, badge.String()+"=hidden") {
-			t.Fatalf("%s fresh install placements = %v, want %s=hidden", scope, got, badge)
+		if !slices.Contains(got, badge.String()+"=pinned") {
+			t.Fatalf("%s fresh install placements = %v, want %s=pinned", scope, got, badge)
+		}
+		if !slices.Contains(got, "core/navigation.conversation-row-machine=hidden") {
+			t.Fatalf("%s fresh install placements = %v, want conversation-row-machine=hidden", scope, got)
 		}
 	}
 

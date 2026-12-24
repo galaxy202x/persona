@@ -222,7 +222,38 @@ with no choice in it ("is rigorous").
 **workflow** (how the user handles a kind of task). From the user's own lines: how the user goes about a kind of
 task: steps and their order, who does what, what they check, how they hand off, follow up or close. type: the kind of
 task (open: name it from the data). situation: when the kind of task comes up. choice: how the user does it. why:
-their reason when given. object: the project, when it is about one. Someone else's steps are not the user's workflow.
+their reason when given. object: the project, when it is about one. Someone else's steps alone are not the user's
+workflow.
+
+Set `workflow_kind` to one of three equal subtypes:
+- `action_flow`: an ordered way to produce, validate or deliver something. Fictional generic example: migrating a
+  library catalog - inventory the records, validate the identifier mappings, rehearse on a small subset, switch the
+  catalog, and keep a rollback copy.
+- `thinking_flow`: an ordered way to analyze, investigate or decide. Fictional generic example: debugging a failing
+  build - reproduce with a minimal input, inspect the earliest stage that diverges, test one hypothesis, then record
+  the confirmed cause and the check that prevents it recurring.
+- `affair_flow`: an ordered way to move a shared matter forward. Fictional generic example: moving a community garden
+  to another site - align the organizers on responsibilities, confirm the schedule with the people affected, set a
+  review checkpoint, and publish the final arrangement.
+
+Give every workflow observation this structure when the lines support it:
+- `task_type`: one coarse bucket: `problem_discovery` (framing or investigating the problem), `solution_design`
+  (options, architecture or strategy), `build_and_ship` (implementation, verification or release), `incident_debug`
+  (failure investigation or mitigation), `cross_party_coord` (alignment, delegation or reporting across parties),
+  `open_deliberation` (an unsettled decision or route), `review_and_retro` (review, acceptance or retrospective), or
+  `personal_affair` (a non-work matter). Leave it empty only when none fits.
+- `task_hint`: a short open phrase naming the situation, such as "catalog migration" or "build failure triage".
+- `steps`: 2 to 5 ordered action phrases, each describing something the user actually does or checks. Do not invent
+  missing steps. When at least two steps are present they may also form choice; the program joins them if choice is
+  empty.
+- `anti_patterns`: 0 to 2 concrete skipped-step or rework warnings, such as switching a catalog before validating
+  identifiers.
+- `exit_criteria`: an optional observable completion condition.
+
+Boundary: one value fork or one preference is judgement, not a flow; multiple ordered analysis moves are
+`thinking_flow`. A standing request about how the AI speaks or reports is interaction, not `affair_flow`. Concrete
+host, path, port, command or flag details belong to tools. A one-off arrangement for a single day is not a reusable
+workflow.
 
 **people** (one line for the card of someone the user deals with). person: the known id (person:<id> or people/<id>)
 or the name as written. Use everything about that person in the lines, not only what they said to the user:
@@ -370,7 +401,9 @@ pleasantry ("thanks, boss", "master", "sir") is not a relation.
   - `direct_human` (non-dispatched 1:1 interactive/reflective user conversation): full facets allowed from the user's
     own direct lines (`direct_self_statement` / `direct_self_correction`), NEVER from the agent's own lines;
   - `coding_agent` / segments: tools experience and repository/system topology facts; interaction or judgement ONLY when
-    the user themself directly typed a non-relayed correction; never persona, workflow or people cards;
+    the user themself directly typed a non-relayed correction; workflow ONLY for the user's own directly typed,
+    non-relayed demonstration or correction of reusable steps, with `is_software_spec: false`; never derive workflow
+    from agent-written steps, a relayed instruction or a one-off task request; never persona or people cards;
   - `dispatched_task` (supervisor/platform-dispatched): never persona, workflow, people or judgement; interaction ONLY
     for non-relayed direct user corrections;
   - `meta_dev` (developing agents, prompts or extensions): set `is_software_spec: true` for any software/prompt/tool
@@ -400,7 +433,10 @@ pleasantry ("thanks, boss", "master", "sir") is not a relation.
   the server?" does not say it runs there).
 - interaction, judgement, workflow and persona rest on the user's own lines (speaker "我"): at least one quote is the
   user saying something of their own. A bare agreement ("好", "可以", "ok") with what someone else proposed does not
-  count: the proposal is theirs. Words that appear only in the AI's text are never the user's.
+  count: the proposal is theirs. Words that appear only in the AI's text are never the user's. For workflow in a
+  discussion, another person's or the assistant's lines may also be cited as context, but the primary evidence must
+  include the user's own substantive modification, decision, step demonstration or correction; the proposed steps
+  themselves may come from the cited context.
 - A people line rests on lines whose speaker is known (who set), or on the user's lines; never on a line with no who.
 - A claim about what someone decided or promised cites that person's own line.
 - Text an agent wrote (speaker "我·代写", "Generated with", "Co-Authored-By"), pasted logs and automated messages are

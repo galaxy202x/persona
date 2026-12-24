@@ -749,11 +749,25 @@ func (c *Component) selectLauncherBackupCandidate(ctx context.Context, p ModelPu
 				}
 			}
 		}
-		if !localBlocked && !isProbe && machine != "" && cand.Model != "" {
-			if capUntil, cooling := c.ModelCapacityCooldown(ctx, machine, ln, "", cand.Model, now); cooling {
-				localBlocked = true
-				if capUntil.After(localUntil) {
-					localUntil = capUntil
+		if !localBlocked && !isProbe && machine != "" {
+			candScope, candHereModel := "", ""
+			if candHereKnown {
+				if hIdx := slices.IndexFunc(candHere, func(l proto.Launcher) bool { return l.Name == ln }); hIdx >= 0 {
+					candScope = candHere[hIdx].QuotaScope
+					candHereModel = strings.TrimSpace(candHere[hIdx].Model)
+				}
+			}
+			candScope = cmp.Or(candScope, c.LauncherQuotaScope(ctx, machine, ln))
+			capModel := cand.Model
+			if capModel == "" {
+				capModel = cmp.Or(c.cachedLauncherDefaultModel(ctx, machine, ln), candHereModel)
+			}
+			if capModel != "" {
+				if capUntil, cooling := c.ModelCapacityCooldown(ctx, machine, ln, candScope, capModel, now); cooling {
+					localBlocked = true
+					if capUntil.After(localUntil) {
+						localUntil = capUntil
+					}
 				}
 			}
 		}

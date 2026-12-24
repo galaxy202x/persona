@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/startops"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -25,6 +26,7 @@ type interactiveTurnInput struct {
 	Lang        i18n.Lang              `json:"lang,omitempty"`
 }
 
+// interactiveTurnResult is the outcome stored for a queued turn and exposed on its receipt.
 type interactiveTurnResult struct {
 	Session      *proto.Session `json:"session,omitempty"`
 	LauncherNote string         `json:"launcher_note,omitempty"`
@@ -38,17 +40,6 @@ type interactiveTurnReply struct {
 	Target *SessionRef `json:"target,omitempty"`
 }
 
-// Keep durable turn admission ordered by destination and replayable.
-func (in interactiveTurnInput) targetKey() string {
-	if in.Handoff != nil && in.Handoff.Session != nil {
-		return in.Handoff.Session.MachineID + "/" + in.Handoff.Session.SessionID
-	}
-	if (in.Handoff != nil && in.Handoff.Main) || (in.Start != nil && in.Start.Start.Main) {
-		return "main"
-	}
-	return ""
-}
-
 func (s *Service) admitInteractiveTurn(w http.ResponseWriter, r *http.Request, id string, input interactiveTurnInput) bool {
 	st, ok := s.store().(startops.InteractiveStore)
 	if !ok {
@@ -56,12 +47,8 @@ func (s *Service) admitInteractiveTurn(w http.ResponseWriter, r *http.Request, i
 	}
 	digestInput := input
 	digestInput.Handoff = input.Handoff.WithoutReviewGeneration()
-	digest, err := startops.Digest(digestInput)
-	if err != nil {
-		apierr.Call(w, err)
-		return true
-	}
-	if input.Start != nil && input.Start.Start.Main {
+	startMain := input.Start != nil && input.Start.Start.Main
+	if startMain {
 		v, ok := s.savedSettings(r.Context())
 		if !ok {
 			apierr.Call(w, errAssistantSettingsUnread)
@@ -70,12 +57,11 @@ func (s *Service) admitInteractiveTurn(w http.ResponseWriter, r *http.Request, i
 		input.MainVersion = v.mainStamp(v.MainSelection)
 	}
 	input.Lang = i18n.From(r.Context()).Or(i18n.FromRequest(r))
-	raw, err := json.Marshal(input)
+	turn, err := startops.NewTurn(id, input, digestInput, input.Handoff, startMain)
 	if err != nil {
 		apierr.Call(w, err)
 		return true
 	}
-	turn := db.AssistantTurn{ID: id, Digest: digest, Input: raw, TargetKey: input.targetKey()}
 	startops.AdmitTurn(w, r, st, turn, s.interactiveTurnWake, s.interactiveTurnTiming, writeInteractiveTurn)
 	return true
 }
@@ -88,10 +74,7 @@ func (s *Service) readInteractiveTurn(w http.ResponseWriter, r *http.Request) {
 func writeInteractiveTurn(w http.ResponseWriter, row *db.AssistantTurn, status int) {
 	reply := interactiveTurnReply{ID: row.ID, State: row.State, Target: startops.TurnReceiptTarget(row)}
 	_ = json.Unmarshal(row.Result, &reply.interactiveTurnResult)
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	apierr.WriteJSON(w, reply)
+	startops.WriteTurnJSON(w, status, reply)
 }
 
 func (s *Service) interactiveTurnsLoop(ctx context.Context) {
@@ -113,32 +96,23 @@ func (s *Service) runInteractiveTurn(ctx context.Context, st startops.Interactiv
 	var result interactiveTurnResult
 	state, delay := "done", time.Duration(0)
 	if err := json.Unmarshal(row.Input, &in); err != nil {
-		state, result = "failed", interactiveTurnError(err)
+		state, result = "failed", s.interactiveTurnError(ctx, in, err)
 	} else {
 		call, cancel := context.WithTimeout(i18n.With(ctx, in.Lang), startops.DefaultExecTimeout)
 		state, result, delay = s.executeInteractiveTurn(call, row, in)
 		cancel()
 	}
-	raw, err := json.Marshal(result)
-	if err == nil {
-		err = startops.SettleTurn(ctx, st, row, state, raw, delay)
-	}
-	if err != nil {
-		s.logf("assistant turns: could not store %s outcome: %v", state, err)
-	}
+	startops.SettleTurn(ctx, st, row, state, result, delay, s.logf)
 }
 
 func (s *Service) executeInteractiveTurn(ctx context.Context, row db.AssistantTurn, in interactiveTurnInput) (string, interactiveTurnResult, time.Duration) {
+	var result interactiveTurnResult
 	if len(row.Result) != 0 {
-		var result interactiveTurnResult
-		if err := json.Unmarshal(row.Result, &result); err != nil || result.Session == nil || !validSessionID(result.Session.SessionID) || result.Session.MachineID == "" {
+		if err := json.Unmarshal(row.Result, &result); err != nil || result.Session == nil || !validSessionID(result.Session.SessionID) || result.Session.MachineID == "" || (in.Start == nil && in.Handoff == nil) {
 			return "unknown", interactiveTurnResult{}, 0
 		}
 		if in.Start != nil {
 			return "done", result, 0
-		}
-		if in.Handoff == nil {
-			return "unknown", interactiveTurnResult{}, 0
 		}
 		started := time.Now()
 		err := s.completeQueuedInboxHandoff(ctx, *in.Handoff, row.ID, result.Session)
@@ -147,18 +121,17 @@ func (s *Service) executeInteractiveTurn(ctx context.Context, row db.AssistantTu
 			return "done", result, 0
 		}
 		if errors.Is(err, errStaleInboxTurn) || errors.Is(err, errSuggestionStale) {
-			return "failed", interactiveTurnError(err), 0
+			return "failed", s.interactiveTurnError(ctx, in, err), 0
 		}
 		return "recording", result, 5 * time.Second // delivery is already confirmed, only retry the record
 	}
-	var result interactiveTurnResult
 	var err error
 	switch {
 	case in.Start != nil || in.Workspace != nil:
 		if in.Workspace != nil {
 			params, err := s.workspaceTurns().Prepare(ctx, *in.Workspace, row.ID)
 			if err != nil {
-				return "failed", interactiveTurnError(err), 0
+				return "failed", s.interactiveTurnError(ctx, in, err), 0
 			}
 			in.Start = &appConversationStart{Start: params, Device: wireids.DeviceID(row.DeviceID)}
 		} else {
@@ -171,10 +144,10 @@ func (s *Service) executeInteractiveTurn(ctx context.Context, row db.AssistantTu
 		call, attempt := startops.Track(ctx, nil)
 		started, launchErr := s.launchAppConversation(call, *in.Start)
 		if launchErr != nil {
-			return attempt.TurnFailure(launchErr), interactiveTurnError(launchErr), 0
+			return attempt.TurnFailure(launchErr), s.interactiveTurnError(ctx, in, launchErr), 0
 		}
 		if in.Workspace != nil && (started.Session.MachineID != in.Workspace.Root.MachineID || started.Session.SessionID != in.Workspace.Root.SessionID) {
-			return "unknown", interactiveTurnError(startops.ErrWorkspaceStartUnavailable), 0
+			return "unknown", s.interactiveTurnError(ctx, in, startops.ErrWorkspaceStartUnavailable), 0
 		}
 		result = interactiveTurnResult{Session: &started.Session, LauncherNote: started.LauncherNote}
 	case in.Handoff != nil:
@@ -184,9 +157,9 @@ func (s *Service) executeInteractiveTurn(ctx context.Context, row db.AssistantTu
 	}
 	if err != nil {
 		if startResultUnknown(err) || nodeMayHaveTaken(err) || relayInDoubt(err) {
-			return "unknown", interactiveTurnError(err), 0
+			return "unknown", s.interactiveTurnError(ctx, in, err), 0
 		}
-		return "failed", interactiveTurnError(err), 0
+		return "failed", s.interactiveTurnError(ctx, in, err), 0
 	}
 	if result.Session == nil || !validSessionID(result.Session.SessionID) || result.Session.MachineID == "" {
 		return "unknown", interactiveTurnResult{}, 0
@@ -197,8 +170,35 @@ func (s *Service) executeInteractiveTurn(ctx context.Context, row db.AssistantTu
 	return "done", result, 0
 }
 
-func interactiveTurnError(err error) interactiveTurnResult {
-	return interactiveTurnResult{Error: apierr.CallStatusBody(nil, http.StatusBadGateway, err)}
+func (s *Service) interactiveTurnError(ctx context.Context, in interactiveTurnInput, err error) interactiveTurnResult {
+	lang := in.Lang.Or(i18n.From(ctx))
+	var handoffMachine, workspaceMachine, startMachine, name string
+	if in.Handoff != nil && in.Handoff.Session != nil {
+		handoffMachine = in.Handoff.Session.MachineID
+	}
+	if in.Workspace != nil {
+		workspaceMachine = in.Workspace.Root.MachineID
+	}
+	if in.Start != nil {
+		startMachine = in.Start.Start.MachineID
+	}
+	var cfg Settings
+	if in.Start != nil || in.Handoff != nil {
+		cfg = s.settings(ctx)
+	}
+	machineID := startops.TurnTargetMachine(in.Handoff != nil && in.Handoff.Main, in.Start != nil && in.Start.Start.Main,
+		handoffMachine, workspaceMachine, startMachine, cfg.mainRouteMachine(), cfg.MachineID)
+	// Fleet summaries can fall back to the computer's ID when it has no name.
+	if m, ok := s.fleetMachine(machineID); ok && m.Name != m.ID && m.Name != machineID {
+		name = m.Name
+	}
+	explicitStatus := 0
+	if refused, ok := errors.AsType[*models.PickError](err); ok {
+		explicitStatus, err = refused.Status, refused.Err
+	} else if errors.Is(err, errStaleInboxTurn) || errors.Is(err, errSuggestionStale) {
+		explicitStatus = http.StatusConflict
+	}
+	return interactiveTurnResult{Error: startops.TurnErrorBody(lang, name, explicitStatus, err)}
 }
 
 func (s *Service) interactiveTurnTiming(phase, launcher string, started time.Time, err error) {

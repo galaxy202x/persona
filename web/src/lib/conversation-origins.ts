@@ -62,7 +62,7 @@ export function primaryOriginLabel(filter: (typeof PRIMARY_ORIGIN_FILTERS)[numbe
 
 /** The filter of a `/history/<filter>` address; anything else is all of them. */
 export function parseOriginFilter(v: string | undefined): OriginFilter {
-  return v === "mine" || v === "external" || (AUTO_ORIGINS as readonly string[]).includes(v ?? "") ? (v as OriginFilter) : "all";
+  return v === "mine" || v === "directions" || v === "external" || (AUTO_ORIGINS as readonly string[]).includes(v ?? "") ? (v as OriginFilter) : "all";
 }
 
 export function matchesOrigin(
@@ -70,8 +70,10 @@ export function matchesOrigin(
   filter: OriginFilter,
   background?: string,
   taskChats?: TaskChatFallback,
+  leaders?: ReadonlySet<string>,
 ): boolean {
   if (filter === "all") return true;
+  if (filter === "directions") return Boolean(s.session_id && leaders?.has(s.session_id));
   const o = autoOrigin(s, background, taskChats);
   if (filter === "external") return (EXTERNAL_ORIGINS as readonly string[]).includes(o ?? "");
   return filter === "mine" ? o === undefined && !isContinuation({ title: s.title ?? "", continued_from: s.continued_from }) : o === filter;

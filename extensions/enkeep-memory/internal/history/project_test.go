@@ -337,3 +337,39 @@ func TestSettleUnitProjectionMatchesFullPopulationOnTouchedSlots(t *testing.T) {
 		}
 	}
 }
+
+// History answers skip the daily observation check, so projection enforces the
+// workflow structure contract itself.
+func TestProjectUnitBoundsWorkflowStructure(t *testing.T) {
+	answer := `{
+      "observations": [
+        {"facet":"workflow","text":"Move the fictional library catalog in a fixed order.",
+         "workflow_kind":"action_flow","task_type":"made_up_bucket","task_hint":" catalog move ",
+         "steps":["inventory records"," ","validate identifiers","rehearse a subset","switch the catalog","keep a rollback copy","extra step"],
+         "anti_patterns":["switching before validating","skipping the rehearsal","extra warning"],
+         "ctx":"real","evidence":[{"n":1,"quote":"inventory first, then validate","speaker":"Me"}]},
+        {"facet":"world","text":"The fictional library keeps a catalog.",
+         "workflow_kind":"action_flow","task_type":"build_and_ship","task_hint":"catalog move",
+         "steps":["inventory records","validate identifiers"],"anti_patterns":["skipping the rehearsal"],"exit_criteria":"done",
+         "ctx":"real","evidence":[{"n":2,"quote":"the library keeps a catalog","speaker":"Me"}]}
+      ]
+    }`
+	item := QueueItem{Chat: "synth-chat", Day: "1906-06-01", Fingerprint: "fp"}
+	p, err := ProjectUnit(item, answer, "2026-12-05T00:00:00Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Entries) != 2 {
+		t.Fatalf("entries = %d, want 2", len(p.Entries))
+	}
+	flow := p.Entries[0]
+	if flow.WorkflowKind != entry.WorkflowActionFlow || flow.TaskType != "" || flow.TaskHint != "catalog move" ||
+		len(flow.Steps) != 5 || len(flow.AntiPatterns) != 2 {
+		t.Fatalf("workflow structure not bounded: %+v", flow.WorkflowPatch())
+	}
+	other := p.Entries[1]
+	if other.WorkflowKind != "" || other.TaskType != "" || other.TaskHint != "" || other.ExitCriteria != "" ||
+		other.Steps != nil || other.AntiPatterns != nil {
+		t.Fatalf("non-workflow entry carries workflow structure: %+v", other.WorkflowPatch())
+	}
+}

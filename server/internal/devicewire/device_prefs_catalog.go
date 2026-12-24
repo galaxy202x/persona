@@ -28,7 +28,6 @@ var (
 		{Key: DevicePrefKeyDeviceNotificationPermission, Gesture: true},
 
 		// Browser-local Labs switches (spec/features.yaml scope:device + Labs.tsx local ConfigurationSources).
-		{Key: DevicePrefKeyDeviceLabsStagedNewAgent, Values: devicePrefOnOff},
 		{Key: DevicePrefKeyDeviceLabsTerminalLocalOutput, Values: devicePrefOnOff},
 		{Key: DevicePrefKeyDeviceLabsGraphNarrow, Values: devicePrefOnOff},
 		{Key: DevicePrefKeyDeviceLabsKbTopicTree, Values: devicePrefOnOff},
@@ -131,6 +130,12 @@ var (
 		{Key: DevicePrefKeyDeviceCodeWrap, Values: devicePrefOnOff},
 		{Key: DevicePrefKeyDeviceDiffWhitespace, Values: devicePrefOnOff},
 	}
+	// Retired/graduated device preferences kept on the wire for A6 rolling-upgrade compatibility (#40233).
+	// They are omitted from DevicePrefOptions / FilterDevicePrefOptions listings while remaining addressable
+	// via LookupDevicePrefOption so older hubs, CLIs, and callers do not fail with invalid.
+	retiredDevicePrefCatalog = []DevicePrefOption{
+		{Key: DevicePrefKeyDeviceLabsStagedNewAgent, Values: devicePrefOnOff},
+	}
 )
 
 // DevicePrefOptions returns a defensive copy of all allowlisted device preference options.
@@ -169,9 +174,16 @@ func FilterDevicePrefOptions(query string) []DevicePrefOption {
 	return out
 }
 
-// LookupDevicePrefOption returns the catalog descriptor for key if it is allowlisted.
+// LookupDevicePrefOption returns the catalog descriptor for key if it is allowlisted (including retired wire keys kept
+// for A6 rolling-upgrade compatibility).
 func LookupDevicePrefOption(key DevicePrefKey) (DevicePrefOption, bool) {
 	for _, opt := range devicePrefCatalog {
+		if opt.Key == key {
+			opt.Values = slices.Clone(opt.Values)
+			return opt, true
+		}
+	}
+	for _, opt := range retiredDevicePrefCatalog {
 		if opt.Key == key {
 			opt.Values = slices.Clone(opt.Values)
 			return opt, true

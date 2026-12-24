@@ -1,9 +1,12 @@
 package agentexec
 
 import (
+	"cmp"
 	"fmt"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/agentdesc"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // RegisterBuiltins adds every built-in descriptor to r's Descriptors table
@@ -35,11 +38,21 @@ func DescriptorByFamily(table *Table[DriverDescriptor], family string) (DriverDe
 	// another connection registers or revokes.
 	for _, key := range table.Keys() {
 		d, ok := table.Lookup(key)
-		if ok && d.MatchesFamily(family) {
+		if ok && (d.MatchesFamily(family) || matchesRuntimeID(d, family)) {
 			return d, true
 		}
 	}
 	return DriverDescriptor{}, false
+}
+
+// matchesRuntimeID also resolves a descriptor whose canonical family stays an
+// inner name while its runtime identity is the namespaced peer id. Runtime ids
+// and launcher sources both come from the same verified hello value, so a
+// trimmed case-insensitive equality is sufficient.
+func matchesRuntimeID(d DriverDescriptor, id string) bool {
+	want := strings.TrimSpace(id)
+	runtimeID := strings.TrimSpace(string(d.Identity.RuntimeID))
+	return want != "" && runtimeID != "" && strings.EqualFold(runtimeID, want)
 }
 
 // DescriptorByFamily resolves a family/alias from the registry's descriptor
@@ -49,4 +62,46 @@ func (r *Registry) DescriptorByFamily(family string) (DriverDescriptor, bool) {
 		return DriverDescriptor{}, false
 	}
 	return DescriptorByFamily(&r.Descriptors, family)
+}
+
+// WireForLauncher projects the descriptor for one launcher from the live
+// registry. A runtime launcher's source is its verified runtime id and is
+// tried first, so a plugin whose agent name collides with a built-in still
+// gets its own presentation. The agent/name lookup also serves shell and
+// managed launchers whose agent names a dynamic driver. Built-in entries keep
+// their priority because a built-in key can never be replaced dynamically.
+// When the registry is nil or has no match, the static built-in projection is
+// used. The Codex first-message bit is refined from this launcher's own
+// PromptOptional fact exactly as agentdesc.WireForLauncher does.
+func (r *Registry) WireForLauncher(l proto.Launcher) *proto.DriverDescriptorWire {
+	if r != nil {
+		var d DriverDescriptor
+		var ok bool
+		if isRuntimeLauncherSource(l.Source) {
+			d, ok = r.DescriptorByFamily(l.Source)
+		}
+		if !ok {
+			d, ok = r.DescriptorByFamily(cmp.Or(l.Agent, l.Name))
+		}
+		if ok {
+			w := d.ToWire()
+			if w.Behaviors != nil && w.Family == proto.DriverFamilyCodex && !l.PromptOptional {
+				w.Behaviors.FirstMessageDirectStart = false
+			}
+			return &w
+		}
+	}
+	return agentdesc.WireForLauncher(l)
+}
+
+// isRuntimeLauncherSource reports whether Source names the connected runtime
+// that advertised the launcher. Discovery surfaces and app integrations use
+// their own fixed source ids, which must not be mistaken for runtime ids.
+func isRuntimeLauncherSource(source string) bool {
+	source = strings.TrimSpace(source)
+	switch source {
+	case "", "zshrc", "path", "persona", "claude_desktop", "codex_app", "agy-profile", proto.ExternalLauncherSource, "builtin":
+		return false
+	}
+	return !strings.HasPrefix(source, proto.AgyProfileSource+":")
 }

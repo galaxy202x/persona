@@ -66,6 +66,14 @@ export interface PlanTask {
     workload?: string;
     candidate_machines?: string[];
   };
+  /** The hub's placement decision once the task started, carrying the chosen computer and session_id when confirmed. */
+  placement?: {
+    status?: string;
+    target?: string;
+    choice?: string;
+    session_id?: string;
+    at?: string;
+  };
   cwd: string;
   workspace?: TaskWorkspace;
   workspace_inferred?: boolean;
@@ -1128,12 +1136,15 @@ export function startFailure(todo: Todo, plans: Record<string, TaskPlan>): strin
 }
 
 /**
- * Whether an Agent is being started for a to-do with none up yet (#7552): a plan made it (`plan_id`), or a plan that is
- * not dismissed holds it as a task (a to-do a plan takes over keeps no `plan_id`), and that start has not failed.
+ * Whether an Agent is being started for a to-do with none up yet (#7552).
  * A to-do nobody dispatched (`todo_create`, a leader's piece, one made by hand) is not starting: it is "Not started".
  */
 export function startInFlight(todo: Todo, plans: Record<string, TaskPlan>): boolean {
   if (todo.done_at || todo.start_error || startFailure(todo, plans)) return false;
+  if (!todo.view && todo.phase !== undefined) {
+    if (todo.phase !== "working") return false;
+    if (todo.working) return todo.working.reason === "starting";
+  }
   if (todo.plan_id) return true;
   return Object.values(plans).some((p) => p.state !== "dismissed" && p.tasks.some((t) => t.todo_id === todo.id && !t.error));
 }

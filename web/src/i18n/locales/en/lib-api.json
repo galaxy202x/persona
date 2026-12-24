@@ -12,6 +12,8 @@
   "manager_offline": "The assistant is offline or restarting. Try again shortly.",
   "computer_offline": "This computer is offline. Make sure it's on and connected to the internet and that Persona Link is running, then try again.",
   "computer_dropped": "The connection to this computer dropped. Reconnect it, check whether your last action went through, then try again.",
+  "turn_outcome_uncertain": "Couldn't confirm whether this message went through. Check the conversation before trying again.",
+  "turn_failed": "Couldn't start this turn. Nothing was sent — try again.",
   "computer_timeout": "The request timed out. The computer may be busy or the network unstable. Check whether it went through, then try again later.",
   "agent_stopped": "This session has ended and can't take messages. Resume it from its terminal page.",
   "dialog_open": "A dialog is open in the Agent's terminal. Close the dialog in the terminal first, then try again.",

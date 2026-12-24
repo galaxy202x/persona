@@ -830,7 +830,7 @@ func (h *Manager) extensionRoutes(api *http.ServeMux) {
 		writeExtensionJSON(w, r, detailOut(r, ps().detail(r.Context(), p)))
 	}))
 	api.HandleFunc("DELETE /api/v1/extensions/{id}/-/{$}", func(w http.ResponseWriter, r *http.Request) {
-		if !marketOr(w, r, fromMarket(r)) {
+		if !marketOr(w, r, func() bool { return deviceCanUninstall(ps().reg.Snapshot(r.PathValue("id"))) }) {
 			return
 		}
 		id, q, who := r.PathValue("id"), r.URL.Query(), actorOr(r, "personad extension")

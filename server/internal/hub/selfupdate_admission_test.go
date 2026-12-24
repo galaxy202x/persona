@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/update"
@@ -132,7 +133,7 @@ func TestEdgeControlledRollbackBoundary(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			claimErr := claimEdgeRollback(dir, p.ToBuild, phase != "ordinary")
+			claimErr := updateprogram.ClaimEdgeRollback(dir, p.ToBuild, phase != "ordinary")
 			if phase == "prepared" {
 				id, _ := installupgrade.ParseAttemptID(p.ControlledAttempt)
 				if claimErr != nil || !errors.Is(installState(dir).MarkMayCommit(id), installupgrade.ErrInstallTransition) {
@@ -148,7 +149,7 @@ func TestEdgeControlledRollbackBoundary(t *testing.T) {
 				if !rolledBack || err != nil || path != p.Target || readErr != nil || string(data) != "previous" {
 					t.Fatalf("pre-commit rollback: %q %v %v, program %q %v", path, rolledBack, err, data, readErr)
 				}
-				if controlled, err := admitEdgeStart(dir, path, 0); controlled || err != nil {
+				if controlled, err := updateprogram.AdmitEdgeStart(dir, path, 0); controlled || err != nil {
 					t.Fatalf("ordinary start after rollback: controlled=%t, err=%v", controlled, err)
 				}
 			default:
@@ -158,7 +159,7 @@ func TestEdgeControlledRollbackBoundary(t *testing.T) {
 				if errors.Is(err, hubedge.ErrUpdateCommitted) != (phase == "committed") {
 					t.Fatalf("%s rollback returned %v, want a keepalive signal only for a committed attempt", phase, err)
 				}
-				if _, err := admitEdgeStart(dir, p.Prev, p.FromBuild); !errors.Is(err, installupgrade.ErrInstallState) {
+				if _, err := updateprogram.AdmitEdgeStart(dir, p.Prev, p.FromBuild); !errors.Is(err, installupgrade.ErrInstallState) {
 					t.Fatalf("Edge fallback start returned %v, want install-state refusal", err)
 				}
 				if _, err := os.Stat(installState(dir).DiagnosticPath()); err != nil {

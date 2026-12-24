@@ -239,7 +239,7 @@ strings, and a time is absolute RFC 3339. The keys are stable identifiers: never
 | `run_waits` | `someone_else`, for a run whose turn ended blocked on another Agent or a named outside event | `run`: the waiting run's title; `on`: `agent` (another Agent) or `external` (an outside event) |
 | `finished_seen` | `finished_seen` | `at`: when it finished (its `since`) |
 | `completed` | `closed_unseen` or `completed`, a to-do closed any other way | `by`: its `done_by` (`auto`, `review` for an accepting review), absent when the owner closed it |
-| `canceled` | `closed_unseen` or `canceled`, a cancelled to-do: `done_by` `review` with the ledger's `state` `cancelled` (or a `cancelled_at` / `done_by` `cancelled`) | `reason`: for direct cancellations (`done_by` `cancelled` or `direct_cancel`), the first line of `cancelled_reason` (absent when empty); otherwise the first line of the newest `cancelled` supervision review whose `at` is not before `reopened_at` (including ordinary supervised cancellations where `done_at` is stamped after `review.at`), else `cancelled_reason`; absent when neither |
+| `canceled` | `closed_unseen` or `canceled`, a cancelled to-do: `done_by` `review` with the ledger's `state` `cancelled` (or a `cancelled_at` / `done_by` `cancelled`) | `reason`: for explicit direct cancellations (`direct_cancel`, or `done_by` `cancelled` with a non-empty reason that does not carry the `task_review` cancellation prefix), the first line of `cancelled_reason` (absent when empty); otherwise — including `done_by` `cancelled` rows whose stored reason is empty or carries the review prefix — the first line of the newest `cancelled` supervision review whose `at` is not before `reopened_at` (including ordinary supervised cancellations where `done_at` is stamped after `review.at`), else the first line of `cancelled_reason`; absent when neither |
 | `reported` | `closed_unseen` or `reported`, a concern closed by its report | none |
 | `superseded` | `closed_unseen` or `superseded`, a failed start whose work is covered by a related active or finished to-do | `todo_id`, `todo_title`: the covering to-do when known; absent when not supplied |
 | `someday` | `deferred` | `until`: `someday_until`, absent for Someday with no date |
@@ -368,12 +368,13 @@ Where the proposal and today's code leave a choice open, these cases make it; ch
   `start_error` with `done_by` empty in the store; the list sends it as #5322 leaves one (`done_by` `review`, a
   `cancelled_at`, no `start_error`), and the projection reads the stored shape as cancelled too when the ledger's last
   review is that cancellation, at or after the failure (`CancelledFailedStart`, #24264). Ordinary supervised
-  cancellations stamp `done_at` slightly after the closing review's `at`, so `done_at > review.at` keeps that review's
-  note (`canceled_review_done_after_review`). Earlier-round cancellation reviews before `reopened_at` are ignored so a
+  cancellations store `done_by` `cancelled` with an empty or review-prefixed `done_reason` and stamp `done_at` slightly
+  after the closing review's `at`, so `done_at > review.at` keeps that review's clean note
+  (`canceled_review_done_after_review`). Earlier-round cancellation reviews before `reopened_at` are ignored so a
   reopened task later cancelled directly shows its own `cancelled_reason` (`canceled_direct_after_reopen`) or omits
   `reason` when empty (`canceled_direct_after_reopen_empty_reason`), and a direct cancellation without reopen
-  (`direct_cancel` / `done_by` `cancelled`) always prefers its own `cancelled_reason` over an older review note
-  (`canceled_direct_overrides_review`).
+  (`direct_cancel`, or `done_by` `cancelled` with a non-empty non-review reason) prefers its own `cancelled_reason` over
+  an older review note (`canceled_direct_overrides_review`).
 - **A start that fails on a to-do already closed** keeps the close as its `done_at` (FailTodo leaves a set one), so it
   reads as a failed start, open, its 48 hours counted from the close; today's hub reads it the same way.
 - **A due day ends at midnight in `loc`**, and a task due ahead gets no Inactive mark (`due_day_in_loc`, where the day

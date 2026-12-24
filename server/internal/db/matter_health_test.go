@@ -1,6 +1,7 @@
 package db
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -134,4 +135,49 @@ func TestMatterContinuityThroughClosedSteps(t *testing.T) {
 	check(35, nil, true, true, "escalated", false)
 	check(36, []string{"leaf"}, true, true, "ok", false)
 	check(37, nil, true, true, "violation", true)
+}
+
+// UnattendedMatters names the trees that ReconcileMatters then finds unattended, with the same to-dos seen and live, and
+// changes nothing itself.
+func TestUnattendedMattersIsWhatReconcileFindsNext(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	for _, row := range []TodoRow{{ID: "alone"}, {ID: "tree"}, {ID: "step", PartOf: "tree"}, {ID: "job"}, {ID: "told"}, {ID: "unseen"}, {ID: "live"}} {
+		row.Title, row.ItemType, row.CreatedAt, row.UpdatedAt = row.ID, ItemTypeTask, now, now
+		if err := d.CreateTodo(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.pool.Exec(ctx, `INSERT INTO todo_supervision(todo_id,supervisor) SELECT id,'lead' FROM todos WHERE part_of='';
+ INSERT INTO supervised_jobs(id,supervisor_id,todo_id,title,probe_kind,probe_target,dedup_key,observed_state)
+ VALUES ('job','lead','job','Sync','builtin','target','key','running')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ReconcileMatters(ctx, []string{"told"}, nil, true, now, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, live := range [][]string{nil, {}, {"live"}, {"live", "step"}, {"live", "alone"}} {
+		seen := []string{"alone", "tree", "step", "job", "told", "live"}
+		would, err := d.UnattendedMatters(ctx, seen, live)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if again, err := d.UnattendedMatters(ctx, seen, live); err != nil || !slices.Equal(would, again) {
+			t.Fatalf("asked again it says %q after %q: %v", again, would, err)
+		}
+		changes, err := d.ReconcileMatters(ctx, seen, live, true, now, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var found []string
+		for _, change := range changes {
+			found = append(found, change.ID)
+		}
+		if len(would) == 0 || !slices.Equal(would, found) || slices.Contains(would, "told") || slices.Contains(would, "job") || slices.Contains(would, "unseen") {
+			t.Errorf("live %q: %q would be found, %q were", live, would, found)
+		}
+		if _, err := d.pool.Exec(ctx, `UPDATE matter_contracts SET invariant_state='ok' WHERE todo_id<>'told'`); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

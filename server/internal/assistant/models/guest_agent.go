@@ -33,6 +33,11 @@ func (c *Component) visitorLaunchDefaults(ctx context.Context, machine string, r
 	if req.SkipModelDefaults || req.KeepLegacyDefaults || req.Keep != nil {
 		return nil, nil
 	}
+	if req.retryDefaultRole {
+		// FitTaskLaunch carries the automatic role to the new machine.
+		// Only an explicit role should suppress the visitor default.
+		d.Preset = ""
+	}
 	if use, err := c.VisitorAgentOverride(ctx, d); err != nil || !use {
 		return nil, err
 	}

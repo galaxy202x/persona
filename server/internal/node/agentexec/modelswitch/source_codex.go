@@ -54,6 +54,14 @@ func SourceSession(source modelhttp.Source, id string) modelhttp.Source {
 	return source.Safe()
 }
 
+// ProcessSource is the part of a model source that changes how a process behaves: the role, and the routine whose tool
+// scope it runs under. The to-do, the purpose and the session only attribute spend, and the manager re-derives the
+// to-do from its links on every send, so letting them into a process or turn key made a same-model, same-effort
+// send fail the live switch and restart the process for nothing.
+func ProcessSource(source modelhttp.Source) modelhttp.Source {
+	return modelhttp.Source{Role: source.Role, Routine: source.Routine}
+}
+
 // ResolveAssistantModelSource returns explicit.Safe() when Role is set, or falls back to AssistantModelSource.
 func ResolveAssistantModelSource(explicit modelhttp.Source, isMain, strict bool, origin string) modelhttp.Source {
 	if explicit.Role != "" {

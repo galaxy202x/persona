@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -414,4 +415,103 @@ func CleanInvestigationFinding(id, summary, next, source string, seen map[string
 	}
 	seen[id] = true
 	return id, summary, next, source, nil
+}
+
+// OwnerCancellationCard reports whether d is a verified card-backed owner decision
+// (either carrying agent machine/session provenance or a valid agentless ask receipt).
+func OwnerCancellationCard(d db.TodoDecisionRow, askPrefix, timeLayout string) bool {
+	if d.Source != db.DecisionCard || d.SourceMessage == "" {
+		return false
+	}
+	if d.SourceMachine != "" || d.SourceSession != "" {
+		return d.SourceMachine != "" && d.SourceSession != ""
+	}
+	asked, err := time.Parse(timeLayout, strings.TrimPrefix(d.AskID, askPrefix))
+	return err == nil && d.SourceMessage == d.AskID && d.AskID == askPrefix+asked.UTC().Format(timeLayout)
+}
+
+// LatestOwnerDecisionID returns the ID of the most recent owner-authored decision in rows.
+func LatestOwnerDecisionID(rows []db.TodoDecisionRow) string {
+	for i := len(rows) - 1; i >= 0; i-- {
+		if rows[i].Source == db.DecisionManual || rows[i].Source == db.DecisionCard || rows[i].Source == db.DecisionThread {
+			return rows[i].ID
+		}
+	}
+	return ""
+}
+
+// OwnerAbandonedDecisionActive reports whether recorded abandonment decision d still matches
+// a current, non-superseded decision in rows after reportedAt and any reopen timestamp.
+func OwnerAbandonedDecisionActive(d db.TodoDecisionRow, rows []db.TodoDecisionRow, reportedAt time.Time, reopenedAt *time.Time) bool {
+	if d.ID == "" || d.CreatedAt.Before(reportedAt.Truncate(time.Microsecond)) {
+		return false
+	}
+	if reopenedAt != nil && d.CreatedAt.Before(reopenedAt.Truncate(time.Microsecond)) {
+		return false
+	}
+	if d.Source == db.DecisionManual && d.SourceMachine != "" && d.SourceSession != "" && LatestOwnerDecisionID(rows) != d.ID {
+		return false
+	}
+	d.CreatedAt = d.CreatedAt.UTC()
+	return slices.ContainsFunc(rows, func(current db.TodoDecisionRow) bool {
+		current.CreatedAt = current.CreatedAt.UTC()
+		return reflect.DeepEqual(current, d) && current.SupersededBy == ""
+	})
+}
+
+// DeletedOwnerAbandonmentValid reports whether an archived abandonment marker matches the
+// recorded owner decision snapshot after the cancelled follow-up was deleted.
+func DeletedOwnerAbandonmentValid(d db.TodoDecisionRow, deletedDecisionID string, reportedAt time.Time) bool {
+	return deletedDecisionID != "" && d.ID == deletedDecisionID && d.SupersededBy == "" &&
+		strings.TrimSpace(d.Choice) != "" && !d.CreatedAt.Before(reportedAt.Truncate(time.Microsecond))
+}
+
+// FindOwnerCancellationDecision selects decision id from rows when it is a current,
+// non-superseded owner answer on todoID after createdAt and reopenedAt.
+func FindOwnerCancellationDecision(
+	rows []db.TodoDecisionRow, todoID, id, askPrefix, timeLayout string,
+	createdAt time.Time, reopenedAt *time.Time,
+	verifiedChat, verifiedAsk func(db.TodoDecisionRow) bool,
+) (db.TodoDecisionRow, bool) {
+	for _, d := range rows {
+		d.CreatedAt = d.CreatedAt.UTC()
+		if d.ID != id || d.TodoID != todoID || d.SupersededBy != "" || strings.TrimSpace(d.Choice) == "" ||
+			d.CreatedAt.Before(createdAt.Truncate(time.Microsecond)) || reopenedAt != nil && d.CreatedAt.Before(reopenedAt.Truncate(time.Microsecond)) {
+			continue
+		}
+		if OwnerCancellationCard(d, askPrefix, timeLayout) {
+			return d, true
+		}
+		if d.Source == db.DecisionManual && d.SourceMachine != "" && d.SourceSession != "" {
+			if LatestOwnerDecisionID(rows) == d.ID && verifiedChat != nil && verifiedChat(d) {
+				return d, true
+			}
+			continue
+		}
+		if d.Source != db.DecisionManual || d.SourceMachine != "" || d.SourceSession != "" {
+			continue
+		}
+		if strings.HasPrefix(d.SourceMessage, "inline-answer:") || verifiedAsk != nil && verifiedAsk(d) {
+			return d, true
+		}
+	}
+	return db.TodoDecisionRow{}, false
+}
+
+// FormatCloseoutBoundCriteria coalesces newly bound closeout criteria into a single feed summary
+// so closing a finding batch emits at most one timeline entry instead of one per criterion.
+func FormatCloseoutBoundCriteria(notes []string) string {
+	var cleaned []string
+	for _, note := range notes {
+		if s := textfmt.OneLine(note); s != "" {
+			cleaned = append(cleaned, s)
+		}
+	}
+	if len(cleaned) == 0 {
+		return ""
+	}
+	if len(cleaned) == 1 {
+		return textfmt.Clip(cleaned[0], 600)
+	}
+	return textfmt.Clip(fmt.Sprintf("(%d) %s", len(cleaned), strings.Join(cleaned, "; ")), 600)
 }

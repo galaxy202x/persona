@@ -3,6 +3,7 @@ package proto
 import (
 	"math"
 	"slices"
+	"time"
 	"unicode/utf8"
 )
 
@@ -117,15 +118,16 @@ type UserInputRef struct {
 }
 
 // UserInputPosition identifies one genuine input (or, with highlights=1, a visible important non-user turn)
-// and carries optional excerpts and highlight metadata for navigation.
+// and carries optional turn time, excerpts and highlight metadata for navigation.
 type UserInputPosition struct {
-	ID          string   `json:"id"`
-	Seq         int      `json:"seq"`
-	Preview     string   `json:"preview,omitempty"`
-	Answer      string   `json:"answer,omitempty"`
-	Attachments int      `json:"attachments,omitempty"`
-	Marks       []string `json:"marks,omitempty"`
-	Origin      string   `json:"origin,omitempty"`
+	ID          string    `json:"id"`
+	Seq         int       `json:"seq"`
+	TS          time.Time `json:"ts,omitzero"`
+	Preview     string    `json:"preview,omitempty"`
+	Answer      string    `json:"answer,omitempty"`
+	Attachments int       `json:"attachments,omitempty"`
+	Marks       []string  `json:"marks,omitempty"`
+	Origin      string    `json:"origin,omitempty"`
 	// ChangedFiles is deprecated after the importance-based timeline highlights redesign (#18813);
 	// kept on the wire struct for rolling-upgrade decoding compatibility and never populated by current code.
 	ChangedFiles int `json:"changed_files,omitempty"`
@@ -136,7 +138,7 @@ func (p UserInputPosition) Ref() UserInputRef {
 }
 
 func (p UserInputPosition) Equal(other UserInputPosition) bool {
-	return p.ID == other.ID && p.Seq == other.Seq &&
+	return p.ID == other.ID && p.Seq == other.Seq && p.TS.Equal(other.TS) &&
 		p.Preview == other.Preview && p.Answer == other.Answer &&
 		p.Attachments == other.Attachments && p.Origin == other.Origin &&
 		p.ChangedFiles == other.ChangedFiles && slices.Equal(p.Marks, other.Marks)

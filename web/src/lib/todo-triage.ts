@@ -36,11 +36,11 @@ export function sectionStartsFolded(section: TriageSection, groups: readonly { l
 
 /** True only for a fresh open non-draft PR of the to-do with no active agent or owner decision. */
 export function waitingForMerge(todo: Todo, lookup: SessionLookup | undefined, now: number): boolean {
-  if (todo.done_at || !openMergePRs(todo, now).length) return false;
+  if (isClosedForHistory(todo) || !openMergePRs(todo, now).length) return false;
   const status = todoStatus(todo, lookup);
   if (status === "failed" || status === "needs_you" || status === "interrupted" || status === "working" || status === "waiting") return false;
   if (hasActiveAgentWork(todo, lookup)) return false;
-  if (!activeDecisionLater(todo) && reviewState(todo) === "user_check") return false;
+  if (!activeDecisionLater(todo) && todo.supervision?.state === "user_check") return false;
   if (!decisionDismissed(todo) && waitsForOwner(todo)) return false;
   return true;
 }
@@ -159,6 +159,7 @@ function shelvable(todo: Todo, now: number): boolean {
 export function triage(todo: Todo, lookup: SessionLookup | undefined, now: number, restoredAt = 0, superseded = false): Triage {
   const last = lastActivity(todo, lookup, restoredAt);
   const status: TodoStatus = todoStatus(todo, lookup);
+  const closed = isClosedForHistory(todo);
   const review = reviewState(todo);
   // Seen files an unsupervised finished turn (#5707), never a task that still needs acceptance (#5732).
   // Explicit closure and acceptance are already Done; Seen does not move them through awaiting review.
@@ -179,13 +180,13 @@ export function triage(todo: Todo, lookup: SessionLookup | undefined, now: numbe
     return at("done", "failed_start");
   }
   if (status === "needs_you" || status === "interrupted") return at("waiting", "agent_asks");
-  if (!todo.done_at && !activeDecisionLater(todo) && reviewState(todo) === "user_check") return at("waiting", "owner_decides");
+  if (!closed && !activeDecisionLater(todo) && todo.supervision?.state === "user_check") return at("waiting", "owner_decides");
   // a decision the owner chose Don't handle on no longer waits on them (decisionDismissed)
   if (!decisionDismissed(todo) && waitsForOwner(todo)) return at("waiting", "owner_decides");
   if (heldDelivery(todo)?.unblock === "user") return at("waiting", "delivery_ok");
   // A projected wait includes run, step and active-blocker waits that have no local park or PR record.
   // Live owner requests above still have an actionable home.
-  if (todo.wait != null && !todo.done_at) return at("parked", todo.wait.kind === "pr_merge" ? "pr_open" : "parked");
+  if (todo.wait != null && !closed) return at("parked", todo.wait.kind === "pr_merge" ? "pr_open" : "parked");
   // rule 8's signals, read here so rule 9 yields to them: a turn or review still awaiting acceptance stays Just finished
   const finished = status === "unread" || review === "pending_review" || (ask && !ask.outcome) || ask?.outcome === "done";
   const acceptanceRequired = review === "pending_review" || Boolean(todo.supervision?.supervisor);
@@ -197,7 +198,7 @@ export function triage(todo: Todo, lookup: SessionLookup | undefined, now: numbe
     return at("parked", "pr_open");
   }
   if (status === "working" || status === "waiting") return at("working", "agent_running");
-  if (isClosedForHistory(todo)) return at(todo.kind === "concern" && fresh(ms(todo.done_at)) ? "just_done" : "done", "closed");
+  if (closed) return at(todo.kind === "concern" && fresh(ms(todo.done_at)) ? "just_done" : "done", "closed");
   if (!settled && hasActiveAgentWork(todo, lookup)) return at("working", "agent_running");
   // A fallback date is not a state transition: keep overdue waits visible until the hub actually wakes them.
   if (review === "parked") return at("parked", "parked");

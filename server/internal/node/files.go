@@ -247,7 +247,7 @@ func (n *Node) readFile(path, cwd string, offset int64, stream bool) (*FileConte
 			fc.Truncated = true
 		}
 		fc.Text = string(text)
-		if !strings.HasPrefix(fc.Mime, "text/") && !strings.Contains(fc.Mime, "json") {
+		if !strings.HasPrefix(fc.Mime, "text/") && !strings.Contains(fc.Mime, "json") && fc.Mime != "image/svg+xml" {
 			fc.Mime = "text/plain; charset=utf-8"
 		}
 		return fc, nil

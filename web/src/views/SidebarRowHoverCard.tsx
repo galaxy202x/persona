@@ -99,6 +99,7 @@ function ConversationProgress({ id, initialSubtask }: { id: string; initialSubta
   const todos = useStore((s) => s.todos);
   const sessionsMap = useStore((s) => s.sessions);
   const sessionSummaries = useStore((s) => s.sessionSummaries);
+  const agentSummaries = useStore((s) => s.agentSummaries);
   const taskRows = useStore((s) => s.taskRows);
   const interactions = useStore((s) => s.interactions);
   const answered = useStore((s) => s.answered);
@@ -112,7 +113,7 @@ function ConversationProgress({ id, initialSubtask }: { id: string; initialSubta
     if (!initialSubtask && !node && !todos.length) return undefined;
     if (!todos.length && !node) return initialSubtask;
     const lookup = answeredLookup(
-      taskSessionLookup({ sessions: sessionsMap, sessionSummaries, taskRows }),
+      taskSessionLookup({ sessions: sessionsMap, sessionSummaries, agentSummaries, taskRows }),
       interactions,
       answered,
     );
@@ -129,7 +130,7 @@ function ConversationProgress({ id, initialSubtask }: { id: string; initialSubta
       mainId,
       backgroundSupervisor,
     }).get(id);
-  }, [initialSubtask, node, todos, sessionsMap, sessionSummaries, taskRows, interactions, answered, tree, enabled, plans, trays, deferred, id, mainId, backgroundSupervisor]);
+  }, [initialSubtask, node, todos, sessionsMap, sessionSummaries, agentSummaries, taskRows, interactions, answered, tree, enabled, plans, trays, deferred, id, mainId, backgroundSupervisor]);
   const subtask = liveSubtask ?? (node ? undefined : initialSubtask);
   const hasNode = hasDirectionChildren(node);
   const hasSubtask = Boolean(subtask && (subtask.activeCount > 0 || subtask.items.length > 0 || subtask.phase !== "idle"));

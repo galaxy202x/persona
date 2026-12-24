@@ -38,6 +38,24 @@ func TestReadFile(t *testing.T) {
 	}
 }
 
+func TestReadFileSVG(t *testing.T) {
+	dir := t.TempDir()
+	n := &Node{home: dir}
+	svg := `<svg xmlns="http://www.w3.org/2000/svg"><circle r="1"/></svg>`
+	if err := os.WriteFile(filepath.Join(dir, "diagram.svg"), []byte(svg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, stream := range []bool{false, true} {
+		fc, err := n.readFile("~/diagram.svg", "", 0, stream)
+		if err != nil {
+			t.Fatalf("stream=%v: %v", stream, err)
+		}
+		if fc.Text != svg || fc.Stream || fc.Mime != "image/svg+xml" {
+			t.Fatalf("stream=%v: got text=%q stream=%v mime=%q", stream, fc.Text, fc.Stream, fc.Mime)
+		}
+	}
+}
+
 // The phone links a path mentioned in a conversation only when it is there on the session's machine (fs.stat).
 func TestStatPaths(t *testing.T) {
 	dir := t.TempDir()

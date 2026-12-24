@@ -76,6 +76,46 @@ func TestPinCapacityAndConversion(t *testing.T) {
 	}
 }
 
+func TestUnpinEndsActiveDirectionAtomically(t *testing.T) {
+	ctx := t.Context()
+	write, _, err := settings.ReadForEdit(ctx, new(grouptest.Store), &struct{}{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pins := []assistantwire.ConversationPin{{ConversationID: "lead", MachineID: "mac"}, {ConversationID: "other", MachineID: "mac"}}
+	leaders := []string{"lead", "keep"}
+	cmd := Command{id: "lead"}
+	receipt, err := cmd.Apply(ctx, write, &pins, &leaders, "main", "supervisor", func(l, r string) bool { return l == r }, func(string) (string, error) { return "mac", nil })
+	if err != nil || !receipt.Changed || receipt.Pinned || !receipt.Ended {
+		t.Fatalf("unpin active direction = (%+v, %v), want changed=true pinned=false ended=true", receipt, err)
+	}
+	if slices.Contains(leaders, "lead") || !slices.Equal(leaders, []string{"keep"}) {
+		t.Fatalf("leaders after unpin = %v, want [keep]", leaders)
+	}
+	if len(pins) != 1 || pins[0].ConversationID != "other" {
+		t.Fatalf("pins after unpin = %+v, want [other]", pins)
+	}
+	var endedID string
+	var published bool
+	cmd.Finish(receipt, func(id string) { endedID = id }, func() { published = true })
+	if endedID != "lead" || published {
+		t.Fatalf("Finish called end=%q publish=%v, want end=lead publish=false", endedID, published)
+	}
+
+	// Retry unpin on already unpinned non-leader is a no-op.
+	retry, err := cmd.Apply(ctx, write, &pins, &leaders, "main", "supervisor", func(l, r string) bool { return l == r }, func(string) (string, error) { return "mac", nil })
+	if err != nil || retry.Changed || retry.Ended {
+		t.Fatalf("retry unpin = (%+v, %v), want no-op", retry, err)
+	}
+
+	// Unpinning an unpinned active direction still ends the direction cleanly.
+	unpinnedLead := Command{id: "keep"}
+	receipt2, err := unpinnedLead.Apply(ctx, write, &pins, &leaders, "main", "supervisor", func(l, r string) bool { return l == r }, func(string) (string, error) { return "mac", nil })
+	if err != nil || !receipt2.Changed || !receipt2.Ended || len(leaders) != 0 {
+		t.Fatalf("unpin unpinned active direction = (%+v, %v), leaders=%v", receipt2, err, leaders)
+	}
+}
+
 func TestEligible(t *testing.T) {
 	row := proto.Session{Assistant: true, Manager: "assistant"}
 	for _, origin := range []string{"aside", "subagent", "meeting", "weekly_review"} {

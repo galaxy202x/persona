@@ -41,7 +41,7 @@ func CleanCriterionArtifacts(input []assistantwire.CriterionArtifact, defaultMac
 		if a.URL != "" {
 			u, err := url.Parse(a.URL)
 			if err != nil || u.Hostname() == "" || u.User != nil || u.Scheme != "https" && u.Scheme != "http" {
-				return nil, fmt.Errorf("%s (%s): safe HTTP(S) URL required", loc, a.Kind)
+				return nil, fmt.Errorf(`%s (%s): safe HTTP(S) URL required in "url" (for example, "https://example.com")`, loc, a.Kind)
 			}
 		}
 		switch a.Kind {
@@ -51,30 +51,30 @@ func CleanCriterionArtifacts(input []assistantwire.CriterionArtifact, defaultMac
 			}
 		case assistantwire.CriterionArtifactKindFile, assistantwire.CriterionArtifactKindImage:
 			if !proto.NodeAbs(a.Path) {
-				return nil, fmt.Errorf("%s (%s): absolute file path required", loc, a.Kind)
+				return nil, fmt.Errorf(`%s (%s): absolute file path required in "path" (for example, "/tmp/report.png")`, loc, a.Kind)
 			}
 			if a.MachineID == "" {
 				if defaultMachine == "" {
-					return nil, fmt.Errorf("%s (%s): machine_id is required and no calling task machine is available", loc, a.Kind)
+					return nil, fmt.Errorf(`%s (%s): "machine_id" is required and no calling task machine is available`, loc, a.Kind)
 				}
 				a.MachineID = defaultMachine
 			}
 			if !linkedMachine(a.MachineID) {
-				return nil, fmt.Errorf("%s (%s): machine_id is not linked to this task", loc, a.Kind)
+				return nil, fmt.Errorf(`%s (%s): "machine_id" is not linked to this task`, loc, a.Kind)
 			}
 		case assistantwire.CriterionArtifactKindURL:
 			if a.URL == "" {
-				return nil, fmt.Errorf("%s (%s): URL required", loc, a.Kind)
+				return nil, fmt.Errorf(`%s (%s): URL required in "url" (for example, "https://example.com")`, loc, a.Kind)
 			}
 		case assistantwire.CriterionArtifactKindDeploy:
 			if a.HeadOid != "" {
 				if _, err := hex.DecodeString(a.HeadOid); len(a.HeadOid) != 40 || err != nil {
-					return nil, fmt.Errorf("%s (%s): checked deployment commit must be a full SHA", loc, a.Kind)
+					return nil, fmt.Errorf(`%s (%s): checked deployment commit must be a 40-character hex SHA in "head_oid"`, loc, a.Kind)
 				}
 			}
 			a.HeadOid = strings.ToLower(a.HeadOid)
 			if strings.TrimSpace(a.Build) == "" {
-				return nil, fmt.Errorf("%s (%s): checked deployment build required", loc, a.Kind)
+				return nil, fmt.Errorf(`%s (%s): checked deployment build required: set the "build" field (for example, {"kind":"deploy","build":"<version>"})`, loc, a.Kind)
 			}
 		}
 	}

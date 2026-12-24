@@ -464,7 +464,9 @@ func SelectLinkCandidates(ev StanceEvent, positions map[string]*Position, maxCan
 
 // LinkEvent links one gated StanceEvent against existing positions using the
 // decoupled non-GPT Linker model, then applies EnforceLinkDecision.
-func LinkEvent(ctx context.Context, m model.Model, rt *model.Route, ev StanceEvent, positions map[string]*Position) (LinkResult, error) {
+// The optional multiple value reports that the enclosing pass has multiple
+// link events; the short linker prefix remains outside the BatchCache allowlist.
+func LinkEvent(ctx context.Context, m model.Model, rt *model.Route, ev StanceEvent, positions map[string]*Position, multiple ...bool) (LinkResult, error) {
 	if tid := strings.TrimSpace(ev.ExplicitTargetID); tid != "" {
 		if _, ok := positions[tid]; ok {
 			dec, silentBlocked, expBlocked := EnforceLinkDecision(ev, LinkDecision{
@@ -494,6 +496,7 @@ func LinkEvent(ctx context.Context, m model.Model, rt *model.Route, ev StanceEve
 	if rt == nil {
 		return LinkResult{}, stance.ErrNoAllowedModel
 	}
+	batchMultiple := len(multiple) > 0 && multiple[0]
 
 	candViews := make([]linkerCandidateView, len(candidates))
 	candAllowed := make(map[string]bool, len(candidates))
@@ -550,7 +553,7 @@ func LinkEvent(ctx context.Context, m model.Model, rt *model.Route, ev StanceEve
 		Schema:       json.RawMessage(linkerSchemaBytes),
 		Timeout:      timeout,
 		StrictModels: true,
-		CacheSystem:  true,
+		CacheSystem:  model.BatchCache(linkerModelStep, batchMultiple),
 	}
 
 	resp, err := completeNoGPT(ctx, m, rt, req)

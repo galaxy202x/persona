@@ -1542,6 +1542,11 @@ func (c *Component) selectLaunch(ctx context.Context, req *LaunchResolveReq, dra
 				draftIn.Model = picked.ResolvedModel
 			}
 			if !picked.Bypass {
+				// A matching role retains its configured model in Tier. Use the
+				// guest model the candidate check accepted for this launch.
+				if guest != nil && picked.ResolvedModel != "" {
+					picked.Tier.Model = picked.ResolvedModel
+				}
 				pi := launchadapt.BuildPresetInput(assistantwire.PresetMergeInput{
 					Name: picked.Name, Description: picked.description, Launcher: picked.Tier.Launcher, Model: picked.Tier.Model,
 					Effort: picked.Tier.Effort, Speed: picked.Tier.Speed, PermissionMode: picked.Tier.PermissionMode,

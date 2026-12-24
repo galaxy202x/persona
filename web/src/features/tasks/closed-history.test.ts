@@ -377,6 +377,103 @@ describe("conversation-scoped history: Core /tasks filter (#34745)", () => {
     expect(scopedTaskIdsForConversation(conv)?.has(legacyRow.id)).toBe(false);
   });
 
+  it("records legacy closed rows attributed via effective_direction_id or direction_id", async () => {
+    rosterWith(false);
+    const effDirRow = { ...legacyRow, id: "legacy_eff_dir", origin: "main", effective_direction_id: conv };
+    const explicitDirRow = { ...legacyRow, id: "legacy_explicit_dir", origin: "main", direction_id: conv };
+    const otherDirRow = { ...legacyRow, id: "legacy_other_dir", origin: "main", effective_direction_id: "conv_other" };
+    api.mockResolvedValueOnce({ todos: [effDirRow, explicitDirRow, otherDirRow], has_more: false });
+
+    await loadConversationHistoryPage({ conversationId: conv, manager: "work" });
+
+    expect(scopedTaskIdsForConversation(conv)?.has("legacy_eff_dir")).toBe(true);
+    expect(scopedTaskIdsForConversation(conv)?.has("legacy_explicit_dir")).toBe(true);
+    expect(scopedTaskIdsForConversation(conv)?.has("legacy_other_dir")).toBe(false);
+  });
+
+  it("excludes cross-direction part_of children and their agents when resolving derivedTodos for a direction", async () => {
+    rosterWith(false);
+    const parentInA = { ...legacyRow, id: "parent_a", origin: "main", effective_direction_id: "dir_a" };
+    const crossDirChild = cachedRow("child_b", {
+      origin: "main",
+      part_of: "parent_a",
+      effective_direction_id: "dir_b",
+      agents: [{ machine_id: "m1", session_id: "agent_b", title: "Worker B", linked_at: "2026-12-19T00:00:00Z" }],
+    });
+    const sameDirChild = cachedRow("child_a", {
+      origin: "main",
+      part_of: "parent_a",
+      effective_direction_id: "dir_a",
+    });
+    const undirectedChild = cachedRow("child_none", {
+      origin: "main",
+      part_of: "parent_a",
+    });
+    const directlyOwnedCrossChild = cachedRow("child_direct_a", {
+      origin: "dir_a",
+      part_of: "parent_a",
+      effective_direction_id: "dir_b",
+    });
+    updateTodoCache(() => ({ todos: [crossDirChild, sameDirChild, undirectedChild, directlyOwnedCrossChild] }));
+    api.mockResolvedValueOnce({ todos: [parentInA], has_more: false });
+
+    await loadConversationHistoryPage({ conversationId: "dir_a", manager: "work" });
+
+    const dirConv = conversationSession("dir_a");
+    const derived = resolveConversationDerived({
+      conversation: dirConv,
+      sessions: [],
+      conversations: [dirConv],
+      todos: getState().todos,
+      machineNames: new Map(),
+      scopedTaskIds: scopedTaskIdsForConversation("dir_a"),
+    });
+    const derivedIds = derived.derivedTodos.map((todo) => todo.id);
+    expect(derivedIds).toEqual(expect.arrayContaining(["parent_a", "child_a", "child_none", "child_direct_a"]));
+    expect(derivedIds).not.toContain("child_b");
+    const derivedAgentIds = [...derived.derivedRecentAndActive, ...derived.derivedOlder].map((item) => item.sid);
+    expect(derivedAgentIds).not.toContain("agent_b");
+  });
+
+  it("forgets stale direction membership when a task moves or clears direction via putTodo or legacy refresh", async () => {
+    getState().features = [];
+    const moved = cachedRow("dir_moved", { origin: "main", effective_direction_id: "dir_a", direction_id: "dir_a" });
+    const cleared = cachedRow("dir_cleared", { origin: "main", effective_direction_id: "dir_a", direction_id: "dir_a" });
+    const refreshed = cachedRow("dir_refreshed", { origin: "main", effective_direction_id: "dir_a" });
+    updateTodoCache(() => ({ todos: [moved, cleared, refreshed] }));
+    noteScopedConversationTasks("dir_a", ["dir_moved", "dir_cleared", "dir_refreshed"]);
+    noteScopedConversationTasks("conv_other", ["dir_moved", "dir_cleared", "dir_refreshed"]);
+
+    putTodo({ ...moved, effective_direction_id: "dir_b", direction_id: "dir_b" });
+    putTodo({ ...cleared, effective_direction_id: "", direction_id: "" });
+
+    expect(scopedTaskIdsForConversation("dir_a")?.has("dir_moved")).toBeFalsy();
+    expect(scopedTaskIdsForConversation("dir_a")?.has("dir_cleared")).toBeFalsy();
+    expect(derivedTodosFor("dir_a")).not.toContain("dir_moved");
+    expect(derivedTodosFor("dir_a")).not.toContain("dir_cleared");
+    expect(scopedTaskIdsForConversation("conv_other")?.has("dir_moved")).toBe(true);
+    expect(scopedTaskIdsForConversation("conv_other")?.has("dir_cleared")).toBe(true);
+
+    api.mockImplementation(async (path) => {
+      if (path.split("?")[0] === "/todos") {
+        return {
+          todos: [
+            { ...moved, effective_direction_id: "dir_b", direction_id: "dir_b" },
+            { ...cleared, effective_direction_id: undefined, direction_id: undefined },
+            cachedRow("dir_refreshed", { origin: "main" }),
+          ],
+        };
+      }
+      return {};
+    });
+
+    await refreshTodos({ invalidate: true });
+
+    expect(scopedTaskIdsForConversation("dir_a")?.has("dir_refreshed")).toBeFalsy();
+    expect(derivedTodosFor("dir_a")).not.toContain("dir_refreshed");
+    expect(scopedTaskIdsForConversation("conv_other")?.has("dir_refreshed")).toBe(true);
+  });
+
   it("drops only the removed direct conversation when a cached row explicitly moves or clears a task", () => {
     updateTodoCache(() => ({
       todos: [

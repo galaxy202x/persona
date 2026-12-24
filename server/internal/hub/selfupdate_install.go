@@ -323,7 +323,7 @@ func (u *updater) installCandidate(parent context.Context, auto bool, candidate 
 	}
 	preflightProgram := bin
 	if len(m.HubPreflight) != 0 && programs["persona-hub"] != "" {
-		if self, err := u.self(); err == nil && isProgram(self, "persona-hub") {
+		if self, err := u.self(); err == nil && updateprogram.IsProgram(self, "persona-hub") {
 			preflightProgram = programs["persona-hub"]
 		}
 	}
@@ -666,7 +666,7 @@ func (u *updater) download(ctx context.Context, m *update.Manifest, f update.Fil
 	if sourceErr != nil {
 		return "", sourceErr
 	}
-	bin, err := update.DownloadRelease(ctx, u.client, src.url, m, f, dir)
+	bin, err := update.DownloadRelease(ctx, u.client, src.URL, m, f, dir)
 	var moved *update.MovedError
 	if !errors.As(err, &moved) {
 		return bin, err
@@ -1028,14 +1028,14 @@ type releaseTarget struct {
 // prerelease tag, so later prereleases cannot change files after a check.
 func (u *updater) releaseSourceLocked() (updateSource, error) {
 	s := u.h.updateSource()
-	if !u.betaLocked() || s.url == "" {
+	if !u.betaLocked() || s.URL == "" {
 		return s, nil
 	}
-	feed, err := update.BetaFeed(s.url)
+	feed, err := update.BetaFeed(s.URL)
 	if err != nil {
 		return updateSource{}, err
 	}
-	s.url = feed
+	s.URL = feed
 	return s, nil
 }
 
@@ -1070,14 +1070,14 @@ func (u *updater) installSource(m *update.Manifest) (updateSource, error) {
 	beta := u.betaLocked()
 	s, err := u.releaseSourceLocked()
 	u.mu.Unlock()
-	if err != nil || !beta || s.url == "" {
+	if err != nil || !beta || s.URL == "" {
 		return s, err
 	}
-	pinned := update.BetaReleaseBase(s.url, m)
+	pinned := update.BetaReleaseBase(s.URL, m)
 	if pinned == "" {
 		return updateSource{}, errInvalidBetaVersion
 	}
-	s.url = pinned
+	s.URL = pinned
 	return s, nil
 }
 

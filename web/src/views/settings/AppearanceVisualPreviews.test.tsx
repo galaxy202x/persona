@@ -21,6 +21,14 @@ it("updates the sidebar preview immediately from the Appearance switch", async (
     expect(hint?.hasAttribute("data-compact-hint")).toBe(false);
     expect(switchButton.getAttribute("aria-describedby")).toBe(hint?.id);
     expect(switchButton.getAttribute("aria-label")).toBe(t("ui-look.sidebar_conversation_tree"));
+    expect(switchButton.getAttribute("aria-checked")).toBe("true");
+    expect(preview()?.getAttribute("data-sidebar-conversation-tree-preview")).toBe("on");
+    expect(preview()?.querySelector("[data-persona-orbit]")).not.toBeNull();
+    expect(preview()?.querySelector('[data-conversation-preview-children="main"]')?.textContent).toContain(t("ui-look.sidebar_conversation_tree_preview_task"));
+    expect(preview()?.querySelector('[data-conversation-preview-children="recent"] [data-conversation-preview-agent]')?.textContent).toContain(t("ui-look.sidebar_conversation_tree_preview_agent"));
+    expect(preview()?.querySelector('[data-conversation-preview-slot="spacer"]')).not.toBeNull();
+
+    await act(async () => switchButton.click());
     expect(switchButton.getAttribute("aria-checked")).toBe("false");
     expect(preview()?.getAttribute("data-sidebar-conversation-tree-preview")).toBe("off");
     expect(preview()?.querySelector("[data-persona-orbit]")).toBeNull();
@@ -31,14 +39,7 @@ it("updates the sidebar preview immediately from the Appearance switch", async (
     expect(switchButton.getAttribute("aria-checked")).toBe("true");
     expect(preview()?.getAttribute("data-sidebar-conversation-tree-preview")).toBe("on");
     expect(preview()?.querySelector("[data-persona-orbit]")).not.toBeNull();
-    expect(preview()?.querySelector('[data-conversation-preview-children="main"]')?.textContent).toContain(t("ui-look.sidebar_conversation_tree_preview_task"));
-    expect(preview()?.querySelector('[data-conversation-preview-children="recent"] [data-conversation-preview-agent]')?.textContent).toContain(t("ui-look.sidebar_conversation_tree_preview_agent"));
-    expect(preview()?.querySelector('[data-conversation-preview-slot="spacer"]')).not.toBeNull();
-
-    await act(async () => switchButton.click());
-    expect(switchButton.getAttribute("aria-checked")).toBe("false");
-    expect(preview()?.querySelector("[data-persona-orbit]")).toBeNull();
-    expect(preview()?.querySelector("[data-conversation-preview-children]")).toBeNull();
+    expect(preview()?.querySelector('[data-conversation-preview-children="main"]')).not.toBeNull();
   } finally {
     await act(async () => root.unmount());
     localStorage.clear();

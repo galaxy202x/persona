@@ -149,6 +149,49 @@ class SidebarConversationTreesTest {
         compose.onNodeWithText("Pinned delivery").assertExists()
     }
 
+    @Test fun ordinaryConversationRowShowsAttentionCountsWithoutDoubleCountingTaskAgentsOrPins() {
+        val regular = chat("regular", "Weekend planning")
+        val pinnedAgent = DirectionAgent("workstation", "pinned-chat", title = "Pinned chat", state = "needs_you", assistant = true)
+        val looseWaiting = DirectionAgent("workstation", "loose-agent", title = "Loose agent", state = "needs_you")
+        val taskWaiting = DirectionAgent("workstation", "task-agent", title = "Task agent", state = "needs_you")
+        val conversation = Direction(
+            id = "regular",
+            running = true,
+            counts = DirectionCounts(needsYou = 1, review = 2, userCheck = 1),
+            tasks = listOf(DirectionTask("t-need", "Confirm flights", DirectionTaskState.NeedsYou, agents = listOf(taskWaiting))),
+            sessions = listOf(taskWaiting, looseWaiting, pinnedAgent),
+        )
+        val tree = DirectionTree(
+            directions = listOf(Direction("main", secretary = true)),
+            conversations = listOf(conversation),
+            conversationHomes = true,
+        )
+        val pinnedChat = Session(machineId = "workstation", sessionId = "pinned-chat", title = "Pinned chat", status = "idle")
+        var enabled by mutableStateOf(true)
+        compose.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true) {
+                AssistantDrawer(
+                    query = "", onQuery = {},
+                    groups = ConversationGroups(
+                        main = main,
+                        pinned = listOf(pinnedChat),
+                        recent = listOf(regular),
+                        tree = tree,
+                        conversationTreeEnabled = enabled,
+                    ),
+                    active = null, hasMain = true, onEnd = null, onMain = {}, onOpen = {},
+                    onInfo = {}, onNew = {}, onSettings = {}, onInbox = {}, onCopy = {},
+                    onOpenTodo = {}, onOpenAgent = {},
+                )
+            }
+        }
+        // counts.needsYou (1) + looseWaiting (1) = 2 need you (taskWaiting and pinnedAgent excluded) + 1 to verify
+        compose.onNodeWithText("2 need you · 1 to verify", useUnmergedTree = true).assertExists()
+
+        compose.runOnIdle { enabled = false }
+        compose.onNodeWithText("2 need you · 1 to verify", useUnmergedTree = true).assertDoesNotExist()
+    }
+
     private fun capture(theme: String) {
         val output = System.getenv("PERSONA_SIDEBAR_SHOTS")?.let(::File) ?: return
         output.mkdirs()

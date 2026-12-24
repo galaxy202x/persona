@@ -57,6 +57,7 @@ import persona.core.domain.tasks.PlannedHandoff
 import persona.core.domain.tasks.PrerequisiteWait
 import persona.core.domain.tasks.StartCause
 import persona.core.domain.tasks.StartFailurePlain
+import persona.core.domain.tasks.effectiveDoneAt
 import persona.core.domain.tasks.feedWake
 import persona.core.domain.tasks.startFailurePlain
 import persona.core.domain.tasks.taskHandoffs
@@ -108,6 +109,7 @@ internal fun DispatchHandoffCards(hint: DispatchHint, host: AssistantTaskHost) {
                     legacyElapsedMs = task.todoId?.let { host.tasks.missingElapsedMs(it) } ?: 0L,
                 ),
                 todosById = todosById,
+                sessionLookup = { key -> host.sessions.firstOrNull { session -> session.key == key } },
             )
         }
     }
@@ -133,7 +135,7 @@ internal fun AgentHandoffCard(handoff: AgentHandoff, host: AssistantTaskHost, mo
         handoff.sessionId?.let { sid -> host.sessions.firstOrNull { it.machineId == mid && it.sessionId == sid } }
     }
     val agent = !handoff.machineId.isNullOrBlank() && !handoff.sessionId.isNullOrBlank()
-    val closed = todo?.doneAt != null
+    val closed = todo?.effectiveDoneAt { key -> host.sessions.firstOrNull { session -> session.key == key } } != null
     val rolePipeline = todo?.rolePipeline?.takeIf { host.collaborationRolesEnabled }
     val interactive = agent || handoff.todoId != null
     val open: (() -> Unit)? = if (!interactive) null else {

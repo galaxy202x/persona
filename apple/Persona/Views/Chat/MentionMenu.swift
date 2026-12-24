@@ -995,7 +995,9 @@ struct ComposerMentionMenu: View {
     private var roles: [String: ModelRole] { source.roles ? model.modelRoles.catalog?.roles ?? [:] : [:] }
     private var taskConversation: String? { source.filter == nil ? source.tasks : nil }
 
-    var body: some View {
+    /// The menu and the changes it follows to open and rebuild; `body` adds the rest. One chain this long does not
+    /// type-check in reasonable time (#40044), so it is two, with every modifier in the same order.
+    private var menu: some View {
         MentionMenu(rows: projection.rows, empty: projection.empty, offersWorkspaces: source.workspaces, offersRoles: source.roles,
                     rolesOnly: source.rolesOnly, moreTasks: projection.moreTasks, moreFiltered: projection.moreFiltered,
                     highlighted: keys?.shownHighlight,
@@ -1025,6 +1027,10 @@ struct ComposerMentionMenu: View {
                 if used == nil, source.filter != .sessions { used = source.files() }
                 rebuild()
             }
+    }
+
+    var body: some View {
+        menu
             .onChange(of: folders.revision) { _, _ in rebuild() }
             .onChange(of: workspaces.rows) { _, _ in rebuild() }
             .onChange(of: skills.revision) { _, _ in rebuild() }

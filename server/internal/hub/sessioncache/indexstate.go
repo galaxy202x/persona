@@ -16,14 +16,19 @@ import (
 // readers and take the index lock. The zero value is disabled: BeginPass reports ready=false and legacy pushes pay no
 // indexing cost.
 type indexState struct {
-	once      sync.Once
-	index     sessionlist.Index
-	told      sessionlist.Index // the rows as extensions read them (Told)
-	toldOn    bool
-	machines  map[string]bool
-	unaligned map[string]bool
-	crossFold CrossFoldBook
+	once         sync.Once
+	index        sessionlist.Index
+	told         sessionlist.Index // the rows as extensions read them (Told)
+	toldOn       bool
+	machines     map[string]bool
+	unaligned    map[string]bool
+	crossFold    CrossFoldBook
+	recentStarts RecentStarts
 }
+
+// RecentStarts returns the short-lived exact-lookup fallback book for newly started sessions.
+// It has its own lock and may be accessed concurrently with or without sessionsMu.
+func (s *IndexState) RecentStarts() *RecentStarts { return &s.recentStarts }
 
 // IndexState is the exported alias the hub's Hub field names.
 type IndexState = indexState

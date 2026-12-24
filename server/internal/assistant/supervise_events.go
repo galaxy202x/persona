@@ -416,10 +416,7 @@ func clearSupervisionResumed(ctx context.Context, s *Service, id string, work ti
 }
 
 func taskWorkingSince(s *Service, id string) time.Time {
-	s.tasks.mu.Lock()
-	at := s.tasks.working[id]
-	s.tasks.mu.Unlock()
-	return cmp.Or(at, time.Now())
+	return cmp.Or(taskWorkAt(s, id), time.Now())
 }
 
 // checkStaleAccept runs stopped-round reconciliation first, then falls back to resumedReview.

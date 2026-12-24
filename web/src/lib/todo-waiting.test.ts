@@ -82,5 +82,20 @@ describe("a task's agents outside the opened chats (#3274)", () => {
     // a newer transcript is the complete row's
     const newer = { ...old, rev: 9 };
     expect(taskSessionLookup({ sessions: { m: [newer] }, sessionSummaries: [now], taskRows: {} })("m", "bg")).toBe(newer);
+    // a newer rev or updated_at on the list row wins even when the old detail had the same state
+    const higherRev = { ...old, rev: 7, updated_at: "2026-11-10T08:05:00Z" };
+    expect(taskSessionLookup({ sessions: { m: [old] }, sessionSummaries: [higherRev], taskRows: {} })("m", "bg")).toBe(higherRev);
+    const newerClock = { ...old, rev: 5, updated_at: "2026-11-10T08:02:00Z" };
+    expect(taskSessionLookup({ sessions: { m: [old] }, sessionSummaries: [newerClock], taskRows: {} })("m", "bg")).toBe(newerClock);
+  });
+
+  it("includes agentSummaries and picks the newest row across sessionSummaries, agentSummaries, and taskRows", () => {
+    const fromAgents = row("ag", "working", { rev: 8, updated_at: "2026-11-10T08:04:00Z" });
+    const olderSummary = row("ag", "idle", { rev: 4, updated_at: "2026-11-10T08:01:00Z" });
+    const id = JSON.stringify(["m", "ag"]);
+    const newerTaskRow = row("ag", "unread", { rev: 9, updated_at: "2026-11-10T08:06:00Z" });
+    expect(taskSessionLookup({ sessions: {}, sessionSummaries: [], agentSummaries: [fromAgents], taskRows: {} })("m", "ag")).toBe(fromAgents);
+    expect(taskSessionLookup({ sessions: {}, sessionSummaries: [olderSummary], agentSummaries: [fromAgents], taskRows: {} })("m", "ag")).toBe(fromAgents);
+    expect(taskSessionLookup({ sessions: {}, sessionSummaries: [olderSummary], agentSummaries: [fromAgents], taskRows: { [id]: newerTaskRow } })("m", "ag")).toBe(newerTaskRow);
   });
 });

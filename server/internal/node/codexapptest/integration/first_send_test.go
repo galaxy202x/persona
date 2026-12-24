@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/node"
@@ -63,6 +64,8 @@ type catalogHarness struct {
 	cwd    string
 	mu     sync.Mutex
 	digest string
+	kept   string // when set, the digest for a check marked as before an idle send: from tools listed a moment ago
+	checks []bool // the catalog checks asked of the manager: true for one marked as before an idle send
 	states map[string]json.RawMessage
 }
 
@@ -134,7 +137,18 @@ func newCatalogHarness(t *testing.T, launch string, alternate bool) *catalogHarn
 		case "assistant.model":
 			return nil, fmt.Errorf("unknown method %s", method)
 		case "mcp.tools":
-			return map[string]any{"catalog_digest": harness.digest, "tools": []proto.Tool{}}, nil
+			var query assistantwire.MCPToolsQuery
+			if err := json.Unmarshal(params, &query); err != nil {
+				return nil, err
+			}
+			digest := harness.digest
+			if query.CatalogOnly {
+				harness.checks = append(harness.checks, query.IdleSendCheck)
+				if query.IdleSendCheck && harness.kept != "" {
+					digest = harness.kept
+				}
+			}
+			return map[string]any{"catalog_digest": digest, "tools": []proto.Tool{}}, nil
 		default:
 			return map[string]any{}, nil
 		}

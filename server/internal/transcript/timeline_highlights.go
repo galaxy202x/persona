@@ -89,6 +89,7 @@ func UserInputPositionsWithHighlights(items []proto.Item, metaOnly bool, pending
 	}
 	for i := range out {
 		if p, ok := byRef[out[i].Ref()]; ok {
+			out[i].TS = p.TS
 			out[i].Preview = p.Preview
 			out[i].Answer = p.Answer
 			out[i].Attachments = p.Attachments

@@ -18,7 +18,7 @@
     <string name="settings_sidebar_icons_hint">Monochrome draws sidebar page icons in neutral ink, as before. Colored gives each page its own color. Saved on this device only.</string>
     <string name="settings_icons_and_navigation">Icons &amp; Navigation</string>
     <string name="settings_sidebar_conversation_tree">Expand tasks &amp; agents in sidebar</string>
-    <string name="settings_sidebar_conversation_tree_hint">Show progress rings and expand tasks and agents right under Main chat and unpinned chats. Off by default for a compact sidebar. Saved only on this device.</string>
+    <string name="settings_sidebar_conversation_tree_hint">Show progress rings and expand tasks and agents right under Main chat and unpinned chats. On by default; turn off anytime for a compact sidebar. Saved only on this device.</string>
     <string name="settings_sidebar_conversation_preview_before">Preview · Before</string>
     <string name="settings_sidebar_conversation_preview_after">Preview · After</string>
     <string name="settings_sidebar_conversation_preview_task">Plan the trip</string>

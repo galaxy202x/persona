@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -174,7 +175,7 @@ func TestInputPreviewsWithHighlightsSupportsNonUserTurns(t *testing.T) {
 	items := []proto.Item{
 		{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "Ordinary question"},
 		{ID: "a1#0", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "Ordinary answer"},
-		{ID: "sup#0", Seq: 3, Role: "user", Kind: proto.KindText, Source: &proto.MessageSource{Kind: proto.SourceSupervision, Title: "Release review"}, Text: "Verify release"},
+		{ID: "sup#0", Seq: 3, TS: time.Unix(100, 0).UTC(), Role: "user", Kind: proto.KindText, Source: &proto.MessageSource{Kind: proto.SourceSupervision, Title: "Release review"}, Text: "Verify release"},
 		{ID: "a2#0", Seq: 4, Role: "assistant", Kind: proto.KindText, Text: "Release accepted with PR #99."},
 	}
 	refs := []proto.UserInputRef{{ID: "sup#0", Seq: 3}}
@@ -186,7 +187,10 @@ func TestInputPreviewsWithHighlightsSupportsNonUserTurns(t *testing.T) {
 	}
 	// With highlights: explicitly requested non-user turn returns title + answer excerpt.
 	hi := UserInputPreviewsForWithHighlights(items, refs)
-	want := []proto.UserInputPosition{{ID: "sup#0", Seq: 3, Preview: "Release review", Answer: "Release accepted with PR #99."}}
+	want := []proto.UserInputPosition{{ID: "sup#0", Seq: 3, TS: items[2].TS, Preview: "Release review", Answer: "Release accepted with PR #99."}}
+	if projected := NavigationInputPreviews(navigationTestRows(items), refs, true); !slices.EqualFunc(projected, want, proto.UserInputPosition.Equal) {
+		t.Fatalf("projected highlighted previews: %+v, want %+v", projected, want)
+	}
 	if !reflect.DeepEqual(hi, want) {
 		t.Fatalf("highlighted previews:\ngot:  %+v\nwant: %+v", hi, want)
 	}

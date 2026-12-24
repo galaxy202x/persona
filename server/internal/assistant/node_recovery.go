@@ -435,7 +435,7 @@ func (s *Service) runNodeRecoverySweep(ctx context.Context, ev nodeRecoveryEvent
 			freezeErr := freezeErrs[k]
 			if item.listed && sessionResumableAfterOutage(item.session) && freezeErr == nil {
 				wakeText := taskapp.FormatRecoveryWakeMessage(ev.machineName, ev.rebooted, outageMin, item.step, item.isWaiter)
-				sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				sctx, cancel := context.WithTimeout(ctx, s.workSendWait(item.agent.MachineID, item.agent.SessionID))
 				err := s.call(sctx, item.agent.MachineID, DeviceSessionSend, sendParams(item.agent.SessionID, wakeText, false), nil)
 				cancel()
 				if err == nil {

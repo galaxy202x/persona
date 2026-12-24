@@ -10,7 +10,7 @@ from .connector import (AGENT_SUFFIX, AGENT_SUFFIX_LEAST, AGENT_SUFFIX_MOST, ID,
                         normalize_agent_prefix, normalize_auto_react_emoji, normalize_exclude_chats,
                         normalize_guest_ids, normalize_quoted_reply_target, normalize_retention_days)
 from .hooks import Hooks
-from .routes import load_route_config
+from .routes import load_route_config, route_file_signature, routes_path
 from .store import Store
 from .wire import Peer, RpcError
 
@@ -80,6 +80,7 @@ class Plugin:
             try:
                 command_threads = normalize_command_threads(config.get("agent_command_threads"), prefix)
                 trusted_rules = normalize_agent_trusted_rules(config.get("agent_trusted_rules"), suffix=effective_suffix)
+                routes_signature = route_file_signature(routes_path(data_dir))
                 routes, chat_filters = load_route_config(data_dir, prefix)
             except ValueError as error:
                 raise RpcError(str(error), "invalid_params") from error
@@ -110,6 +111,8 @@ class Plugin:
             if self.connector.hooks.replies:
                 self.connector.store.index_sent_messages()
             self.connector.private_dirs = (data_dir,)
+            if hasattr(self.connector, "_remember_routes_stat"):
+                self.connector._remember_routes_stat(routes_signature)
             self.connector.messaging = bool(os.environ.get("PERSONA_EXTENSION_SOCKET"))
             self.connector.start()
         return {"protocol": PROTOCOL, "id": self.manifest["id"], "version": self.manifest["version"], "contributes": self.manifest["contributes"]}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/operations/backup"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -152,7 +153,7 @@ func (u *updater) finishPreCutoverRollback(p update.Pending) error {
 
 func (u *updater) failedControlledStart(p update.Pending, cause error) error {
 	state, err := installState(u.dir).Inspect()
-	if err == nil && matchesAttempt(state, p) && (state.Phase() == installupgrade.Prepared() || state.Phase() == installupgrade.Quiesced()) {
+	if err == nil && updateprogram.MatchesAttempt(state, p) && (state.Phase() == installupgrade.Prepared() || state.Phase() == installupgrade.Quiesced()) {
 		return errors.Join(cause, u.rollback(p, su(u.h.userLang(), "reason_went_back")))
 	}
 	return errors.Join(installupgrade.ErrInstallState, cause, err)
@@ -166,7 +167,7 @@ func (u *updater) executeControlled(ctx context.Context, p update.Pending) (func
 	if err != nil {
 		return nil, err
 	}
-	if !matchesAttempt(status, p) || status.Phase() != installupgrade.Quiesced() {
+	if !updateprogram.MatchesAttempt(status, p) || status.Phase() != installupgrade.Quiesced() {
 		return nil, errors.New("previous Hub did not confirm that its database writers stopped")
 	}
 	if u.h.cfg.Assistant.ServiceBound() {

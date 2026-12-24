@@ -1306,6 +1306,28 @@ describe("quiet task requests across manager projections", () => {
     }
   });
 
+  it.each([
+    ["a decision", { ask: { outcome: "decide", verdict: "Two gates fit", asked_at: at } }],
+    ["a held delivery", { delivery: { state: "pr", unblock: "user", gate: "Merge the release" } }],
+  ] satisfies [string, Partial<Todo>][])("lists a check main handed off with %s under To verify once nothing of it runs (#40216)", (_name, request) => {
+    const agent = { machine_id: "box", session_id: "worker" };
+    const check = coreQuiet("check", {
+      origin: "main", phase: "pending_review", agents: [{ ...agent, linked_at: at }], ...request,
+      supervision: { supervisor: "current", state: "user_check", reviews: [{ at, verdict: "accepted" }] },
+    });
+    const tray = (session: Partial<Session>, interactions: Interaction[] = []) => assistantEntries({
+      conversation: "main", main: "main", todos: [check], interactions, plans: {}, feed: [], now: Date.parse(at),
+      sessions: [{ ...agent, title: "Worker", cwd: "/work", state: "idle", status: "idle", ...session }],
+    });
+    expect(tray({})).toMatchObject({ needsYou: [], verify: [{ key: "task:check" }], running: [] });
+    const working = { state: "working", status: "working" } as const;
+    const permission: Interaction = { ...agent, id: "routine-permission", kind: "permission", created_at: at };
+    const blocked = { state: "needs_you", status: "blocked" } as const;
+    for (const [session, interactions] of [[working, []], [working, [permission]], [blocked, [permission]]] as const) {
+      expect(tray(session, [...interactions])).toMatchObject({ needsYou: [], verify: [], running: [{ key: "task:check" }] });
+    }
+  });
+
   it("routes a quiet Core handoff to its current supervisor, not its origin (#34324)", () => {
     const handedOff = coreQuiet("core-quiet-handoff", {
       origin: "c1",

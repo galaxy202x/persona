@@ -216,15 +216,21 @@ class AppStyleStore(context: Context) {
         SidebarIconMode.Default
     }
 
-    /** Settings › Appearance: show conversation task trees on this device, off by default. */
-    private val currentSidebarConversationTree = MutableStateFlow(preferences.getBoolean(KEY_SIDEBAR_CONVERSATION_TREE, false))
+    /** Settings › Appearance: show conversation task trees on this device, on by default. */
+    private val currentSidebarConversationTree = MutableStateFlow(readSidebarConversationTree())
     val sidebarConversationTreeEnabled: StateFlow<Boolean> = currentSidebarConversationTree.asStateFlow()
 
     fun setSidebarConversationTreeEnabled(enabled: Boolean) {
         preferences.edit().apply {
-            if (enabled) putBoolean(KEY_SIDEBAR_CONVERSATION_TREE, true) else remove(KEY_SIDEBAR_CONVERSATION_TREE)
+            if (enabled) remove(KEY_SIDEBAR_CONVERSATION_TREE) else putBoolean(KEY_SIDEBAR_CONVERSATION_TREE, false)
         }.apply()
         currentSidebarConversationTree.value = enabled
+    }
+
+    private fun readSidebarConversationTree(): Boolean = try {
+        preferences.getBoolean(KEY_SIDEBAR_CONVERSATION_TREE, true)
+    } catch (_: ClassCastException) {
+        true
     }
 
     /**

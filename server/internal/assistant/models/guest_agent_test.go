@@ -147,3 +147,38 @@ func TestVisitorAgentSetting(t *testing.T) {
 		t.Fatalf("changed owner = %+v, %v", b, err)
 	}
 }
+
+func TestVisitorAgentAutomaticRole(t *testing.T) {
+	c, h := newRoleLaunchComponent(t)
+	h.settings.collaborationRoles = true
+	visitor := requestrole.WithVisitor(t.Context(), "full")
+	if err := c.SaveModelRecord(visitor, PurposeLarkxGuestAgent, 0, assistantwire.ModelBinding{Provider: "launcher.claude", Model: "guest-model"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, launcher := range []string{"claude", "codex"} {
+		t.Run(launcher, func(t *testing.T) {
+			putRoleLaunchProfile(t, h, map[string]ModelTier{"dev": {Launcher: launcher, Model: "role-model"}})
+			req := LaunchResolveReq{
+				Draft:   assistantwire.LaunchDraftInput{Machine: "box", Workdir: "/code/app"},
+				DraftFn: launchadapt.DraftFromTaskPlan, EntryPoint: "task_plan", TaskDispatch: true,
+			}
+			check := func(phase, l, m, wantLauncher, wantModel string, err error) {
+				t.Helper()
+				if err != nil || l != wantLauncher || m != wantModel {
+					t.Errorf("%s = %q/%q, %v; want %s/%s", phase, l, m, err, wantLauncher, wantModel)
+				}
+			}
+			l, m, err := c.TaskStartCompatibilityModel(visitor, req, "box")
+			check("placement", l, m, "claude", "guest-model", err)
+			r, _, err := c.ResolveLaunch(visitor, req)
+			check("launch", r.LegacyLauncher, r.EffectiveModel(), "claude", "guest-model", err)
+			r, _, err = c.FitTaskLaunch(visitor, req, "dev", false, nil)
+			check("automatic role refit", r.LegacyLauncher, r.EffectiveModel(), "claude", "guest-model", err)
+			r, _, err = c.FitTaskLaunch(t.Context(), req, "dev", false, nil)
+			check("owner refit", r.LegacyLauncher, r.EffectiveModel(), launcher, "role-model", err)
+			req.Draft.Preset = "dev"
+			r, _, err = c.FitTaskLaunch(visitor, req, "dev", false, nil)
+			check("explicit role refit", r.LegacyLauncher, r.EffectiveModel(), launcher, "role-model", err)
+		})
+	}
+}

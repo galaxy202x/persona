@@ -173,6 +173,11 @@ export function History({ origin, onToggleSidebar }: { origin?: string; onToggle
     [fetched, assistant?.conversations, live, manager, titles, marked, tagEdits, deletionRevision],
   );
   const background = assistant?.background_supervisor;
+  const leaderSet = useMemo(() => new Set(assistant?.leaders ?? []), [assistant?.leaders]);
+  const activeDirectionCount = useMemo(
+    () => all.filter((s) => !s.archived && s.session_id !== assistant?.main && s.session_id !== background && leaderSet.has(s.session_id)).length,
+    [all, assistant?.main, background, leaderSet],
+  );
   const taskChats = useTaskChatFallback(all, assistant?.main, background);
   // what was said in them too (#6283): the manager's search, merged into the local matches (titles, last messages), as
   // the filter chips narrow them; a chat found by a message shows it and opens at it
@@ -180,7 +185,7 @@ export function History({ origin, onToggleSidebar }: { origin?: string; onToggle
   const said = useAssistantSearch(query, searchOn);
   // a found chat's line starts just before its match, as much of a lead-in as the row's width holds (#7045)
   const fit = useMedia(PHONE) ? "phone" : "wide";
-  const originShown = useMemo(() => all.filter((s) => matchesOrigin(s, filter, background, taskChats)), [all, filter, background, taskChats]);
+  const originShown = useMemo(() => all.filter((s) => matchesOrigin(s, filter, background, taskChats, leaderSet)), [all, filter, background, taskChats, leaderSet]);
   const { hits, saidBy } = useMemo(() => {
     // The dedicated /history/archived view lists only archived rows; the default All view keeps every origin scope.
     const inScope = originShown.filter((s) => !archivedView || s.archived);
@@ -192,13 +197,19 @@ export function History({ origin, onToggleSidebar }: { origin?: string; onToggle
         tags: known?.tags,
         topic_summary: known?.topic_summary,
       };
-    }).filter(({ chat }) => availableConversation(chat) && matchesOrigin(chat, filter, background, taskChats) && (!archivedView || chat.archived));
+    }).filter(({ chat }) => availableConversation(chat) && matchesOrigin(chat, filter, background, taskChats, leaderSet) && (!archivedView || chat.archived));
     const byId = new Map<string, AssistantSearchHit>();
     for (const r of said.answer?.results ?? []) if (r.hits[0] && !r.title_match) byId.set(r.session_id, r.hits[0]);
     return { hits: merged.map((m) => m.chat), saidBy: byId };
-  }, [all, originShown, query, filter, background, taskChats, said.answer, assistant?.main, archivedView]);
-  // the sources there are (#3264): "All" · "Mine" · one per kind of automatic conversation, when there are any
-  const sources = useMemo(() => autoConversations(all, assistant?.main, background, taskChats).groups, [all, assistant?.main, background, taskChats]);
+  }, [all, originShown, query, filter, background, taskChats, leaderSet, said.answer, assistant?.main, archivedView]);
+  // the sources there are (#3264, #40229): "All" · "Mine" · "Directions" (when active) · one per kind of automatic conversation
+  const sources = useMemo(() => {
+    const groups = autoConversations(all, assistant?.main, background, taskChats).groups as Array<{ origin: OriginFilter; count: number }>;
+    if (activeDirectionCount > 0 || filter === "directions") {
+      return [{ origin: "directions" as OriginFilter, count: activeDirectionCount }, ...groups];
+    }
+    return groups;
+  }, [all, assistant?.main, background, taskChats, activeDirectionCount, filter]);
   const needsActionUnarchived = useMemo(() => originShown.filter((s) => !s.archived && hasTopicsNeedsAction(s)).length, [originShown]);
   const needsActionAny = useMemo(() => originShown.filter(hasTopicsNeedsAction).length, [originShown]);
   const needsActionChipCount = needsActionUnarchived > 0 ? needsActionUnarchived : needsActionAny;
@@ -331,13 +342,26 @@ export function History({ origin, onToggleSidebar }: { origin?: string; onToggle
 
           {(sources.length > 0 || filter !== "all" || showTopicsFilter || archivedCount > 0 || archivedView) && (
             <div className="-mt-2 mb-5 flex flex-wrap items-center gap-1.5">
-              {/* Source origins + the dedicated Archived view share one filter-chip group (#21060). The Archived chip is a
+              {/* Source origins + active directions + the dedicated Archived view share one filter-chip group (#21060, #40229). The Archived chip is a
                   view switch to /history/archived, not an origin filter; its count follows the current scope. */}
               <div role="group" aria-label={t("assistant-history.filter_chips")} className="flex flex-wrap gap-1.5">
                 {/* External (the phone tab bar's, lib/phone-nav.ts) is a chip only while it is the filter, so the default list is unchanged */}
                 {(["all", "mine", ...(filter === "external" ? ["external"] : []), ...sources.map((g) => g.origin)] as OriginFilter[]).map((f) => (
                   <Chip key={f} on={!archivedView && filter === f} onClick={() => navigate({ name: "history", origin: f === "all" ? undefined : f }, true)}>
-                    {f === "all" ? t("assistant-conversations.origin_all") : f === "mine" ? t("assistant-conversations.origin_mine") : f === "external" ? t("shellswitch.external") : originLabel(f)}
+                    {f === "all"
+                      ? t("assistant-conversations.origin_all")
+                      : f === "mine"
+                        ? t("assistant-conversations.origin_mine")
+                        : f === "directions"
+                          ? (
+                              <span data-history-directions-filter="" className="inline-flex items-center gap-1">
+                                <Icon name="target" size={11} stroke={2} />
+                                {t("assistant-history.directions_only")}
+                              </span>
+                            )
+                          : f === "external"
+                            ? t("shellswitch.external")
+                            : originLabel(f)}
                     {f !== "all" && f !== "mine" && f !== "external" && <span className="ml-1 tabular-nums opacity-60">{sources.find((g) => g.origin === f)?.count}</span>}
                   </Chip>
                 ))}
@@ -399,6 +423,9 @@ export function History({ origin, onToggleSidebar }: { origin?: string; onToggle
             <Empty icon="at" title={t("assistant-history.external_empty_title")}>
               {t("assistant-history.external_empty_body")}
             </Empty>
+          )}
+          {!loading && !error && !searching && !activeTag && !needsActionOnly && !archivedView && filter === "directions" && all.length > 0 && visible.length === 0 && (
+            <Empty icon="target" title={t("assistant-history.directions_empty_title")} />
           )}
           {!loading && !searching && activeTag && !needsActionOnly && visible.length === 0 && (
             <Empty icon="tag" title={t("assistant-history.tag_empty", { tag: activeTag })} action={<Button tone="quiet" onClick={() => setActiveTag("")}>{t("assistant-history.tag_clear")}</Button>} />

@@ -151,7 +151,7 @@ func TestStartCatalogMatchesRecordedOrigin(t *testing.T) {
 				reply, err := discover(ctx, assistantwire.MCPToolsQuery{
 					SessionID: wireids.SessionID(session), Assistant: true, CallerCwd: cwd, WithVisibility: true,
 				})
-				digest := localext.Probe(ctx, discover, session, cwd, "", false)
+				digest := localext.Probe(ctx, discover, session, cwd, "", false, false)
 				if err != nil || reply.Error != "" || len(reply.Tools) == 0 || digest == "" || digest != reply.CatalogDigest {
 					t.Fatalf("discovery: %v, reply error %q, %d tools, list digest %q, probe digest %q",
 						err, reply.Error, len(reply.Tools), reply.CatalogDigest, digest)

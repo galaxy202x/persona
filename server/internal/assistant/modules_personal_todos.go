@@ -431,7 +431,7 @@ func personalTodoError(err error) error {
 	switch {
 	case errors.Is(err, db.ErrTodoNotFound):
 		return modapi.ErrPersonalTodoNotFound
-	case errors.Is(err, db.ErrTodoCompleted), errors.Is(err, errOutsideDecisionPending):
+	case errors.Is(err, db.ErrTodoCompleted), errors.Is(err, errOutsideDecisionPending), errors.Is(err, db.ErrCatchupInProgress):
 		return fmt.Errorf("%w: %w", modapi.ErrPersonalTodoConflict, err)
 	default:
 		return err

@@ -2992,10 +2992,10 @@ func (e *todoEnv) must(method, path, body string) *httptest.ResponseRecorder {
 // linkUnlisted links run mid/sid, which its computer does not list, to to-do id as PUT …/agents/{mid}/{sid} does,
 // without the route's check: the route refuses such a run on a computer that is on (#27110), but a to-do still holds
 // one linked while its computer was off, or one its computer stopped listing after the link.
-func (e *todoEnv) linkUnlisted(id, mid, sid string) {
+func (e *todoEnv) linkUnlisted(id, mid, sid string, startError ...string) {
 	e.t.Helper()
 	ctx := context.Background()
-	if err := e.s.linkTodoAgent(ctx, id, mid, sid, "", "", ""); err != nil {
+	if err := e.s.writeTodoAgentLink(ctx, id, mid, sid, "", "", "", strings.Join(startError, ""), "manual", "", false); err != nil {
 		e.t.Fatalf("link %s/%s to %s: %v", mid, sid, id, err)
 	}
 	e.s.superviseLinkedTodo(ctx, id)

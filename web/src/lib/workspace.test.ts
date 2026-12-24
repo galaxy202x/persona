@@ -302,10 +302,18 @@ describe("workspace", () => {
       { id: "c", origin: "main" },
       { id: "d", origin: "main", manager: "work" },
       { id: "e", origin: "other" },
+      // Expired ask_user questions (#1617): origin-less, homed only by ask_conversation.
+      { id: "todo_ask_ix1", manager: "home", ask: { ask_conversation: "asker" } },
+      { id: "todo_ask_ix2", manager: "home", ask: { ask_conversation: "other-asker" } },
+      { id: "plain", manager: "home", ask: { ask_conversation: "asker" } },
     ] as unknown as Parameters<typeof conversationTasks>[0];
-    for (const [sid, manager, fallback] of [["main", "home", "home"], ["main", "home", "work"], ["main", "work", "home"], ["other", "home", "home"]] as const) {
+    for (const [sid, manager, fallback] of [["main", "home", "home"], ["main", "home", "work"], ["main", "work", "home"], ["other", "home", "home"], ["asker", "home", "home"], ["other-asker", "home", "home"]] as const) {
       expect(chatTasks(todos, sid, manager, fallback).map((x) => x.id)).toEqual(conversationTasks(todos, sid, manager, fallback).map((x) => x.id));
     }
+    // The workspace roster follows the asking conversation, and no arbitrary id re-homes a plain row.
+    expect(chatTasks(todos, "asker", "home", "home").map((x) => x.id)).toContain("todo_ask_ix1");
+    expect(chatTasks(todos, "asker", "home", "home").map((x) => x.id)).not.toContain("plain");
+    expect(chatTasks(todos, "other-asker", "home", "home").map((x) => x.id)).toEqual(["todo_ask_ix2"]);
   });
 });
 

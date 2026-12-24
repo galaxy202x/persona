@@ -47,7 +47,7 @@ func globalNavigationBuckets() []assistantwire.UIPlacementBucket {
 				web("core/navigation.conversation-direction-todos", pinned),
 				web("core/navigation.conversation-direction-details", pinned),
 				web("core/navigation.conversation-row-todo-tag", pinned),
-				web("core/navigation.conversation-row-machine", pinned),
+				web("core/navigation.conversation-row-machine", hidden),
 				web("core/navigation.conversation-row-origin", pinned),
 				web("core/navigation.conversation-row-timestamp", pinned),
 				web("core/navigation.conversation-row-secondary-hints", pinned),
@@ -154,15 +154,17 @@ func nativeNavigationDefaults() []assistantwire.UIPlacementBucket {
 }
 
 func scopedNavigationDefaults() []assistantwire.UIPlacementBucket {
-	var noEntries []assistantwire.UIPlacementEntry
+	webConversationDefaults := []assistantwire.UIPlacementEntry{
+		{ID: "core/navigation.conversation-row-direction-badge", Visibility: pinned},
+	}
 	return []assistantwire.UIPlacementBucket{
 		{
 			Scope: "web:compact", RegionID: "core/navigation.sidebar-conversations", Variant: "three-column",
-			Entries: noEntries,
+			Entries: webConversationDefaults,
 		},
 		{
 			Scope: "web:regular", RegionID: "core/navigation.sidebar-conversations", Variant: "three-column",
-			Entries: noEntries,
+			Entries: webConversationDefaults,
 		},
 	}
 }

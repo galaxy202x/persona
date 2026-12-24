@@ -3,6 +3,8 @@
     <!-- Meeting recording on the phone (#4051): microphone permission is requested only when the user taps Record. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- The recording's elapsed-time notification; already declared by the app, checked before every update. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application>
         <service

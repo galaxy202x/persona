@@ -65,6 +65,15 @@ describe("beingStarted: the server's word first, then a wait or a review, the pl
     expect(beingStarted(task(review("rework")), plan())).toBe(true);
   });
 
+  it.each(["waiting", "needs_you", "pending_review", "done", "cancelled"])("is not a Core row at %s that has no review or wait at hand (#40216)", (phase) => {
+    expect(beingStarted(task({ phase }), plan())).toBe(false);
+  });
+
+  it("is a Core row at work only while the server says its Agent is starting (#40216)", () => {
+    expect(beingStarted(task({ phase: "working", working: { reason: "starting" } }), plan())).toBe(true);
+    for (const reason of ["running", "background", "reviewing"]) expect(beingStarted(task({ phase: "working", working: { reason } }), plan()), reason).toBe(false);
+  });
+
   it("is not one whose start failed or that is closed", () => {
     expect(beingStarted(task(), plan("the computer is offline"))).toBe(false);
     expect(beingStarted(task(view("working", "starting")), plan("the computer is offline"))).toBe(false);

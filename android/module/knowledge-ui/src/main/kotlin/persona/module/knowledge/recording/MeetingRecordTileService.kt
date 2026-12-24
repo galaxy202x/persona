@@ -37,7 +37,8 @@ class MeetingRecordTileService : TileService() {
                 )
                 startActivityAndCollapse(pending)
             } else {
-                @Suppress("DEPRECATION")
+                // Below API 34 the Intent form is the only one; the branch above uses the PendingIntent form.
+                @Suppress("DEPRECATION", "StartActivityAndCollapseDeprecated")
                 startActivityAndCollapse(intent)
             }
         }

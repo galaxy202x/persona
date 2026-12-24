@@ -29,9 +29,11 @@ func TestDecisionReplyInterjectsIntoWorkingSupervisor(t *testing.T) {
 	if a == nil || a.AgentReply == nil || a.AgentReply.ToldAt.IsZero() {
 		t.Fatalf("accepted dispatch did not mark the reply told: %+v", a)
 	}
-	if s.queuedFor("conv1") != 0 {
-		t.Fatalf("decision reply stayed queued: %d", s.queuedFor("conv1"))
-	}
+	failSupervisionIf(t, s.queuedFor("conv1") != 0, "decision reply stayed queued: %d", s.queuedFor("conv1"))
+	_, again := s.digestEntry(t.Context(), g, "")
+	g.queuedCopy = true // one the queue took with others is marked told too, and still has to go out
+	_, queued := s.digestEntry(t.Context(), g, "")
+	failSupervisionIf(t, again || !queued, "a reply told holds again %v, the queue's own copy of one %v", again, queued)
 }
 func TestDecisionReplyInterjectDoesNotSendAnsweredRound(t *testing.T) {
 	s, f, todo := decisionAgentReplyService(t)

@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/nwverse/persona/server/internal/apierr"
@@ -17,8 +18,12 @@ func writeTaskNotFound(w http.ResponseWriter) {
 	apierr.WriteCode(w, http.StatusNotFound, assistantwire.CodeTaskNotFound, i18n.Err("assistant-task_reads.not_found"))
 }
 
-// todoErr answers a to-do write's error: 404 for a missing to-do, 409 for a completed one, 500 for any other
-// (todos.go).
+// todoErr answers a to-do write's error: 404 for a missing to-do, 409 for a completed or handed-back one, 500 for any
+// other (todos.go).
 func todoErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, db.ErrCatchupInProgress) {
+		apierr.WriteCode(w, http.StatusConflict, "catchup_in_progress", i18n.Err("assistant-todos.catchup_in_progress"))
+		return
+	}
 	apierr.WriteNotFoundOrConflict(w, err, db.ErrTodoNotFound, db.ErrTodoCompleted)
 }

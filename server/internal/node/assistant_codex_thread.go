@@ -500,7 +500,15 @@ func (c *codexConn) deliver(ctx context.Context, live, text string, images []pro
 	if turn != "" {
 		// Older Assistant sends omit the choice and merge into the live turn.
 		if explicitQueue(ctx) || waiting || c.p.compactionInProgress() || n.steerBlocked(sessionID) {
-			return c.queueInput(ctx, thread, input)
+			if err := c.queueInput(ctx, thread, input); err != nil {
+				return err
+			}
+			// Optimistic projection until the thread/queue/changed refresh lands: the list must
+			// show the queued message immediately (#40262). Keep the full wire text (context
+			// included) so Send-now planning matches; projection strips the context block.
+			n.appendCodexQueueText(thread, assistantCodexInputText(input))
+			n.refreshAssistantCodexQueue(c, thread)
+			return nil
 		}
 		err := c.call(ctx, "turn/steer", map[string]any{"threadId": thread, "input": input, "expectedTurnId": turn}, nil)
 		if err == nil {

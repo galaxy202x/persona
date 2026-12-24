@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -30,13 +31,10 @@ type phonePrimary struct {
 	Name         string `json:"name,omitempty"`
 }
 
-// phonePrimaryView is the phone object of GET /api/v1/auth/tokens and the answer of PUT /api/v1/phone/primary.
-type phonePrimaryView struct {
-	// Primary is the chosen device's credential; "" is Automatic, also when the chosen credential was revoked.
-	Primary string `json:"primary"`
-	// Candidates are the active credentials whose device offers phone tools: the ones that can be chosen.
-	Candidates []string `json:"candidates"`
-}
+// phonePrimaryView is the phone object of GET /api/v1/auth/tokens and the answer of PUT /api/v1/phone/primary. The
+// wire record moved to hub/httpauth with the token list route (H11, #34788); this alias keeps the root phone
+// routes and their white-box tests on the old name.
+type phonePrimaryView = httpauth.PhonePrimaryView
 
 // loadPhonePrimary reads the chosen primary device at start.
 func (h *Hub) loadPhonePrimary(ctx context.Context) {

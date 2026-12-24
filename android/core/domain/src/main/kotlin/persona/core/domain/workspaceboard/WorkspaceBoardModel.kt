@@ -18,6 +18,7 @@ import persona.core.domain.sort.AgentPreferences
 import persona.core.domain.tasks.TriageStatus
 import persona.core.domain.tasks.acceptedAtRest
 import persona.core.domain.tasks.deliveredAwaitingReview
+import persona.core.domain.tasks.isClosedForHistory
 import persona.core.domain.tasks.reviewState
 import persona.core.domain.tasks.triageStatus
 import persona.core.domain.tasks.waitsForOwner
@@ -333,7 +334,8 @@ fun todoAutoItem(
     pendingCards: Map<SessionKey, List<Interaction>> = emptyMap(),
 ): WorkspaceAutoItem.LinkedTodo {
     val status = todo.triageStatus(lookup, now, pendingCards)
-    val awaitsReview = !todo.isDone && !todo.isCancelled &&
+    val closed = todo.isClosedForHistory(lookup)
+    val awaitsReview = !closed && !todo.isCancelled &&
         (todo.deliveredAwaitingReview(lookup, now, pendingCards) || todo.reviewState == "pending_review")
     val acceptedIdle = todo.acceptedAtRest(lookup, now, pendingCards)
     val lane = when {
@@ -341,9 +343,9 @@ fun todoAutoItem(
             status == TriageStatus.Interrupted ||
             status == TriageStatus.UsageLimit ||
             status == TriageStatus.Failed ||
-            (!todo.isDone && !todo.isCancelled && todo.waitsForOwner()) -> WorkspaceWorkLane.NeedsYou
+            (!closed && !todo.isCancelled && todo.waitsForOwner(lookup)) -> WorkspaceWorkLane.NeedsYou
         status == TriageStatus.Working || status == TriageStatus.Waiting -> WorkspaceWorkLane.Working
-        status == TriageStatus.Done || todo.isDone || todo.isCancelled -> WorkspaceWorkLane.Idle
+        status == TriageStatus.Done || closed || todo.isCancelled -> WorkspaceWorkLane.Idle
         awaitsReview -> WorkspaceWorkLane.Review
         acceptedIdle -> WorkspaceWorkLane.Idle
         status == TriageStatus.Unread -> WorkspaceWorkLane.Review

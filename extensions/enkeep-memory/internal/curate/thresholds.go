@@ -155,8 +155,10 @@ func Settle(s *store.State, e *entry.Entry, t Tally, today string) (d Decision, 
 	}
 
 	// Clock A (ClockGuardrail) never goes dormant from quiet days alone; Clock B permanent declarations stay awake
-	// unless governed by an explicit Expiring window.
-	if !clock.NeverTimeDormant() {
+	// unless governed by an explicit Expiring window. Reusable workflow methodology is persistent too: its value is
+	// not tied to recent calendar activity, so only counter-examples, supersession or capacity management retire it.
+	persistentWorkflow := clock == entry.ClockDeclaration && e.EffectiveMemoryClass() == entry.ClassWorkflowPolicy
+	if !clock.NeverTimeDormant() && !persistentWorkflow {
 		permanentDecl := clock == entry.ClockDeclaration && !hasExplicitExpiring(e) && isPermanentDeclaration(s, e, confirmed)
 		if !permanentDecl && quietDays(s, e.Last, today) >= limit {
 			if confirmed || e.Origin == entry.SelfReport || e.Origin == entry.FromOnboarding {
@@ -435,7 +437,8 @@ func isPermanentDeclaration(s *store.State, e *entry.Entry, confirmed bool) bool
 		(e.Origin == entry.Seed && strings.EqualFold(strings.TrimSpace(e.TrustLevel), entry.SeedTrustUserConfirmed)) {
 		return true
 	}
-	if e.MemoryClass == entry.ClassCoreProfile || e.MemoryClass == entry.ClassEntityDossier || entry.IsSkeletonPredicate(e.Predicate) {
+	if e.MemoryClass == entry.ClassCoreProfile || e.MemoryClass == entry.ClassEntityDossier ||
+		e.EffectiveMemoryClass() == entry.ClassWorkflowPolicy || entry.IsSkeletonPredicate(e.Predicate) {
 		return true
 	}
 	if s.EntrySelfFact(e) || slices.Contains(e.Flags, "durable") {

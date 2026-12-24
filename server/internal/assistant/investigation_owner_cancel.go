@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/task/lifecycleapi"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -22,11 +23,8 @@ func (s *Service) ownerCancellationDecision(ctx context.Context, t Todo, id stri
 	if err != nil {
 		return db.TodoDecisionRow{}, err
 	}
-	d, ok := lifecycleapi.MatchOwnerCancellationDecision(
-		rows, t.ID, id, t.CreatedAt, t.ReopenedAt, timeKeyLayout, askDecisionPrefix, decisionReceiptKey,
-		func(d db.TodoDecisionRow) bool {
-			return s.verifiedChatCancellation(ctx, t, d)
-		},
+	if d, ok := taskapp.FindOwnerCancellationDecision(rows, t.ID, id, askDecisionPrefix, timeKeyLayout, t.CreatedAt, t.ReopenedAt,
+		func(d db.TodoDecisionRow) bool { return s.verifiedChatCancellation(ctx, t, d) },
 		func(d db.TodoDecisionRow) bool {
 			ask, ok := s.askCopy(t.ID)
 			chosen := ask.Chosen
@@ -35,9 +33,7 @@ func (s *Service) ownerCancellationDecision(ctx context.Context, t Todo, id stri
 			}
 			return ok && decideAsk(&ask) && !ask.AcceptedAt.IsZero() && !ask.ByDefault && !ask.ByAssistant && !ask.BySupervisor && !ask.Superseded &&
 				chosen == d.Choice && ask.Reason == d.Question && !d.CreatedAt.Before(ask.AskedAt.Truncate(time.Microsecond)) && !acceptAskStale(&ask, t)
-		},
-	)
-	if ok {
+		}); ok {
 		return d, nil
 	}
 	return db.TodoDecisionRow{}, errors.New("owner_cancel_decision_id needs a current owner answer on this follow-up; an agent note or an unverified manual entry is not an owner cancellation")
@@ -45,14 +41,59 @@ func (s *Service) ownerCancellationDecision(ctx context.Context, t Todo, id stri
 
 func (s *Service) ownerAbandonedFollowUp(ctx context.Context, target Todo, f recordedFinding) bool {
 	d, ok := f.OwnerAbandonments[target.ID]
-	if !ok || d.ID == "" || d.CreatedAt.Before(f.ReportedAt.Truncate(time.Microsecond)) {
-		return false
-	}
-	if target.ReopenedAt != nil && d.CreatedAt.Before(target.ReopenedAt.Truncate(time.Microsecond)) {
+	if !ok {
 		return false
 	}
 	rows, err := lifecycleapi.LiveDecisions(ctx, s.todoDB(), target.ID, errNoDecisionStore)
-	return err == nil && lifecycleapi.OwnerAbandonmentMatches(rows, d)
+	return err == nil && taskapp.OwnerAbandonedDecisionActive(d, rows, f.ReportedAt, target.ReopenedAt)
+}
+
+// setDeletedFollowUpAbandonmentsLocked archives (mark=true) or clears (mark=false) verified
+// owner abandonment markers on each source parent while todos.writing and supervise.writeMu are held.
+func setDeletedFollowUpAbandonmentsLocked(ctx context.Context, s *Service, child Todo, mark bool, parents ...string) ([]string, error) {
+	if mark {
+		for _, r := range s.investigationReceivedFindings(child.ID) {
+			if s.ownerAbandonedFollowUp(ctx, child, r.Finding) && !slices.Contains(parents, r.ParentID) {
+				parents = append(parents, r.ParentID)
+			}
+		}
+	}
+	var done []string
+	now := time.Now().UTC()
+	for _, pid := range parents {
+		_, changed, err := s.updateSupervisionGuardedLockedAt(ctx, pid, now, nil, func(v *Supervision) bool {
+			if v.Investigation == nil {
+				return false
+			}
+			var mutated bool
+			for i := range v.Investigation.Items {
+				f := &v.Investigation.Items[i]
+				if !slices.Contains(f.Disposition.followUpIDs(), child.ID) {
+					continue
+				}
+				if !mark {
+					if _, ok := f.DeletedAbandonments[child.ID]; ok {
+						delete(f.DeletedAbandonments, child.ID)
+						mutated = true
+					}
+				} else if s.ownerAbandonedFollowUp(ctx, child, *f) && f.DeletedAbandonments[child.ID] != f.OwnerAbandonments[child.ID].ID {
+					if f.DeletedAbandonments == nil {
+						f.DeletedAbandonments = map[string]string{}
+					}
+					f.DeletedAbandonments[child.ID] = f.OwnerAbandonments[child.ID].ID
+					mutated = true
+				}
+			}
+			return mutated
+		}, nil)
+		if err != nil {
+			return done, err
+		}
+		if changed {
+			done = append(done, pid)
+		}
+	}
+	return done, nil
 }
 
 // recordFollowUpAbandonment persists the owner's choice on each source finding
@@ -120,6 +161,7 @@ func (s *Service) recordFollowUpAbandonment(ctx context.Context, self string, t 
 					f.OwnerAbandonments = make(map[string]db.TodoDecisionRow)
 				}
 				f.OwnerAbandonments[t.ID] = d
+				delete(f.DeletedAbandonments, t.ID)
 				changed = true
 				return true
 			}

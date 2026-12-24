@@ -40,6 +40,11 @@ def _text(value):
     return value.strip()
 
 
+class HookConfigChanged(Exception):
+    """routes.json changed (or lost its trusted mode) after this hook was loaded from it. The reply must not fall
+    back to its raw text: the caller re-reads the routes or fails the send so it can be retried."""
+
+
 @dataclass(frozen=True)
 class RenderHook:
     command: list
@@ -65,15 +70,24 @@ class RenderHook:
             raise ValueError("invalid hook scope")
         return cls(command, timeout, options, path, metadata) if _trusted(metadata) else None
 
+    def current(self):
+        """Whether routes.json is still the trusted file this hook was read from."""
+        try:
+            info = os.stat(self.path)
+        except OSError:
+            return False
+        return (_trusted(info) and os.path.samestat(info, self.metadata)
+                and info.st_ctime_ns == self.metadata.st_ctime_ns)
+
     def deliver(self, payload):
-        """Return only an unambiguous delivery instruction for this reply."""
+        """Return only an unambiguous delivery instruction for this reply. Raises HookConfigChanged when routes.json
+        no longer matches this hook, so a stale hook never turns into a silent raw-text fallback."""
         scope = "allow_own_chat" if payload["is_own_chat"] else "allow_" + payload["chat_kind"]
         if not self.scopes.get(scope):
             return {}
+        if not self.current():
+            raise HookConfigChanged()
         try:
-            info = os.stat(self.path)
-            if not _trusted(info) or not os.path.samestat(info, self.metadata) or info.st_ctime_ns != self.metadata.st_ctime_ns:
-                return {}
             for index, arg in enumerate(self.command):
                 if index and arg.startswith("-"):
                     continue

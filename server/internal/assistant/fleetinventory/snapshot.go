@@ -3,6 +3,7 @@ package fleetinventory
 import (
 	"encoding/json"
 	"slices"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -186,6 +187,58 @@ func sameJSON(a, b any) bool {
 	x, _ := json.Marshal(a)
 	y, _ := json.Marshal(b)
 	return string(x) == string(y)
+}
+
+// IndexWorkSnapshot indexes a WorkReport's sessions and active flag.
+func IndexWorkSnapshot(w *assistantwire.WorkReport) (map[[2]string]proto.WorkState, bool) {
+	work := make(map[[2]string]proto.WorkState, len(w.Sessions))
+	for _, sw := range w.Sessions {
+		work[[2]string{sw.MachineID, sw.SessionID}] = sw.Work
+	}
+	return work, w.On
+}
+
+// IndexChannelSnapshot indexes a ChannelsReport's source marks and answer times.
+func IndexChannelSnapshot(c *assistantwire.ChannelsReport) (map[[2]string][]string, map[[2]string]time.Time) {
+	marks := make(map[[2]string][]string, len(c.Marks))
+	for _, m := range c.Marks {
+		marks[[2]string{m.MachineID, m.SessionID}] = m.Channels
+	}
+	turns := make(map[[2]string]time.Time, len(c.Turns))
+	for _, t := range c.Turns {
+		turns[[2]string{t.MachineID, t.SessionID}] = t.Answered
+	}
+	return marks, turns
+}
+
+// IndexInboxAgents indexes an InboxReport's agent session IDs.
+func IndexInboxAgents(in *assistantwire.InboxReport) map[string]bool {
+	inbox := make(map[string]bool, len(in.Agents))
+	for _, a := range in.Agents {
+		inbox[a.SessionID] = true
+	}
+	return inbox
+}
+
+// SeedTodoLinks merges a durable todo report into fleet report maps before the first complete snapshot arrives.
+// It returns true when it seeded the maps (when none were populated yet) and leaves existing snapshot data untouched.
+func SeedTodoLinks(
+	t *assistantwire.TodoReport,
+	links, completed map[[2]string]assistantwire.TodoLink,
+	quiet map[[2]string]bool,
+	origins map[string]proto.WorkState,
+) (
+	map[[2]string]assistantwire.TodoLink,
+	map[[2]string]assistantwire.TodoLink,
+	map[[2]string]bool,
+	map[string]proto.WorkState,
+	bool,
+) {
+	if t == nil || links != nil || completed != nil || quiet != nil || origins != nil {
+		return links, completed, quiet, origins, false
+	}
+	nextLinks, nextCompleted, nextQuiet, nextOrigins := IndexTodoSnapshot(t)
+	return nextLinks, nextCompleted, nextQuiet, nextOrigins, true
 }
 
 // IndexTodoSnapshot indexes a TodoReport's links, completed links, quiet set, and origin counts.

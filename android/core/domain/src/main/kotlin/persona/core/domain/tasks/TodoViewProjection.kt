@@ -215,7 +215,7 @@ fun Todo.isSupervisorHandlingView(
     if (view == null || view.section != TodoListSection.Working || view.reason != TodoReason.PersonaWorking) {
         return false
     }
-    if (view.line?.key == TodoLineKey.FailedStart.raw || !startError.isNullOrEmpty()) return true
+    if (view.line?.key == TodoLineKey.FailedStart.raw || failedToStart(lookup)) return true
     return currentAgents.any { agent ->
         if (!agent.startError.isNullOrEmpty()) return@any false
         val owner = cardOwner(agent.key, pendingCards)
@@ -228,7 +228,7 @@ fun Todo.isSupervisorHandlingView(
 /** True when an open to-do awaits Start on a cross-conversation open [TaskPlan] or server `StepsProposed`. */
 fun Todo.hasOpenPendingPlan(plans: Collection<TaskPlan>, view: TodoSummary?): Boolean {
     if (view?.reason == TodoReason.StepsProposed) return true
-    if (isDone || isCancelled) return false
+    if (isClosedForHistory() || isCancelled) return false
     val linkedPlanId = planId?.takeIf(String::isNotBlank)
     return plans.any { plan ->
         if (!plan.isPendingStart) return@any false
@@ -414,7 +414,7 @@ fun projectTodos(
             byView = false,
             view = null,
             rank = Int.MAX_VALUE,
-            closed = !lead.checksAsOpen(leadTriage),
+            closed = !lead.checksAsOpen(leadTriage, lookup),
             inactive = inactive,
             canWait = false,
             seen = !lead.showsJustFinished(leadTriage, now),
@@ -557,7 +557,7 @@ fun hiddenNeedsYou(
     now: Long,
     restored: Map<String, Long> = emptyMap(),
     zone: ZoneId = ZoneId.systemDefault(),
-    superseded: Set<String> = supersededFailedStarts(todos),
+    superseded: Set<String> = supersededFailedStarts(todos, lookup),
     pendingCards: Map<SessionKey, List<Interaction>> = emptyMap(),
     features: Set<String>? = null,
 ): Int {

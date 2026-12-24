@@ -563,6 +563,8 @@ export default function RewindEditController({
     if (checkpointRewind) setCheckpointItems(draftKey, liveItems);
   }, [checkpointRewind, draftKey, liveItems]);
 
+  // The bottom read-only composer is the single normal-state hint and return entry (#40309).
+  // HistoryBranchBanner renders nothing in the normal read-only state; it only shows loading/error/partial notices.
   const snapshot = useMemo<RewindEditSnapshot>(() => ({
     key: draftKey,
     items: visibleItems,

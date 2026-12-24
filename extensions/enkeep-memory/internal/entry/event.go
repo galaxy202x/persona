@@ -54,26 +54,27 @@ type EventPatch struct {
 	Impact   *Impact  `json:"impact,omitempty"`
 
 	// Filing, counters, merge/unmerge, abstract, card, and metadata updates.
-	Parent        *string  `json:"parent,omitempty"`
-	MembersAdd    []string `json:"members_add,omitempty"`
-	MembersDel    []string `json:"members_del,omitempty"`
-	MembersSet    []string `json:"members_set,omitempty"`
-	MembersClear  bool     `json:"members_clear,omitempty"`
-	CountersAdd   []string `json:"counters_add,omitempty"`
-	CountersDel   []string `json:"counters_del,omitempty"`
-	SituationsAdd []string `json:"situations_add,omitempty"`
-	SituationsSet []string `json:"situations_set,omitempty"`
-	MergedInto    *string  `json:"merged_into,omitempty"`
-	PrevStatus    string   `json:"prev_status,omitempty"`
-	Deleted       *bool    `json:"deleted,omitempty"`
-	Pinned        *bool    `json:"pinned,omitempty"`
-	Text          *string  `json:"text,omitempty"`
-	Situation     *string  `json:"situation,omitempty"`
-	Default       *string  `json:"default,omitempty"`
-	Type          *string  `json:"type,omitempty"`
-	ReportedOnly  *bool    `json:"reported_only,omitempty"`
-	Domain        *string  `json:"domain,omitempty"`
-	SingleSource  *bool    `json:"single_source,omitempty"`
+	Parent        *string        `json:"parent,omitempty"`
+	MembersAdd    []string       `json:"members_add,omitempty"`
+	MembersDel    []string       `json:"members_del,omitempty"`
+	MembersSet    []string       `json:"members_set,omitempty"`
+	MembersClear  bool           `json:"members_clear,omitempty"`
+	CountersAdd   []string       `json:"counters_add,omitempty"`
+	CountersDel   []string       `json:"counters_del,omitempty"`
+	SituationsAdd []string       `json:"situations_add,omitempty"`
+	SituationsSet []string       `json:"situations_set,omitempty"`
+	MergedInto    *string        `json:"merged_into,omitempty"`
+	PrevStatus    string         `json:"prev_status,omitempty"`
+	Deleted       *bool          `json:"deleted,omitempty"`
+	Pinned        *bool          `json:"pinned,omitempty"`
+	Text          *string        `json:"text,omitempty"`
+	Situation     *string        `json:"situation,omitempty"`
+	Default       *string        `json:"default,omitempty"`
+	Type          *string        `json:"type,omitempty"`
+	Workflow      *WorkflowPatch `json:"workflow,omitempty"`
+	ReportedOnly  *bool          `json:"reported_only,omitempty"`
+	Domain        *string        `json:"domain,omitempty"`
+	SingleSource  *bool          `json:"single_source,omitempty"`
 
 	// Per-group claims updates (set insertion, unit/day/era forgetting, or full replacement for merge/freeze/migration).
 	ClObs    []ClaimObs    `json:"cl_obs,omitempty"`
@@ -110,7 +111,7 @@ func (p *EventPatch) IsEmpty() bool {
 		len(p.SituationsAdd) == 0 && len(p.SituationsSet) == 0 &&
 		p.MergedInto == nil && p.PrevStatus == "" &&
 		p.Deleted == nil && p.Pinned == nil &&
-		p.Text == nil && p.Situation == nil && p.Default == nil && p.Type == nil &&
+		p.Text == nil && p.Situation == nil && p.Default == nil && p.Type == nil && p.Workflow == nil &&
 		p.ReportedOnly == nil && p.Domain == nil && p.SingleSource == nil &&
 		len(p.ClObs) == 0 && len(p.ClForget) == 0 && p.ClSet == nil &&
 		!p.Recount && !p.KeepUpdated && p.Updated == ""

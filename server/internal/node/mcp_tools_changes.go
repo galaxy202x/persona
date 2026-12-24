@@ -19,9 +19,8 @@ func (p *assistantProc) startupCatalog() string {
 	return p.catalogDigest
 }
 
-func (n *Node) staleCatalog(ctx context.Context, p *assistantProc) bool {
-	digest := localext.Probe(ctx, n.discoverMCP, n.guestMCPSessionID(p.id), p.cwd, p.toolSet, p.guest)
-	return digest != "" && digest != p.startupCatalog()
+func (n *Node) staleCatalog(ctx context.Context, p *assistantProc, idleSend bool) bool {
+	return localext.Stale(ctx, n.discoverMCP, n.guestMCPSessionID(p.id), p.cwd, p.toolSet, p.guest, idleSend, p.startupCatalog)
 }
 
 // Every launch, including retries and cold compactions, starts with a fresh snapshot.

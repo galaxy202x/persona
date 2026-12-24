@@ -105,6 +105,7 @@ func SettingDecisionClass(key, action string, hasFields bool) DecisionClass {
 	// 3: outward identity, voice gate, and reply-relay behavior.
 	switch key {
 	case "assistant.outbound_identity",
+		"assistant.outbound_user_confirm",
 		"assistant.outbound_voice_gate",
 		"assistant.outbound_compose_mode",
 		"assistant.outbound_doc_brief_mode",

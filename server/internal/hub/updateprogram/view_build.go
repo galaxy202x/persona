@@ -69,7 +69,8 @@ func BuildStatusView(in ViewInput) StatusView {
 		State: in.State, Progress: in.Progress, Busy: in.Busy, Error: in.Error,
 		Auto:       in.Settings.auto() && selfUpdates,
 		AutoNotice: selfUpdates && !in.Settings.AutoNoticeSeen, HideUpdateNotice: in.Settings.HideUpdateNotice, Confirmed: in.Confirmed,
-		AutoUpdateNodes: in.NodesEnabled, UpdateURL: source.URL, UpdateFrom: source.From, UpdateProxy: ProxyShown(source.Proxy),
+		CheckIntervalMinutes: in.Settings.CheckIntervalMinutes,
+		AutoUpdateNodes:      in.NodesEnabled, UpdateURL: source.URL, UpdateFrom: source.From, UpdateProxy: ProxyShown(source.Proxy),
 		Process: in.Process}
 	if p := in.DevelopmentProgress; p != nil && p.Phase == in.State {
 		progress := *p
@@ -182,6 +183,9 @@ func BuildStatusView(in ViewInput) StatusView {
 }
 
 func (s settings) auto() bool { return s.Auto == nil || *s.Auto }
+
+// AutoEnabled reports whether automatic updates are on; an unset choice defaults to on.
+func (s Settings) AutoEnabled() bool { return s.auto() }
 
 // DockerImage is the image this Docker hub runs: the compose file's PERSONA_IMAGE, else the one it was built as.
 func DockerImage(buildImage string) (update.Image, error) {

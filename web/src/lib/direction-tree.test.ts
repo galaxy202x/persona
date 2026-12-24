@@ -248,7 +248,7 @@ describe("direction tree", () => {
     // hello, the sidebar's names and a screen drawing the tree all at once: one GET
     const [a, b, c] = await Promise.all([readDirectionTreeOnce(), readDirectionTreeOnce(), readDirectionTreeOnce()]);
     const requestUrl = new URL(String(fetch.mock.lastCall?.[0]), window.location.href);
-    expect(requestUrl.searchParams.has("conversation_homes")).toBe(false);
+    expect(requestUrl.searchParams.get("conversation_homes")).toBe("1");
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(String((fetch.mock.calls[0] as unknown[])[0])).toContain("/api/v1/assistant/directions/tree");
     expect(a).toBe(b);
@@ -275,31 +275,32 @@ describe("direction tree", () => {
 
     const first = readDirectionTreeOnce();
     await vi.waitFor(() => expect(requests).toHaveLength(1));
-    expect(requests[0].url.searchParams.has("conversation_homes")).toBe(false);
-    requests[0].respond(TREE);
-    const classic = await first;
-
-    writeSidebarConversationTreeEnabled(true);
-    await vi.waitFor(() => expect(requests).toHaveLength(2));
-    expect(requests[1].url.searchParams.get("conversation_homes")).toBe("1");
-    expect(directionTreeNow()).toBe(classic);
-    expect(hasConversationHomes(directionTreeNow())).toBe(false);
-    requests[1].respond(modern);
-    await vi.waitFor(() => expect(hasConversationHomes(directionTreeNow())).toBe(true));
+    expect(requests[0].url.searchParams.get("conversation_homes")).toBe("1");
+    requests[0].respond(modern);
+    const initial = await first;
+    expect(hasConversationHomes(directionTreeNow())).toBe(true);
     expect(conversationDirections(directionTreeNow()).map((d) => d.id)).toEqual(["garden"]);
+
+    writeSidebarConversationTreeEnabled(false);
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1].url.searchParams.has("conversation_homes")).toBe(false);
+    expect(directionTreeNow()).toBe(initial);
+    requests[1].respond(TREE);
+    await vi.waitFor(() => expect(conversationDirections(directionTreeNow())).toEqual([]));
+    expect(hasConversationHomes(directionTreeNow())).toBe(false);
 
     const stale = refreshDirectionTree();
     await vi.waitFor(() => expect(requests).toHaveLength(3));
-    writeSidebarConversationTreeEnabled(false);
+    writeSidebarConversationTreeEnabled(true);
     await vi.waitFor(() => expect(requests).toHaveLength(4));
-    expect(requests[3].url.searchParams.has("conversation_homes")).toBe(false);
+    expect(requests[3].url.searchParams.get("conversation_homes")).toBe("1");
     const latest = readDirectionTreeOnce();
-    requests[3].respond(TREE);
+    requests[3].respond(modern);
     await latest;
-    requests[2].respond(modern);
+    requests[2].respond(TREE);
     await stale;
-    expect(hasConversationHomes(directionTreeNow())).toBe(false);
-    expect(conversationDirections(directionTreeNow())).toEqual([]);
+    expect(hasConversationHomes(directionTreeNow())).toBe(true);
+    expect(conversationDirections(directionTreeNow()).map((d) => d.id)).toEqual(["garden"]);
   });
 
   it("serves a hello with a read sent since the socket opened, and reads again for one sent before", async () => {

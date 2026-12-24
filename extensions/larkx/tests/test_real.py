@@ -476,6 +476,9 @@ class RealTest(unittest.TestCase):
         response.chats["6001"].userSetting.isMuteAtAll = True
         info = self.gateway.response_to_dict(type(response), response.SerializeToString())["chats"]["6001"]
         self.assertEqual(mute_state(info), "unknown")
+        from larkx_persona.real import _chat_info
+        self.assertEqual(_chat_info({"openChatId": "oc_group_123"})["open_chat_id"], "oc_group_123")
+        self.assertNotIn("open_chat_id", _chat_info({"openChatId": "chat_123"}))
 
     def test_a_text_in_a_group_that_mentions_the_user(self):
         m = self.normalized(self.frame([self.message("9001", 4, self.text("周五开会"))], at_me=["9001"]))[0]

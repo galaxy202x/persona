@@ -122,15 +122,19 @@ func TestMemoryClass_ToolsBlanketBanLiftedAndSafeDefault(t *testing.T) {
 		t.Fatalf("global universal Tools rule ClassifyMemoryClassV06 = %q, want %q", got, ClassWorkflowPolicy)
 	}
 
-	// 2. Unclassified Tools or Workflow entry without global/cross-project signal defaults safely to env_procedure
-	// (including non-English/non-Chinese neutral text).
-	for _, tc := range []*Entry{
-		{ID: "t-unscoped", Facet: Tools, Origin: Behavior, Text: "Verificar estado del proceso auxiliar antes de reiniciar"},
-		{ID: "w-unscoped", Facet: Workflow, Origin: Behavior, Text: "Vor dem Start den lokalen Zwischenspeicher leeren"},
-		{ID: "w-proj-only", Facet: Workflow, Origin: Behavior, Text: "Review checklist before tagging", Scopes: []Scope{{Kind: ScopeProject, Name: "alpha-app"}}},
+	// 2. Tools without global/cross-project signal still default to env_procedure,
+	// while reusable Workflow entries no longer need an explicit global scope.
+	for _, tc := range []struct {
+		id   string
+		e    *Entry
+		want MemoryClass
+	}{
+		{"t-unscoped", &Entry{ID: "t-unscoped", Facet: Tools, Origin: Behavior, Text: "Verificar estado del proceso auxiliar antes de reiniciar"}, ClassEnvProcedure},
+		{"w-unscoped", &Entry{ID: "w-unscoped", Facet: Workflow, Origin: Behavior, Text: "Vor dem Start den lokalen Zwischenspeicher leeren"}, ClassWorkflowPolicy},
+		{"w-proj-only", &Entry{ID: "w-proj-only", Facet: Workflow, Origin: Behavior, Text: "Review checklist before tagging", Scopes: []Scope{{Kind: ScopeProject, Name: "alpha-app"}}}, ClassWorkflowPolicy},
 	} {
-		if got := ClassifyMemoryClassV06(tc); got != ClassEnvProcedure {
-			t.Errorf("%s: safe fallback ClassifyMemoryClassV06 = %q, want %q", tc.ID, got, ClassEnvProcedure)
+		if got := ClassifyMemoryClassV06(tc.e); got != tc.want {
+			t.Errorf("%s: ClassifyMemoryClassV06 = %q, want %q", tc.id, got, tc.want)
 		}
 	}
 
@@ -167,8 +171,16 @@ func TestMemoryClass_ToolsBlanketBanLiftedAndSafeDefault(t *testing.T) {
 }
 
 func TestMemoryClassForwardCompatibilityIsolation(t *testing.T) {
-	// Forward compatibility: workflow_policy and env_procedure MUST write to MemoryClassV06 while keeping legacy MemoryClass == ClassOpsRunbook.
-	for _, wantV06 := range []MemoryClass{ClassWorkflowPolicy, ClassEnvProcedure} {
+	// env_procedure keeps the legacy ops_runbook label for rollback safety.
+	// workflow_policy writes only the v0.6 class and no longer adds that label.
+	for _, tc := range []struct {
+		wantV06    MemoryClass
+		wantLegacy MemoryClass
+	}{
+		{ClassWorkflowPolicy, ""},
+		{ClassEnvProcedure, ClassOpsRunbook},
+	} {
+		wantV06, wantLegacy := tc.wantV06, tc.wantLegacy
 		e := &Entry{
 			ID:     "e-n1-" + string(wantV06),
 			Facet:  Workflow,
@@ -180,14 +192,14 @@ func TestMemoryClassForwardCompatibilityIsolation(t *testing.T) {
 		if e.MemoryClassV06 != wantV06 {
 			t.Fatalf("MemoryClassV06 = %q, want %q", e.MemoryClassV06, wantV06)
 		}
-		if e.MemoryClass != ClassOpsRunbook {
-			t.Fatalf("forward-compatibility violated for %q: legacy MemoryClass = %q, want %q", wantV06, e.MemoryClass, ClassOpsRunbook)
+		if e.MemoryClass != wantLegacy {
+			t.Fatalf("legacy MemoryClass = %q, want %q for %q", e.MemoryClass, wantLegacy, wantV06)
 		}
 		if e.EffectiveMemoryClass() != wantV06 {
 			t.Fatalf("EffectiveMemoryClass = %q, want %q", e.EffectiveMemoryClass(), wantV06)
 		}
 
-		// Verify a 0.5.4 reader decoding only legacy fields sees ClassOpsRunbook.
+		// Verify a 0.5.4 reader decoding only legacy fields sees the same value.
 		raw, err := json.Marshal(e)
 		if err != nil {
 			t.Fatalf("marshal failed: %v", err)
@@ -198,8 +210,8 @@ func TestMemoryClassForwardCompatibilityIsolation(t *testing.T) {
 		if err := json.Unmarshal(raw, &legacy); err != nil {
 			t.Fatalf("legacy unmarshal failed: %v", err)
 		}
-		if legacy.MemoryClass != ClassOpsRunbook {
-			t.Fatalf("0.5.4 reader saw memory_class=%q for %q, want %q", legacy.MemoryClass, wantV06, ClassOpsRunbook)
+		if legacy.MemoryClass != wantLegacy {
+			t.Fatalf("0.5.4 reader saw memory_class=%q for %q, want %q", legacy.MemoryClass, wantV06, wantLegacy)
 		}
 
 		// In v0.6, workflow_policy is NOT blocked as ops_runbook while env_procedure IS.

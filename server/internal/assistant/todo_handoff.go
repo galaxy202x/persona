@@ -95,12 +95,6 @@ func (s *Service) handoffOwnerWait(t Todo) bool {
 	return ok && !a.AskedAt.IsZero() && a.AcceptedAt.IsZero() && !acceptAskStale(&a, t) && !acceptAskEnded(&a, t)
 }
 
-func (s *Service) handoffWork(id string) time.Time {
-	s.tasks.mu.Lock()
-	defer s.tasks.mu.Unlock()
-	return s.tasks.working[id]
-}
-
 func (s *Service) prepareTaskHandoff(ctx context.Context, self, machine, session string, req taskHandoffRequest) (*preparedHandoff, error) {
 	req.TodoID, req.ReceivingTodoID = strings.TrimSpace(req.TodoID), strings.TrimSpace(req.ReceivingTodoID)
 	req.Head, req.Check = strings.ToLower(strings.TrimSpace(req.Head)), strings.TrimSpace(req.Check)
@@ -130,7 +124,7 @@ func (s *Service) prepareTaskHandoff(ctx context.Context, self, machine, session
 	if s.handoffOwnerWait(origin) || origin.Supervision.AutoReview != nil && origin.Supervision.AutoReview.State == autoRunning {
 		return nil, fmt.Errorf("the originating to-do already has a decision or review in progress")
 	}
-	working := s.handoffWork(origin.ID)
+	working := taskWorkAt(s, origin.ID)
 	runs, reached := s.taskAgentsReached(ctx, origin)
 	runs = currentTaskAgents(runs, supersededAgents(origin, runs))
 	if !reached || len(runs) == 0 {
@@ -231,7 +225,7 @@ func (s *Service) sendTaskHandoff(ctx context.Context, h *preparedHandoff, param
 func (s *Service) handoffStillCurrent(h *preparedHandoff) bool {
 	t, ok := s.todoNow(h.origin)
 	return ok && t.DoneAt == nil && t.Supervision != nil && t.Supervision.UpdatedAt.Equal(h.reviewAt) &&
-		h.working.Equal(s.handoffWork(h.origin)) && !s.handoffOwnerWait(t) && time.Now().Before(h.until)
+		h.working.Equal(taskWorkAt(s, h.origin)) && !s.handoffOwnerWait(t) && time.Now().Before(h.until)
 }
 
 func (s *Service) recordTaskHandoff(ctx context.Context, h *preparedHandoff) error {

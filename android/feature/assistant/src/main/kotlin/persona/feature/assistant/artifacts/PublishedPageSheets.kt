@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -630,6 +631,7 @@ internal fun ArtifactUploadSheet(
     ) -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val isUpdate = targetArtifact != null
     val stateKey = targetArtifact?.artifactId ?: "new-page"
@@ -669,7 +671,7 @@ internal fun ArtifactUploadSheet(
                 }
                 PickedUploadOutcome.InvalidType -> error = invalidTypeText
                 is PickedUploadOutcome.TooLarge -> {
-                    error = context.getString(
+                    error = resources.getString(
                         DesignR.string.designsystem_web_publishing_file_too_large,
                         formatArtifactBytes(outcome.maxBytes),
                     )

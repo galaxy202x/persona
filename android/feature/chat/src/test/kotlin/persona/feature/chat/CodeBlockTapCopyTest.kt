@@ -26,6 +26,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 import persona.core.designsystem.LocalSelectionAbove
 import persona.core.designsystem.PersonaTheme
 
@@ -33,7 +35,7 @@ import persona.core.designsystem.PersonaTheme
  *  message in Select keeps its own. */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [35], qualifiers = "w400dp-h640dp-xxhdpi")
+@Config(sdk = [35], qualifiers = "w400dp-h640dp-xxhdpi", shadows = [NoCodeBlockMagnifier::class])
 class CodeBlockTapCopyTest {
     @get:Rule val rule = createComposeRule()
 
@@ -99,4 +101,12 @@ class CodeBlockTapCopyTest {
         rule.waitForIdle()
         assertEquals("untouched", clip)
     }
+}
+
+/** Robolectric's [android.widget.Magnifier] has no surface and throws when a long press's magnifier is dismissed. */
+@Implements(android.widget.Magnifier::class)
+class NoCodeBlockMagnifier {
+    @Implementation fun show(sourceCenterX: Float, sourceCenterY: Float, magnifierCenterX: Float, magnifierCenterY: Float) {}
+    @Implementation fun dismiss() {}
+    @Implementation fun update() {}
 }

@@ -268,12 +268,11 @@ func TestV06PrefilterRegexStructureGuard(t *testing.T) {
 		{"assistantScriptENRe", assistantScriptENRe, assistantScriptPrefilter.scan, scriptBitEN},
 		{"assistantScriptZHRe", assistantScriptZHRe, assistantScriptPrefilter.scan, scriptBitZH},
 
-		// Adhoc incident shell, step checklist, and explicit correction regexes.
+		// Adhoc incident shell and explicit correction regexes.
 		{"adhocNumberedIncidentRe", adhocNumberedIncidentRe, scanV06AdhocPrefilter, v06BitAdhocIncident},
 		{"adhocCommitHashRe", adhocCommitHashRe, scanV06AdhocPrefilter, v06BitAdhocCommit},
 		{"adhocDateRe", adhocDateRe, scanV06AdhocPrefilter, v06BitAdhocDate},
 		{"adhocShellPhraseRe", adhocShellPhraseRe, scanV06AdhocPrefilter, v06BitAdhocShell},
-		{"stepChecklistRe", stepChecklistRe, scanV06AdhocPrefilter, v06BitStepChecklist},
 		{"explicitCorrectionRe", explicitCorrectionRe, scanV06AdhocPrefilter, v06BitExplicitCorrection},
 
 		// Skeleton ephemeral & generic people noise regexes.

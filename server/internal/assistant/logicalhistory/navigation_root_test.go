@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/durablehistory"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
@@ -22,13 +23,13 @@ func TestLogicalNavigationProjectsCompactIndexAndScopedPreviews(t *testing.T) {
 	s, f, d, prepared := logicalPair(t, "pi")
 	ctx := t.Context()
 	first := []proto.Item{
-		{ID: "question#0", Seq: 5, Role: "user", Kind: proto.KindText, Text: "First question"},
+		{ID: "question#0", Seq: 5, Role: "user", Kind: proto.KindText, Text: "First question", TS: time.Unix(100, 0).UTC()},
 		{ID: "reply#0", Seq: 6, Role: "assistant", Kind: proto.KindText, Text: "Visible reply"},
 		{ID: "private#0", Seq: 7, Role: "assistant", Kind: proto.KindText, Text: "Private tail"},
 		{ID: "late#0", Seq: 8, Role: "user", Kind: proto.KindText, Text: "Private input"},
 	}
 	second := []proto.Item{
-		{ID: "question#0", Seq: 1, Role: "user", Kind: proto.KindImage},
+		{ID: "question#0", Seq: 1, Role: "user", Kind: proto.KindImage, TS: time.Unix(200, 0).UTC()},
 		{ID: "reply#0", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "I can see the photo."},
 	}
 	f.answerNode(DeviceSessionItems, func(_ string, raw json.RawMessage) (any, error) {
@@ -100,8 +101,8 @@ func TestLogicalNavigationProjectsCompactIndexAndScopedPreviews(t *testing.T) {
 	}
 	got := preview(c.History)
 	want := []proto.UserInputPosition{
-		{ID: "question#0", Seq: 5, Preview: "First question", Answer: "Visible reply"},
-		{ID: secondID, Seq: 7, Attachments: 1, Answer: "I can see the photo."},
+		{ID: "question#0", Seq: 5, TS: first[0].TS, Preview: "First question", Answer: "Visible reply"},
+		{ID: secondID, Seq: 7, TS: second[0].TS, Attachments: 1, Answer: "I can see the photo."},
 	}
 	if !slices.EqualFunc(got.Inputs, want, proto.UserInputPosition.Equal) || !slices.Equal(previewed, []string{"side-chat", "target-chat"}) {
 		t.Fatalf("previewed %v, got %+v, want %+v", previewed, got, want)

@@ -129,20 +129,157 @@ func TestPackUninstallPartialFailure(t *testing.T) {
 	}
 }
 
-func TestPackCannotRemoveLocalMemberAsDevice(t *testing.T) {
-	h, phone, _ := marketDevices(t)
-	installForTest(t, h, bundleGraphPackage(t, "a", "1.0.0"))
-	installUninstallFixture(t, h, "b", false)
-	installUninstallFixture(t, h, "both", true)
-	code, out := call(t, h.routes(), "DELETE", "/api/v1/extensions/both/-/?members=1&cascade=1", phone, "")
-	if code != 403 || out["code"] != "this_machine_only" {
-		t.Fatalf("%d %v", code, out)
+func TestDeviceCanUninstallLocalPackageSyncAndAsync(t *testing.T) {
+	h, phone, reader := marketDevices(t)
+	mux := h.routes()
+	installForTest(t, h, bundleGraphPackage(t, "local-sync", "1.0.0"))
+	installForTest(t, h, bundleGraphPackage(t, "local-async", "1.0.0"))
+
+	// Answer-only device is still refused.
+	if code, _ := call(t, mux, "DELETE", "/api/v1/extensions/local-sync/-/?keep_data=1", reader, ""); code != 403 {
+		t.Fatalf("reader sync uninstall: %d", code)
 	}
-	for _, id := range []string{"a", "b", "both"} {
-		if h.extensions.reg.Get(id) == nil {
-			t.Fatalf("%s removed before source precheck", id)
+
+	// Full-access device can uninstall a locally installed package synchronously.
+	if code, out := call(t, mux, "DELETE", "/api/v1/extensions/local-sync/-/?keep_data=1", phone, ""); code != 200 || out["ok"] != true {
+		t.Fatalf("device sync uninstall local package: %d %v", code, out)
+	}
+	if h.extensions.reg.Get("local-sync") != nil {
+		t.Fatal("local-sync still installed after sync uninstall")
+	}
+
+	// Full-access device can uninstall a locally installed package asynchronously and poll/delete its operation.
+	id := opCall(t, mux, "DELETE", "/api/v1/extensions/local-async/-/?async=1&keep_data=1", phone, "")
+	v := waitOp(t, h, id, opSucceeded, opFailed)
+	if v.State != opSucceeded || h.extensions.reg.Get("local-async") != nil {
+		t.Fatalf("async uninstall local package: %+v", v)
+	}
+	if code, out := call(t, mux, "GET", "/api/v1/extensions/-/operations/"+id, phone, ""); code != 200 || out["state"] != opSucceeded {
+		t.Fatalf("poll local uninstall op as device: %d %v", code, out)
+	}
+	if code, _ := call(t, mux, "DELETE", "/api/v1/extensions/-/operations/"+id, phone, ""); code != 204 {
+		t.Fatalf("dismiss local uninstall op as device: %d", code)
+	}
+
+	// Full-access device can retry a failed async uninstall of a locally installed package.
+	installForTest(t, h, bundleGraphPackage(t, "local-retry", "1.0.0"))
+	h.extensions.ops.wg.Wait()
+	store := h.store.(*extensionStore)
+	store.failDelete = "local-retry"
+	failedID := opCall(t, mux, "DELETE", "/api/v1/extensions/local-retry/-/?async=1&keep_data=1", phone, "")
+	failedOp := waitOp(t, h, failedID, opFailed, opSucceeded)
+	if failedOp.State != opFailed || !failedOp.Retryable {
+		t.Fatalf("expected retryable failed local uninstall op: %+v", failedOp)
+	}
+	store.failDelete = ""
+	retryID := opCall(t, mux, "POST", "/api/v1/extensions/-/operations/"+failedID+"/retry", phone, "")
+	retried := waitOp(t, h, retryID, opSucceeded, opFailed)
+	if retried.State != opSucceeded || h.extensions.reg.Get("local-retry") != nil {
+		t.Fatalf("retried local uninstall op: %+v", retried)
+	}
+}
+
+func TestDeviceCannotUninstallNonRemovableOrNonMarketLifecycle(t *testing.T) {
+	h, phone, _ := marketDevices(t)
+	mux := h.routes()
+
+	// Locally installed package that is attached to an external socket must stay restricted.
+	installForTest(t, h, bundleGraphPackage(t, "attached-pkg", "1.0.0"))
+	h.extensions.ops.wg.Wait()
+	p := h.extensions.reg.Get("attached-pkg")
+	p.Record.Remote = &extension.Remote{RPCSocket: "/tmp/example.sock", Package: true}
+	if code, out := call(t, mux, "DELETE", "/api/v1/extensions/attached-pkg/-/", phone, ""); code != 403 || out["code"] != "this_machine_only" {
+		t.Fatalf("attached package uninstall as device: %d %v", code, out)
+	}
+
+	// Pure remote: extension (Remote != nil, Package: false) must stay restricted.
+	installForTest(t, h, bundleGraphPackage(t, "remote-only", "1.0.0"))
+	h.extensions.ops.wg.Wait()
+	rp := h.extensions.reg.Get("remote-only")
+	rp.Record.Remote = &extension.Remote{RPCSocket: "/tmp/remote-only.sock"}
+	if code, out := call(t, mux, "DELETE", "/api/v1/extensions/remote-only/-/", phone, ""); code != 403 || out["code"] != "this_machine_only" {
+		t.Fatalf("remote-only extension uninstall as device: %d %v", code, out)
+	}
+
+	// Built-in extension must stay restricted.
+	if code, out := call(t, mux, "DELETE", "/api/v1/extensions/cua/-/", phone, ""); code != 403 || out["code"] != "this_machine_only" {
+		t.Fatalf("builtin uninstall as device: %d %v", code, out)
+	}
+
+	// Configured (hub.json, read_only) extension must stay restricted.
+	if err := h.extensions.reg.AddHubJSON(&extension.Manifest{ID: "cfg-only", Name: "Configured"}, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := call(t, mux, "DELETE", "/api/v1/extensions/cfg-only/-/", phone, ""); code != 403 || out["code"] != "this_machine_only" {
+		t.Fatalf("hub.json uninstall as device: %d %v", code, out)
+	}
+
+	// Dev extension must stay restricted.
+	devDir := bundleGraphPackage(t, "dev-only", "1.0.0")
+	if code, out := call(t, mux, "POST", "/api/v1/extensions/-/dev", h.cfg.Token, fmt.Sprintf(`{"dir":%q}`, devDir)); code != 200 {
+		t.Fatalf("add dev extension: %d %v", code, out)
+	}
+	if code, out := call(t, mux, "DELETE", "/api/v1/extensions/dev-only/-/", phone, ""); code != 403 || out["code"] != "this_machine_only" {
+		t.Fatalf("dev uninstall as device: %d %v", code, out)
+	}
+
+	// Non-market preview/install/upgrade/rollback stay restricted for full-access devices.
+	localDir := bundleGraphPackage(t, "local-ro", "1.0.0")
+	installForTest(t, h, localDir)
+	for _, tc := range []struct{ method, path, body string }{
+		{"POST", "/api/v1/extensions/-/preview", fmt.Sprintf(`{"source":%q}`, "dir:"+localDir)},
+		{"POST", "/api/v1/extensions/-/install", `{}`},
+		{"POST", "/api/v1/extensions/local-ro/-/upgrade", `{}`},
+		{"POST", "/api/v1/extensions/local-ro/-/rollback", `{}`},
+		{"POST", "/api/v1/extensions/local-ro/-/attach", `{"source":"remote:rpc=/tmp/x.sock"}`},
+		{"POST", "/api/v1/extensions/local-ro/-/detach", `{}`},
+	} {
+		if code, out := call(t, mux, tc.method, tc.path, phone, tc.body); code != 403 || out["code"] != "this_machine_only" {
+			t.Errorf("%s %s as device: %d %v", tc.method, tc.path, code, out)
 		}
 	}
+
+	// A non-market install operation started by the owner cannot be read/retried by a device.
+	ownerOp := h.startOp(opInstall, "local-ro", "owner", "", false)
+	if code, out := call(t, mux, "GET", "/api/v1/extensions/-/operations/"+ownerOp.v.ID, phone, ""); code != 403 || out["code"] != "this_machine_only" {
+		t.Fatalf("device read non-market install op: %d %v", code, out)
+	}
+}
+
+func TestPackRemovesLocalMemberAsDeviceAndBlocksAttachedMember(t *testing.T) {
+	t.Run("local installed member succeeds", func(t *testing.T) {
+		h, phone, _ := marketDevices(t)
+		installForTest(t, h, bundleGraphPackage(t, "a", "1.0.0"))
+		installUninstallFixture(t, h, "b", false)
+		installUninstallFixture(t, h, "both", true)
+		code, out := call(t, h.routes(), "DELETE", "/api/v1/extensions/both/-/?members=1&cascade=1", phone, "")
+		if code != 200 || out["ok"] != true {
+			t.Fatalf("%d %v", code, out)
+		}
+		for _, id := range []string{"a", "b", "both"} {
+			if h.extensions.reg.Get(id) != nil {
+				t.Fatalf("%s still installed", id)
+			}
+		}
+	})
+
+	t.Run("attached member blocks pack removal before removing anything", func(t *testing.T) {
+		h, phone, _ := marketDevices(t)
+		installForTest(t, h, bundleGraphPackage(t, "a", "1.0.0"))
+		h.extensions.ops.wg.Wait()
+		h.extensions.reg.Get("a").Record.Remote = &extension.Remote{RPCSocket: "/tmp/a.sock", Package: true}
+		installUninstallFixture(t, h, "b", false)
+		installUninstallFixture(t, h, "both", true)
+		code, out := call(t, h.routes(), "DELETE", "/api/v1/extensions/both/-/?members=1&cascade=1", phone, "")
+		if code != 403 || out["code"] != "this_machine_only" {
+			t.Fatalf("%d %v", code, out)
+		}
+		for _, id := range []string{"a", "b", "both"} {
+			if h.extensions.reg.Get(id) == nil {
+				t.Fatalf("%s removed before source precheck", id)
+			}
+		}
+	})
 }
 
 // TestUninstallOperationWarnings: an async uninstall whose files could not all be deleted succeeds, and its operation

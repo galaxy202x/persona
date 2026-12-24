@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Interaction, Session } from "./types";
-import { acceptedAtRest, makeSessionLookup, shownStatus, todoRank, todoStatus, todoStatusLabel, type Todo } from "./todos";
+import { acceptedAtRest, makeSessionLookup, shownStatus, todoRank, todoStatus, todoStatusLabel, waitsForOwner, type Todo } from "./todos";
 import { stateName } from "./state-labels";
 import { decisionDismissed, type Supervision } from "./supervision";
 import { checkCount, checklist, reviewBadge } from "./supervision-more";
@@ -349,6 +349,37 @@ describe("triage (docs/assistant/todo-status-sop.md, decision table)", () => {
     const pr_status = { url: "https://example.com/pull/7", state: "open" as const, draft: false, review: "required" as const, checks: "none" as const, conflicts: false, checked_at: new Date(NOW).toISOString() };
     expect(triage(todo("decision", { pr_url: pr_status.url, pr_status, supervision: { supervisor: "c", state: "needs_user" } }), lookup, NOW).section).toBe("waiting");
     expect(triage(todo("active", { pr_url: pr_status.url, pr_status, agents: [agent("run")] }), lookup, NOW).section).toBe("working");
+  });
+
+  it("keeps earlier triage gates open for a follow-up failure timestamp", () => {
+    const storedFailure = {
+      done_at: hoursAgo(1),
+      start_error: "readonly_unsupported",
+      agents: [agent("old")],
+      view: { phase: "ready", section: "todo", reason: "stopped_unfinished", rank: 0 },
+    } satisfies Partial<Todo>;
+    const decision = todo("failed-decision", { ...storedFailure, supervision: { supervisor: "c", state: "needs_user" } });
+    expect(waitsForOwner(decision)).toBe(true);
+    expect(at(decision)).toMatchObject({ section: "waiting", rule: "owner_decides" });
+    expect(at(todo("failed-user-check", { ...storedFailure, supervision: { supervisor: "c", state: "user_check" } }))).toMatchObject({ section: "waiting", rule: "owner_decides" });
+
+    const pr_status = { url: "https://example.com/pull/7", state: "open" as const, draft: false, review: "approved" as const, checks: "success" as const, conflicts: false, checked_at: new Date(NOW).toISOString() };
+    const withPR = todo("failed-pr", { ...storedFailure, pr_url: pr_status.url, pr_status });
+    expect(waitingForMerge(withPR, lookup, NOW)).toBe(true);
+    expect(at(withPR)).toMatchObject({ section: "parked", rule: "pr_open" });
+    expect(countsAsOpen(withPR, at(withPR))).toBe(true);
+    expect(at(todo("failed-wait", { ...storedFailure, wait: { kind: "pr_merge", reason: "Review is open" } }))).toMatchObject({ section: "parked", rule: "pr_open" });
+
+    for (const [name, patch, section] of [
+      ["closed", { start_error: undefined, view: { phase: "done", section: "done", reason: "completed", rank: 8 } }, "done"],
+      ["cancelled", { done_by: "cancelled" }, "cancelled"],
+      ["superseded", { failed_start_superseded: true }, "done"],
+    ] as const) {
+      const closed = todo(name, { ...storedFailure, ...patch, pr_url: pr_status.url, pr_status, supervision: { supervisor: "c", state: "needs_user" } });
+      expect(waitsForOwner(closed)).toBe(false);
+      expect(waitingForMerge(closed, lookup, NOW)).toBe(false);
+      expect(at(closed).section).toBe(section);
+    }
   });
 
   it("says when a finished to-do finished: the moment its rule reads, else its last move (#10922)", () => {

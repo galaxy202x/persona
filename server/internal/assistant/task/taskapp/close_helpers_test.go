@@ -74,3 +74,13 @@ func TestCloseHelpers(t *testing.T) {
 		t.Fatalf("unexpected DecisionSendClientMsgID: %q", id)
 	}
 }
+
+func TestAnswerPollBacksOff(t *testing.T) {
+	const usual = 3 * time.Minute
+	if got := AnswerPoll(time.Minute, usual); got != 5*time.Second {
+		t.Fatalf("early poll %s", got)
+	}
+	if got := AnswerPoll(usual, usual); got != 30*time.Second {
+		t.Fatalf("late poll %s", got)
+	}
+}

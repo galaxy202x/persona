@@ -824,7 +824,9 @@ func RunTensionBrief(
 		Schema:       json.RawMessage(matchSchemaBytes),
 		Timeout:      remSec,
 		StrictModels: true,
-		CacheSystem:  true,
+		// One match call runs per tension brief; its compact prefix is below
+		// the provider cache-break-even size, so BatchCache keeps it off.
+		CacheSystem: model.BatchCache(analogyMatchModelStep, false),
 	})
 	if merr != nil {
 		return degradeWith(classifyModelDegrade(merr))
@@ -909,7 +911,9 @@ func RunTensionBrief(
 		Schema:       json.RawMessage(gateSchemaBytes),
 		Timeout:      remSec,
 		StrictModels: true,
-		CacheSystem:  true,
+		// One gate call runs per tension brief after match; the short prefix
+		// does not justify the cache-write premium for a single call.
+		CacheSystem: model.BatchCache(analogyGateModelStep, false),
 	})
 	if gerr != nil {
 		return degradeWith(classifyModelDegrade(gerr))

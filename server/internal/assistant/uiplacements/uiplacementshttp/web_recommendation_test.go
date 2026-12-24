@@ -109,7 +109,7 @@ func TestPublicWebRecommendationKeepsAcceptedLayoutUntilScopedAdoption(t *testin
 		region        assistantwire.UIPlacementRegionID
 		before, after []string
 	}{
-		{regular, conversations, oldOrder, append(slices.Clone(oldOrder), "core/navigation.conversation-row-machine=pinned")},
+		{regular, conversations, oldOrder, append(slices.Clone(oldOrder), "core/navigation.conversation-row-machine=hidden")},
 		{compact, hoverCard, nil, []string{"core/navigation.hover-preview=pinned"}},
 		{compact, processBlocks, nil, []string{"core/message.work-steps=pinned"}},
 	} {

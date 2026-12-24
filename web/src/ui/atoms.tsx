@@ -480,6 +480,7 @@ export function Menu({
   align = "left",
   side = "bottom",
   width = 208,
+  maxHeight,
   header,
   search,
   embedded,
@@ -496,6 +497,8 @@ export function Menu({
   align?: "left" | "right";
   side?: "top" | "bottom";
   width?: number;
+  /** Caps the menu's height in px; the list scrolls inside it and placement bounds it further by the room on its side. */
+  maxHeight?: number;
   header?: string;
   search?: React.ReactNode;
   /** Accessible name for a flat radio group. Its containing sheet owns placement, dismissal and focus. */
@@ -800,7 +803,7 @@ export function Menu({
 
   const panels = (
     <>
-      <MenuPanel {...panelProps(0)} embedded={embedded} takeFocus={!embedded && !search && !keepsTyping && subs.length === 0} place={{ anchor, point, align, side, width }} onAnchorLost={closeForDetachedAnchor} header={header} search={search} headerAsWritten={headerAsWritten} />
+      <MenuPanel {...panelProps(0)} embedded={embedded} takeFocus={!embedded && !search && !keepsTyping && subs.length === 0} place={{ anchor, point, align, side, width, maxHeight }} onAnchorLost={closeForDetachedAnchor} header={header} search={search} headerAsWritten={headerAsWritten} />
       {subs.map((s, i) => (
         <MenuPanel key={`${s.from}-${i}`} {...panelProps(i + 1)} takeFocus={!keepsTyping && i === subs.length - 1} place={{ rect: s.rect, width }} loading={s.loading} loadError={s.error} />
       ))}
@@ -831,8 +834,8 @@ function reveal(box: HTMLElement, row: HTMLElement) {
 }
 
 type Place =
-  | { anchor: HTMLElement | null; point?: { x: number; y: number }; align: "left" | "right"; side: "top" | "bottom"; width: number; rect?: undefined }
-  | { rect: { left: number; right: number; top: number; bottom: number }; width: number };
+  | { anchor: HTMLElement | null; point?: { x: number; y: number }; align: "left" | "right"; side: "top" | "bottom"; width: number; maxHeight?: number; rect?: undefined }
+  | { rect: { left: number; right: number; top: number; bottom: number }; width: number; maxHeight?: number };
 
 /** The trigger keeps the DOM focus only when it takes the typing: an input, a textarea, an editable, or a field that says
  *  it is a combobox, a textbox or a searchbox. All of those carry an implicit or explicit role (textbox, searchbox,
@@ -987,7 +990,7 @@ function MenuPanel({
         const { x, y } = place.point;
         opener = { left: x, right: x, top: y };
         const right = x + Math.min(place.width, innerWidth - 16) + 8 > innerWidth; // no room on the right: it opens leftwards
-        at = placeMenu({ left: x, right: x, top: y, bottom: y }, h, { width: place.width, align: right ? "right" : "left", side: "bottom", screenW: innerWidth, screenH: innerHeight, view, gap: 0, beside: !narrow });
+        at = placeMenu({ left: x, right: x, top: y, bottom: y }, h, { width: place.width, align: right ? "right" : "left", side: "bottom", screenW: innerWidth, screenH: innerHeight, view, gap: 0, beside: !narrow, maxHeight: place.maxHeight });
       } else if (place.anchor) {
         const r = place.anchor.getBoundingClientRect();
         if (hasInvalidAnchor(place.anchor, r, hadValidAnchorRect.current)) {
@@ -998,7 +1001,7 @@ function MenuPanel({
         if (!isZeroRect(r)) hadValidAnchorRect.current = true;
         anchorValidRef.current = true;
         opener = r;
-        at = placeMenu(r, h, { width: place.width, align: place.align, side: place.side, screenW: innerWidth, screenH: innerHeight, view, beside: !narrow });
+        at = placeMenu(r, h, { width: place.width, align: place.align, side: place.side, screenW: innerWidth, screenH: innerHeight, view, beside: !narrow, maxHeight: place.maxHeight });
       } else return;
       const grow = growFrom(at, Math.min(h, at.maxHeight ?? h), opener, Boolean(place.rect));
       setFrom((was) => (was.origin === grow.origin && was.dy === grow.dy ? was : grow));
@@ -1016,7 +1019,7 @@ function MenuPanel({
       vv?.removeEventListener("resize", reposition);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- placed again when what decides its place or height changes
-  }, [embedded, place.rect, root ? place.anchor : null, root ? place.point?.x : 0, root ? place.point?.y : 0, place.width, items.length, narrow, loading, loadError]);
+  }, [embedded, place.rect, root ? place.anchor : null, root ? place.point?.x : 0, root ? place.point?.y : 0, place.width, place.maxHeight, items.length, narrow, loading, loadError]);
 
   useLayoutEffect(() => {
     const el = els.current[active];

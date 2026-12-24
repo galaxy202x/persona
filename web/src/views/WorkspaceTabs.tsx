@@ -19,7 +19,7 @@ import { SCREEN_PAGE, showsScreen } from "../lib/screen-offer";
 import { canShowTerminal, terminalWaits } from "../lib/session-view";
 import { chordOfEvent } from "../lib/shortcuts";
 import { getSession, getState, hubHas, useStore, type State } from "../lib/store";
-import { REVIEW_FEATURE, type Session } from "../lib/types";
+import { REVIEW_FEATURE, type Session, type StatusMarkState } from "../lib/types";
 import { chatAgents, chatTasks, chooseSubject, chooseTab, closeTempTab, homeTab, openNewTab, openWorkerTab, pageOfRoute, pickPage, replacementSubject, subscribeWorkspace, useWorkspaceLab, watchWorkspace, workspaceOf, workspaceVersion, type ChatAgent, type WorkspacePage, type WorkspaceSubject, type WorkspaceTab } from "../lib/workspace";
 import type { IconName } from "../ui/icons";
 import type { TabItem } from "../ui/Tabs";
@@ -236,14 +236,15 @@ export function useWorkspaceRow(panel: Panel | null, narrow: boolean, sidebarExp
   });
   const words: Record<Fixed, [string, IconName]> = {
     tasks: [t("sidepanel.tab_tasks"), "todo"],
-    chat: [t("chat-chatview.chat"), "chat"],
+    // beside a Persona chat this tab is the followed worker Agent, not the conversation itself (#40267)
+    chat: [t("sidepanel.agent"), "agent"],
     overview: [t("sidepanel.tab_overview"), "list"],
     files: [t("sidepanel.files"), "folder"],
     terminal: [t("session-terminalpanel.title"), "terminal"],
     screen: [t("chat-chatview.screen"), "monitor"],
   };
-  // what waits for you, on the tab where it is: another of the chat's Agents (Tasks), the one followed (Chat), its terminal
-  const otherNeeds = persona && agents.some((a) => a.state === "needs_you" && !sameAgent(a, subject));
+  // what waits for you, on the tab where it is: another of the chat's open Agents (Tasks), the one followed (Chat), its terminal
+  const otherNeeds = persona && agents.some((a) => !a.closed && a.state === "needs_you" && !sameAgent(a, subject));
   const subjectNeeds = persona && session ? stateOf(session) === "needs_you" : false;
   const dots: Partial<Record<Fixed, ReactNode>> = {
     tasks: otherNeeds && ws?.active !== "tasks" && <NeedsDot label={t("sidepanel.agent_needs_you")} testId="tasks" />,
@@ -256,6 +257,18 @@ export function useWorkspaceRow(panel: Panel | null, narrow: boolean, sidebarExp
   if (ws?.temp) items.push({ id: "temp", label: tempLabel(ws.temp), icon: TEMP_ICON[ws.temp.kind] ?? "file", testId: "workspace-tab-temp" });
   const value: WorkspaceTab = ws?.active ?? (page && panel ? homeTab(page, panel) : "temp");
   const followed = subject && (agents.find((a) => sameAgent(a, subject)) ?? agents.find((a) => a.todo.id === subject.todo));
+  // A spawned sub-agent or an archived session can be the subject without any ChatAgent row (its to-do is absent or
+  // filtered out of this chat's roster). Give the picker a display fallback so its trigger never collapses to a bare
+  // chevron (#40305).
+  const matchedTodo = subject?.todo ? todos.find((t) => t.id === subject.todo && (!subject.manager || (t.manager ?? chatManager) === subject.manager)) : undefined;
+  const pickerFallback = !followed && subject
+    ? {
+        key: subject.mid && subject.sid ? `${subject.mid}/${subject.sid}` : "",
+        label: session?.title || matchedTodo?.title || session?.agent || t("sidepanel.agent"),
+        state: (session ? stateOf(session) : "offline") as StatusMarkState,
+        mid: subject.mid,
+      }
+    : undefined;
   // the New tab's pages (#35847): what the conversation can open now, each tab's own page in the row's order (one there
   // while it is hidden too, as a Persona chat's terminal is until it waits), then an Agent chat's review and preview. A
   // Persona chat's pages but Tasks are the followed Agent's, named once over them
@@ -317,7 +330,7 @@ export function useWorkspaceRow(panel: Panel | null, narrow: boolean, sidebarExp
     (p.kind === "screen" && p.mid === screenMid)
   ));
   const pickerFor = persona && subject && agents.length
-    ? (p: Panel) => (belongs(p) ? <Suspense fallback={null}><SubjectPicker agents={agents} shown={followed} onPick={pick} /></Suspense> : undefined)
+    ? (p: Panel) => (belongs(p) ? <Suspense fallback={null}><SubjectPicker agents={agents} shown={followed} fallback={pickerFallback} onPick={pick} /></Suspense> : undefined)
     : undefined;
   return { row, newTab, terminal: ws?.terminal, screen: ws?.screen, pickerFor };
 }

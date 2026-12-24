@@ -151,6 +151,28 @@ describe("conversation header pin", () => {
     expect(store.getState().assistant?.leaders).toEqual(["trip"]);
   });
 
+  it("requires inline confirmation before unpinning and ending a pinned direction from the header (#40229)", async () => {
+    render(chat, {
+      leaders: ["trip"],
+      pinned_conversations: [{ conversation_id: "trip", machine_id: "hub" }],
+      conversation_pins_orthogonal: true,
+    }, false, true);
+    await open();
+    const unpinRow = row(t("conversation-menu.unpin_direction"))!;
+    expect(unpinRow).toBeDefined();
+    // First click arms inline confirmation without sending DELETE yet.
+    await click(unpinRow);
+    expect(writes).toEqual([]);
+    // Second click confirms unpin + end direction.
+    const confirmRow = rows().find((el) => el.textContent?.includes(t("conversation-menu.unpin_direction_confirm")))!;
+    expect(confirmRow).toBeDefined();
+    await click(confirmRow);
+    expect(writes).toEqual(["DELETE /api/v1/assistant/conversations/trip/pin"]);
+    expect(store.getState().assistant?.pinned_conversations).toEqual([]);
+    expect(store.getState().assistant?.leaders).toEqual([]);
+    expect(mocks.toast).toHaveBeenCalledWith(t("conversation-menu.unpinned_direction", { title: "Trip" }), "ok");
+  });
+
   it("rejects a stale menu click before loading the write action", async () => {
     render();
     await open();

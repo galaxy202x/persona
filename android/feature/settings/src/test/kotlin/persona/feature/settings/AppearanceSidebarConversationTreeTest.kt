@@ -64,21 +64,21 @@ class AppearanceSidebarConversationTreeTest {
         val toggle = rule.onNodeWithTag("settings-sidebar-conversation-tree")
         for (darkTheme in listOf(false, true)) {
             rule.runOnIdle { dark = darkTheme }
-            toggle.performScrollTo().assertIsOff()
-            rule.onNodeWithText("Preview · Before").assertExists()
-            rule.onNodeWithText("Preview · After").assertDoesNotExist()
-            assertFalse(store.sidebarConversationTreeEnabled.value)
-            capture(darkTheme, enabled = false)
-
-            toggle.performClick().assertIsOn()
+            toggle.performScrollTo().assertIsOn()
             rule.onNodeWithText("Preview · After").assertExists()
+            rule.onNodeWithText("Preview · Before").assertDoesNotExist()
             assertTrue(store.sidebarConversationTreeEnabled.value)
-            assertTrue(AppStyleStore(rule.activity).sidebarConversationTreeEnabled.value)
             capture(darkTheme, enabled = true)
 
             toggle.performClick().assertIsOff()
             rule.onNodeWithText("Preview · Before").assertExists()
+            assertFalse(store.sidebarConversationTreeEnabled.value)
             assertFalse(AppStyleStore(rule.activity).sidebarConversationTreeEnabled.value)
+            capture(darkTheme, enabled = false)
+
+            toggle.performClick().assertIsOn()
+            rule.onNodeWithText("Preview · After").assertExists()
+            assertTrue(AppStyleStore(rule.activity).sidebarConversationTreeEnabled.value)
         }
     }
 

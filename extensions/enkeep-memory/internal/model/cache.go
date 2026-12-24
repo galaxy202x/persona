@@ -41,9 +41,15 @@ func BatchCache(step string, multiple bool) bool {
 	case "daily", "ledger_map", "cards", "consolidate", "merge",
 		"export_rewrite", "export_emptiness", "overview_synth", "overview_contracts",
 		"triage", "signals_mine", "signals_dig", "signals_correct",
-		"abstract", "review", "weekly", "rule_backfill_meta", "graph_resolve":
+		"abstract", "review", "weekly", "rule_backfill_meta", "graph_resolve",
+		// These extractors repeat once per selected position/unit, with static
+		// system-plus-schema prefixes around 1.0-1.7k tokens.
+		"analogy_frame_extract", "stance", "stance_v2":
 		return true
 	default:
+		// analogy_match, analogy_gate, analogy_ruler_induce and stance_v2_link
+		// have fixed prefixes of about 0.3-0.7k tokens, below the provider's
+		// minimum cacheable prefix; caching them would only pay the write premium.
 		return false
 	}
 }

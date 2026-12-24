@@ -2,6 +2,7 @@
 // the JSON tree drawn as the same HTML (FeishuDocRenderer: the blocks Feishu documents are made of; the rare ones
 // say so and point at Feishu). Content colors are left out: the page only uses its own tokens.
 import ReactMarkdown from "react-markdown";
+import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
 import remarkGfm from "../../ui/remark-gfm-parse";
 import { bytes, safeWebURL } from "../../lib/format";
 import { clickLink, linkHref, prefetchLink } from "../../lib/link-more";
@@ -12,6 +13,7 @@ import { linkify, markdownComponents, markdownUrl } from "../../ui/Markdown";
 import { Icon } from "../../ui/icons";
 import { formatDate, t } from "../../i18n";
 import { attr, BR, mediaURL, num, orderedNumbers, plainText, type DocNode } from "./feishu-doc";
+import { mergeBoldRuns, remarkDocFormatting } from "./doc-markdown";
 
 // ── Markdown ──
 
@@ -45,8 +47,8 @@ function remarkBreaks() {
 export function DocMarkdown({ markdown }: { markdown: string }) {
   return (
     <div className="prose-j">
-      <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]} components={markdownComponents} urlTransform={markdownUrl}>
-        {linkify(markdown)}
+      <ReactMarkdown remarkPlugins={[remarkGfm, remarkCjkFriendly, remarkDocFormatting, remarkBreaks]} components={markdownComponents} urlTransform={markdownUrl}>
+        {linkify(mergeBoldRuns(markdown))}
       </ReactMarkdown>
     </div>
   );

@@ -36,10 +36,7 @@ vi.mock("./views/NewAgent", () => ({
     return null;
   },
 }));
-vi.mock("./pages/staged-new-agent/StagedNewAgentPage", async () => {
-  const { useEffect } = await import("react");
-  const { navigate } = await import("./lib/router");
-  const { useStagedNewAgentLab } = await import("./lib/staged-new-agent-lab");
+vi.mock("./pages/staged-new-agent/StagedNewAgentPage", () => {
   const StagedNewAgentPage = ({ preset, presetRev, onToggleSidebar }: { preset?: unknown; presetRev?: number; onToggleSidebar?: () => void }) => {
     seen.stagedMounted = true;
     seen.stagedPreset = preset;
@@ -49,13 +46,8 @@ vi.mock("./pages/staged-new-agent/StagedNewAgentPage", async () => {
   };
   return {
     StagedNewAgentPage,
-    StagedNewAgentRoute: (props: { preset?: unknown; presetRev?: number; onToggleSidebar?: () => void }) => {
-      const enabled = useStagedNewAgentLab();
-      useEffect(() => {
-        if (!enabled) navigate({ name: "agent-list" }, true);
-      }, [enabled]);
-      return enabled ? <StagedNewAgentPage {...props} /> : null;
-    },
+    StagedNewAgentRoute: (props: { preset?: unknown; presetRev?: number; onToggleSidebar?: () => void }) =>
+      <StagedNewAgentPage {...props} />,
   };
 });
 vi.mock("./views/shell/navigation/Sidebar", () => ({
@@ -111,7 +103,6 @@ import { closePalette, openPalette } from "./lib/palette";
 import { openPanel, closePanel } from "./lib/panel";
 import { navigate } from "./lib/router";
 import { openNewAgent } from "./lib/new-agent";
-import { writeStagedNewAgentLab } from "./lib/staged-new-agent-lab";
 import { closeHelp } from "./lib/shortcut-help";
 import { setSidebarCollapsed } from "./lib/layout";
 import { askChoice, askConfirm, answerAsk } from "./lib/node-ask";
@@ -276,7 +267,7 @@ describe("root overlays", () => {
     expect(seen.palette).toBe(true);
     expect(seen.mounts).toBe(1);
 
-    await act(async () => openNewAgent({}));
+    await act(async () => openNewAgent({ workSession: true }));
     await flush();
     await until(() => expect(seen.newAgent).toBe(true));
   });
@@ -297,7 +288,7 @@ describe("root overlays", () => {
     // reported as a warning (a chunk that would not load); the overlay still closes as before
     expect(reported.list[0]).toEqual({ boundary: "overlay_boundary", chunk: true });
     // the rest of the shell still works
-    await act(async () => openNewAgent({}));
+    await act(async () => openNewAgent({ workSession: true }));
     await until(() => expect(seen.newAgent).toBe(true));
 
     seen.fail = false;
@@ -312,19 +303,18 @@ describe("root overlays", () => {
     await act(async () => root.render(<App />));
     await flush();
     seen.failNewAgent = true;
-    await act(async () => openNewAgent({}));
+    await act(async () => openNewAgent({ workSession: true }));
     await until(() => expect(seen.failed).toBeGreaterThan(0));
     await flush();
     expect(seen.newAgent).toBeUndefined();
 
     seen.failNewAgent = false;
-    await act(async () => openNewAgent({}));
+    await act(async () => openNewAgent({ workSession: true }));
     await until(() => expect(seen.newAgent).toBe(true));
     error.mockRestore();
   });
 
-  it("routes New Agent to the staged /agents/new page when the Lab is on, forwards consecutive sidebar presets, keeps workSession modal, and closes the mobile drawer", async () => {
-    writeStagedNewAgentLab(true);
+  it("routes New Agent to the staged /agents/new page by default, forwards consecutive sidebar presets, keeps workSession modal, and closes the mobile drawer", async () => {
     await act(() => refresh());
     await act(async () => root.render(<App />));
     await flush();
@@ -369,11 +359,11 @@ describe("root overlays", () => {
     await until(() => expect(seen.newAgent).toBe(true));
   });
 
-  it("redirects direct /agents/new visits back to /agents when the staged Lab is off", async () => {
+  it("mounts the staged /agents/new page directly on direct visits without any Lab opt-in", async () => {
     history.replaceState(null, "", "/agents/new");
     await act(() => refresh());
     await act(async () => root.render(<App />));
-    await until(() => expect(location.pathname).toBe("/agents"));
-    expect(seen.stagedMounted).toBe(false);
+    await until(() => expect(seen.stagedMounted).toBe(true));
+    expect(location.pathname).toBe("/agents/new");
   });
 });

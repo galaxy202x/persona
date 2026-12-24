@@ -54,13 +54,16 @@ func WithWriterRefusal(err error) error {
 	return err
 }
 
-// UsesSetupBackoff shares the conversation's retry timer for a confirmed writer refusal.
+// UsesSetupBackoff shares the conversation's retry timer for a model mismatch or a confirmed writer refusal.
 // Keep FailureNotNow so the first send queues and an earlier uncertain attempt still gets reconciled.
 func UsesSetupBackoff(failure int, err error) bool {
 	if failure != FailureNotNow {
 		return failure == FailureSetup
 	}
 	code, _ := ErrorCode(err)
+	if code == assistantwire.CodeSupervisionModelIncompatible {
+		return errors.Is(err, rpc.ErrNotSent)
+	}
 	return code == assistantwire.CodeCodexWriterBusy && callerror.Delivered(err) == "none"
 }
 
@@ -290,6 +293,14 @@ func (t *SetupTracker) Record(conv, machine, code string, base, maxCap time.Dura
 	return delay
 }
 
+// RemainingForRelay keeps a dedicated model hold off relays that use the conversation's own model.
+func (t *SetupTracker) RemainingForRelay(conv string, now time.Time, supervision bool) time.Duration {
+	if !supervision && t.Code(conv) == assistantwire.CodeSupervisionModelIncompatible {
+		return 0
+	}
+	return t.Remaining(conv, now)
+}
+
 // Remaining returns how much setup-failure backoff remains for conv at now (0 when eligible or untracked).
 func (t *SetupTracker) Remaining(conv string, now time.Time) time.Duration {
 	e, ok := t.entries[conv]
@@ -317,13 +328,37 @@ func (t *SetupTracker) Len() int { return len(t.entries) }
 // Clear removes setup-failure backoff state for conv and reports whether an entry existed. It also forgets the folded
 // refusal conv was pushed about: after a message went in, a new refusal is news again.
 func (t *SetupTracker) Clear(conv string) bool {
-	delete(t.refused, conv)
-	t.unreachable.Clear(conv) // a message went in, also one confirmed after an in-doubt send (#38803)
+	t.clearRefusals(conv)
 	if _, ok := t.entries[conv]; !ok {
 		return false
 	}
 	delete(t.entries, conv)
 	return true
+}
+
+func (t *SetupTracker) clearRefusals(conv string) {
+	delete(t.refused, conv)
+	t.unreachable.Clear(conv) // a message went in, also one confirmed after an in-doubt send (#38803)
+}
+
+// Delivered clears only the holds this delivery proves resolved. A supervision notice
+// can outlive the in-memory timer across a restart or a profile refresh.
+func (t *SetupTracker) Delivered(notified map[string][]string, conv string, supervision bool) (map[string][]string, bool) {
+	const mismatch = assistantwire.CodeSupervisionModelIncompatible
+	if !supervision && t.Code(conv) == mismatch {
+		t.clearRefusals(conv)
+	} else {
+		t.Clear(conv)
+	}
+	if !supervision && SetupNoticeRecorded(notified, conv, mismatch) {
+		if len(notified[conv]) == 1 {
+			return notified, false
+		}
+		next := maps.Clone(notified)
+		next[conv] = []string{mismatch}
+		return next, true
+	}
+	return ClearSetupNotice(notified, conv)
 }
 
 // Conversations returns the sorted list of conversation IDs with tracked setup-failure state.
@@ -466,6 +501,9 @@ func SetupHeldNotice(lang i18n.Lang, machine, conv, convName, code, launcher str
 	if code == InputUnconfirmed {
 		title = i18n.T(lang, "assistant-conversations.input_unconfirmed_title")
 		body = i18n.T(lang, "assistant-conversations.input_unconfirmed", i18n.Args{"conversation": convName})
+	} else if code == assistantwire.CodeSupervisionModelIncompatible {
+		title = i18n.T(lang, "assistant-conversations.relay_supervision_model_held_title")
+		body = i18n.T(lang, "assistant-conversations.relay_supervision_model_held", i18n.Args{"conversation": convName})
 	} else if ToolSetupCode(code) {
 		// The launcher is there; its tools did not load. Nothing for the owner to fix first: delivery resumes by itself.
 		title = i18n.T(lang, "assistant-conversations.relay_tools_held_title")

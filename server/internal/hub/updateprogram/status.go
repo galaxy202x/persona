@@ -39,9 +39,11 @@ type statusView struct {
 	AutoUpdateNodes  bool                      `json:"auto_update_nodes"`
 	AutoNotice       bool                      `json:"auto_notice"`
 	HideUpdateNotice bool                      `json:"hide_update_notice"`
-	LastCheck        *time.Time                `json:"last_check,omitempty"`
-	Confirmed        bool                      `json:"confirmed"`
-	Image            *ImageView                `json:"image,omitempty"`
+	// The effective scheduler interval; absent only from an older hub.
+	CheckIntervalMinutes int        `json:"check_interval_minutes,omitempty"`
+	LastCheck            *time.Time `json:"last_check,omitempty"`
+	Confirmed            bool       `json:"confirmed"`
+	Image                *ImageView `json:"image,omitempty"`
 
 	DevelopmentProgress *update.DevelopmentProgress         `json:"development_progress,omitempty"`
 	Upgrade             *proto.HubUpgradeStatus             `json:"upgrade,omitempty"`
@@ -245,7 +247,8 @@ func PublicUpdateView(v StatusView, lang i18n.Lang) StatusView {
 		Version: PublicUpdateVersion(v.Version), Build: v.Build, CanUpdate: v.CanUpdate,
 		CanCancel: v.CanCancel, Cancelling: v.Cancelling, SupportsPreview: v.SupportsPreview,
 		Auto: v.Auto, AutoUpdateNodes: v.AutoUpdateNodes, AutoNotice: v.AutoNotice, HideUpdateNotice: v.HideUpdateNotice, Confirmed: v.Confirmed,
-		LastCheck: v.LastCheck, SourceBehind: v.SourceBehind, Process: v.Process,
+		CheckIntervalMinutes: v.CheckIntervalMinutes,
+		LastCheck:            v.LastCheck, SourceBehind: v.SourceBehind, Process: v.Process,
 		Busy: make([]BusyItem, len(v.Busy)), Upgrade: PublicUpgradeStatus(v.Upgrade),
 	}
 	switch v.Channel {

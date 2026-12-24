@@ -93,12 +93,32 @@ describe("a Persona conversation's sidebar menu (iOS AssistantSidebar)", () => {
       orthogonalPins: true,
       onManageDirection: onManage,
     });
-    expect(direction.map((i) => i.label)).toEqual(["在新标签页打开", "取消置顶", "方向归属…", "重命名…", "归档…", "复制会话 ID"]);
-    expect(direction.find((i) => i.key === "pin")).toMatchObject({ accel: "p" });
-    expect(direction.find((i) => i.key === "pin")?.confirm).toBeUndefined();
+    expect(direction.map((i) => i.label)).toEqual(["在新标签页打开", "取消置顶并结束方向…", "方向归属…", "重命名…", "归档…", "复制会话 ID"]);
+    expect(direction.find((i) => i.key === "pin")).toMatchObject({
+      accel: "p",
+      confirm: "确认取消置顶并结束方向",
+      inline: true,
+    });
+    expect(direction.find((i) => i.key === "pin")?.confirmDetail).toContain("尝试交回主对话");
     expect(direction.find((i) => i.key === "move-to-direction")).toMatchObject({ label: "方向归属…", divider: true, keepOpen: true });
     expect(direction.find((i) => i.key === "convert-to-pin")).toBeUndefined();
     expect(direction.find((i) => i.key === "leader")).toBeUndefined();
+  });
+
+  it("requires inline confirmation when unpinning an active direction and keeps ordinary unpin instant (#40229)", async () => {
+    const { d, calls } = deps();
+    const unpinDir = pinItem(conv(), true, d, { leader: true });
+    expect(activation(unpinDir, null)).toBe("confirm");
+    expect(activation(unpinDir, "pin")).toBe("run");
+    expect(rowLabel(unpinDir, "pin")).toBe("确认取消置顶并结束方向");
+    expect(unpinDir.confirmDetail).toContain("尝试交回主对话");
+    await unpinDir.onSelect();
+    expect(calls).toEqual(["unpin:c1", "ok:已取消置顶并结束方向「周报」", "refresh"]);
+
+    // Pinning an unpinned direction does not require confirmation.
+    const pinDir = pinItem(conv(), false, d, { leader: true });
+    expect(activation(pinDir, null)).toBe("run");
+    expect(pinDir.confirm).toBeUndefined();
   });
 
   it("gives the main conversation only 复制会话 ID and 结束… (no ordinary pin)", () => {

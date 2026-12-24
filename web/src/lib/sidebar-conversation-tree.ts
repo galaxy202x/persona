@@ -5,22 +5,25 @@ const listeners = new Set<() => void>();
 
 export function readSidebarConversationTreeEnabled(): boolean {
   try {
-    return localStorage.getItem(KEY) === "1";
+    return localStorage.getItem(KEY) !== "0";
   } catch {
-    return false;
+    return true;
   }
 }
 
 export function writeSidebarConversationTreeEnabled(enabled: boolean): boolean {
+  let changed = false;
   try {
-    const value = enabled ? "1" : null;
-    if (localStorage.getItem(KEY) === value) return true;
-    if (enabled) localStorage.setItem(KEY, "1");
-    else localStorage.removeItem(KEY);
+    const current = localStorage.getItem(KEY);
+    const value = enabled ? null : "0";
+    if (current === value) return true;
+    changed = (current !== "0") !== enabled;
+    if (enabled) localStorage.removeItem(KEY);
+    else localStorage.setItem(KEY, "0");
   } catch {
     return false;
   }
-  listeners.forEach((listener) => listener());
+  if (changed) listeners.forEach((listener) => listener());
   return true;
 }
 
@@ -37,5 +40,5 @@ export function subscribeSidebarConversationTree(listener: () => void): () => vo
 }
 
 export function useSidebarConversationTreeEnabled(): boolean {
-  return useSyncExternalStore(subscribeSidebarConversationTree, readSidebarConversationTreeEnabled, () => false);
+  return useSyncExternalStore(subscribeSidebarConversationTree, readSidebarConversationTreeEnabled, () => true);
 }

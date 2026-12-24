@@ -1478,6 +1478,7 @@
     <string name="spacepro_transcript_load_older">加载更早消息</string>
     <string name="spacepro_transcript_loading_older">正在加载更早消息…</string>
     <string name="spacepro_transcript_show_full">查看完整消息（%1$s）</string>
+    <string name="spacepro_transcript_full_unavailable">暂未能获取完整消息，请重试。</string>
     <string name="spacepro_transcript_expanding_full">正在加载完整消息…</string>
     <string name="spacepro_transcript_retry_full">重试完整消息（%1$s）</string>
     <string name="spacepro_transcript_jump_to_latest">回到最新消息</string>

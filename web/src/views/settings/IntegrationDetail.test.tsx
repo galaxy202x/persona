@@ -2840,9 +2840,61 @@ describe("L1-L4 declarative detail shell (Phase 3 PR 1, #18077)", () => {
     expect(section("extension-settings")).toBeNull();
     expect(host.textContent).not.toContain(t("settings-extensions.no_configuration"));
     expect(host.querySelector("[data-integration-hero]")?.textContent).toContain(t("settings-integrations.no_config_inline"));
-    // Market-installed zero-config extension still keeps L4 maintenance and DangerZone uninstall.
+    // Market-installed zero-config extension still keeps L4 maintenance and DangerZone uninstall with market footer.
     expect(host.querySelector('[data-disclosure-row="updates"]')).not.toBeNull();
-    expect(host.querySelector("[data-integration-danger]")?.textContent).toContain(t("settings-extensions.uninstall"));
+    const danger = host.querySelector("[data-integration-danger]")!;
+    expect(danger.textContent).toContain(t("settings-extensions.uninstall"));
+    expect(danger.textContent).toContain(t("settings-extensions.market_installed_footer"));
+  });
+
+  it("shows enabled Uninstall and local-install footer copy for locally installed extensions", async () => {
+    currentExt = {
+      id: "local-quota",
+      name: "Local Quota",
+      kind: "process",
+      source: "installed",
+      status: "running",
+      version: "2.1.1",
+      enabled: true,
+      origin: "file:/example/local-quota-2.1.1.tar.gz",
+      description: "Tracks local quota usage.",
+    };
+    const onUninstalled = vi.fn();
+
+    await act(async () => root.render(<IntegrationDetail target={{ kind: "extension", id: "local-quota", manager: "assistant" }} onUninstalled={onUninstalled} />));
+    await flush();
+
+    const danger = host.querySelector("[data-integration-danger]")!;
+    expect(danger).not.toBeNull();
+    expect(danger.textContent).toContain(t("settings-extensions.local_installed_footer"));
+    expect(danger.textContent).not.toContain(t("settings-extensions.market_installed_footer"));
+    const uninstallBtn = [...danger.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t("settings-extensions.uninstall"))!;
+    expect(uninstallBtn).toBeDefined();
+    expect(uninstallBtn.disabled).toBe(false);
+
+    act(() => uninstallBtn.click());
+    await flush();
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog).not.toBeNull();
+    expect(dialog.textContent).toContain("Local Quota");
+    expect(dialog.textContent).toContain("2.1.1");
+    await act(async () => [...dialog.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t("settings-extensionmarket.uninstall"))!.click());
+    await flush();
+    expect(onUninstalled).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides Uninstall for attached and read-only extensions", async () => {
+    for (const ext of [
+      { id: "attached-ext", name: "Attached", kind: "process", source: "installed", status: "running", version: "1.0.0", enabled: true, origin: "file:/example/a.tar.gz", attached: { online: true } },
+      { id: "ro-ext", name: "Read Only", kind: "process", source: "installed", status: "running", version: "1.0.0", enabled: true, origin: "file:/example/b.tar.gz", read_only: true },
+      { id: "dev-ext", name: "Dev", kind: "process", source: "dev", status: "running", version: "1.0.0", enabled: true, origin: "dir:/example/dev" },
+    ] satisfies HubExtensionDetail[]) {
+      currentExt = ext;
+      await act(async () => root.render(<IntegrationDetail target={{ kind: "extension", id: ext.id, manager: "assistant" }} />));
+      await flush();
+      expect(host.querySelector("[data-integration-danger]")).toBeNull();
+      expect(host.textContent).not.toContain(t("settings-extensions.uninstall"));
+    }
   });
 
   it("completely hides disabled Update and Uninstall blocks for built-in extensions and notes Persona updates inside About", async () => {

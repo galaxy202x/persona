@@ -30,9 +30,7 @@ const (
 	urlSignVersion      = httpauth.URLSignVersion
 	urlSignDomain       = "persona-url-sign-v1"
 	urlSignTTL          = 5 * time.Minute
-	urlSignMaxBatch     = 64
 	urlSignMaxURLLen    = 4096
-	urlSignMaxBody      = 64 << 10
 	urlSignCacheFor     = 15 * time.Second
 	signedNoStoreHeader = httpauth.SignedNoStoreHeader
 	wsAuthSubprotocol   = httpauth.WSAuthSubprotocol
@@ -382,57 +380,4 @@ func (h *Hub) verifySignedURL(r *http.Request) (principal, bool, error) {
 		p.ExpiresAt = time.Unix(claims.CE, 0).UTC()
 	}
 	return p, true, nil
-}
-
-type urlSignRequest struct {
-	URLs []string `json:"urls"`
-}
-
-type urlSignResponse struct {
-	URLs      []string  `json:"urls"`
-	ExpiresAt time.Time `json:"expires_at"`
-}
-
-func (h *Hub) handleURLSign(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	if signedURLOf(r.Context()) {
-		writeErrCode(w, http.StatusForbidden, "signed_url_cannot_resign", errors.New("a signed URL cannot mint new signed URLs"))
-		return
-	}
-	p := principalOf(r.Context())
-	if p.PairHash != "" || (p.Role != roleFull && p.Role != roleReadOnly && p.Role != roleScoped && p.Role != roleAnswer) {
-		writeErrCode(w, http.StatusForbidden, "forbidden", errURLSignForbidden)
-		return
-	}
-	var req urlSignRequest
-	if err := decodeJSONBody(w, r, &req, urlSignMaxBody); err != nil {
-		writeBodyErr(w, err, err)
-		return
-	}
-	if len(req.URLs) == 0 || len(req.URLs) > urlSignMaxBatch {
-		writeErrCode(w, http.StatusBadRequest, "bad_request", errors.New("urls must contain between 1 and 64 entries"))
-		return
-	}
-	now := time.Now().UTC()
-	out := make([]string, len(req.URLs))
-	var minExp time.Time
-	for i, raw := range req.URLs {
-		signed, exp, err := h.signURLForPrincipal(p, requestClientOf(r.Context()), raw, now)
-		if err != nil {
-			if errors.Is(err, errURLSignForbidden) {
-				writeErrCode(w, http.StatusForbidden, "forbidden", err)
-			} else {
-				writeErrCode(w, http.StatusBadRequest, "bad_request", err)
-			}
-			return
-		}
-		out[i] = signed
-		if minExp.IsZero() || exp.Before(minExp) {
-			minExp = exp
-		}
-	}
-	writeJSON(w, urlSignResponse{
-		URLs:      out,
-		ExpiresAt: minExp.UTC().Truncate(time.Second),
-	})
 }

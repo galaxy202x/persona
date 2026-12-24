@@ -12,6 +12,7 @@ import { stampedHeaders, useChosenManager } from "../lib/manager-choice";
 import { useRoster } from "../lib/managers";
 import { href, navigate, onLinkClick, type Route } from "../lib/router";
 import { getState, hubHas, useStore } from "../lib/store";
+import { taskInConversation } from "../lib/task-cards";
 import { isPreHandlerRouteAbsent } from "../lib/task-twin";
 import { calendarRange, parseDayKey, weekStartDay } from "../lib/todo-calendar";
 import { taskSummaryToTodo } from "../lib/todo-domain-wire";
@@ -133,8 +134,8 @@ function useTodoLinkRows({ route, manager, relatedRead }: { route: TasksRoute | 
       ? taskConversationFilterEnabled(getState().features, entry?.online, entry?.tasks_conversation_filter_v1) && contracts !== false
       : contracts === true;
     const filterRows = (rows: Todo[], serverConversationFilter: boolean) => rows.filter((row) => {
-      if (conversation && !serverConversationFilter && row.origin !== conversation && row.conversation_id !== conversation &&
-          row.supervision?.supervisor !== conversation) return false;
+      if (conversation && !serverConversationFilter && !taskInConversation(row, conversation) &&
+          row.conversation_id !== conversation) return false;
       return !direction || (row.effective_direction_id || row.direction_id) === direction;
     });
     if (core) {

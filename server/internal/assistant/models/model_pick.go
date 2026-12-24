@@ -438,7 +438,10 @@ func (s *Component) relayDefaultModel(ctx context.Context, machine, sid, purpose
 // A dedicated supervision binding may never fail open onto the previous process.
 func (s *Component) applyRelayDefault(ctx context.Context, machine, sid string, def *Default, params map[string]any, dedicated bool) error {
 	c, known := s.host.Session(ctx, machine, sid)
-	if !known && !dedicated {
+	if !known {
+		if dedicated {
+			return errors.New("supervision conversation is unavailable")
+		}
 		return nil
 	}
 	b, err := def.resolve(ctx)
@@ -452,18 +455,30 @@ func (s *Component) applyRelayDefault(ctx context.Context, machine, sid string, 
 		}
 	}
 	target, ok := strings.CutPrefix(b.Provider, "launcher.")
-	compatible := known && ok && target != "" && !proto.IsExternalLauncher(target) && !proto.IsExternalLauncher(c.Launcher)
+	compatible := ok && target != "" && !proto.IsExternalLauncher(target) && !proto.IsExternalLauncher(c.Launcher)
 	if c.SourceKind == proto.SourceRuntime {
 		compatible = compatible && c.Launcher == target && (b.Model != "" || b.Effort != "")
-	} else {
-		compatible = compatible && s.OtherKindPick(ctx, machine, sid, target) == nil && !s.defaultLeaves(ctx, machine, c.Launcher, target) &&
-			(def.id != PurposeMain && !dedicated || s.host.LogicalAdapterPick(ctx, machine, c, target) == nil)
+	} else if compatible {
+		err = s.OtherKindPick(ctx, machine, sid, target)
+		compatible = err == nil && !s.defaultLeaves(ctx, machine, c.Launcher, target)
+		if compatible && (def.id == PurposeMain || dedicated) {
+			err = s.host.LogicalAdapterPick(ctx, machine, c, target)
+			compatible = err == nil
+		}
 	}
 	if !compatible {
-		if dedicated {
-			return errors.New("supervision model is incompatible with this conversation")
+		if !dedicated {
+			return nil
 		}
-		return nil
+		// A failed launcher lookup is not evidence that the owner chose the wrong model.
+		if err != nil {
+			var other *LauncherOtherKind
+			var refusal interface{ RefusalCode() string }
+			if !errors.As(err, &other) && !(errors.As(err, &refusal) && refusal.RefusalCode() == "explicit_switch_required") {
+				return err
+			}
+		}
+		return &rpc.Error{Code: assistantwire.CodeSupervisionModelIncompatible, Message: "supervision model is incompatible with this conversation"}
 	}
 	p := maps.Clone(params)
 	if err := PreservePermissionMode(p, func() error { return def.Apply(ctx, p) }); err != nil {
