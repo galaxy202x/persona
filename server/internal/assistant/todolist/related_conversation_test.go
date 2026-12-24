@@ -55,3 +55,41 @@ func TestRelatedConversationIDs(t *testing.T) {
 		t.Fatalf("RelatedConversationIDs empty sid = %+v, want empty", empty)
 	}
 }
+
+func TestRelatedConversationIDsOrdinaryChatSameDirectionSubtask(t *testing.T) {
+	type row struct {
+		id, origin, convID, supervisor, directionID, effectiveDirectionID, partOf string
+	}
+	fields := func(r row) (string, string, string, string, string, string, string) {
+		return r.id, r.origin, r.convID, r.supervisor, r.directionID, r.effectiveDirectionID, r.partOf
+	}
+	rows := []row{
+		{id: "p_chat_dir_a", convID: "conv_c", effectiveDirectionID: "dir_a"},
+		{id: "c_same_dir_a", partOf: "p_chat_dir_a", effectiveDirectionID: "dir_a"},
+		{id: "c_no_dir", partOf: "p_chat_dir_a"},
+		{id: "c_cross_dir_b", partOf: "p_chat_dir_a", effectiveDirectionID: "dir_b"},
+		{id: "t_dir_b_marker", effectiveDirectionID: "dir_b"},
+		{id: "p_origin_dir_b_moved_a", origin: "dir_b", effectiveDirectionID: "dir_a"},
+		{id: "c_moved_a_child", partOf: "p_origin_dir_b_moved_a", effectiveDirectionID: "dir_a"},
+	}
+
+	gotChat := RelatedConversationIDs(rows, "conv_c", fields)
+	for _, want := range []string{"p_chat_dir_a", "c_same_dir_a", "c_no_dir"} {
+		if !gotChat[want] {
+			t.Fatalf("ordinary chat query missing %s: %+v", want, gotChat)
+		}
+	}
+	if gotChat["c_cross_dir_b"] {
+		t.Fatalf("ordinary chat query leaked cross-direction child: %+v", gotChat)
+	}
+
+	gotDirB := RelatedConversationIDs(rows, "dir_b", fields)
+	for _, want := range []string{"c_cross_dir_b", "t_dir_b_marker", "p_origin_dir_b_moved_a"} {
+		if !gotDirB[want] {
+			t.Fatalf("direction query missing %s: %+v", want, gotDirB)
+		}
+	}
+	if gotDirB["c_moved_a_child"] {
+		t.Fatalf("direction query leaked child belonging to dir_a via parent origin: %+v", gotDirB)
+	}
+}

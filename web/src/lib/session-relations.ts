@@ -161,20 +161,30 @@ function resolveDownwardDerived(
   if (!current.assistant) {
     return { derivedTodos: [], derivedTotal: 0, derivedActiveCount: 0, derivedRecentAndActive: [], derivedOlder: [] };
   }
+  const todoDirection = (td: Todo): string => td.effective_direction_id?.trim() || td.direction_id?.trim() || "";
   const directOwned = todos.filter(
     (td) => td.origin === current.session_id || td.conversation_id === current.session_id ||
       td.supervision?.supervisor === current.session_id || scopedTaskIds?.has(td.id),
   );
-  const directOwnedIds = new Set(directOwned.map((td) => td.id));
+  const directOwnedById = new Map(directOwned.map((td) => [td.id, td]));
+  const currentIsDirection = todos.some(
+    (td) => td.effective_direction_id?.trim() === current.session_id || td.direction_id?.trim() === current.session_id,
+  );
   const parentIdsFromDirect = new Set(
     directOwned.map((td) => td.part_of?.trim()).filter((id): id is string => Boolean(id)),
   );
-  const ownedTodos = todos.filter(
-    (td) =>
-      directOwnedIds.has(td.id) ||
-      (td.part_of && directOwnedIds.has(td.part_of)) ||
-      (parentIdsFromDirect.has(td.id) && resolveTodoOriginSid(td, todos) === current.session_id),
-  );
+  const ownedTodos = todos.filter((td) => {
+    if (directOwnedById.has(td.id)) return true;
+    const parentId = td.part_of?.trim();
+    const parent = parentId ? directOwnedById.get(parentId) : undefined;
+    if (parent) {
+      const childDir = todoDirection(td);
+      if (!childDir || childDir === current.session_id || (!currentIsDirection && childDir === todoDirection(parent))) {
+        return true;
+      }
+    }
+    return parentIdsFromDirect.has(td.id) && resolveTodoOriginSid(td, todos) === current.session_id;
+  });
   const ownedTodoIds = new Set(ownedTodos.map((td) => td.id));
   const ownedTodoTitleById = new Map(ownedTodos.map((td) => [td.id, td.title]));
   const derivedMap = new Map<string, Session>();

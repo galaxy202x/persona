@@ -2884,7 +2884,13 @@ function publishTodoCache(patch: Partial<State>) {
 
 function directConversationIds(todo: Todo): Set<string> {
   const ids = new Set<string>();
-  for (const value of [todo.origin, todo.conversation_id, todo.supervision?.supervisor]) {
+  for (const value of [
+    todo.origin,
+    todo.conversation_id,
+    todo.supervision?.supervisor,
+    todo.effective_direction_id,
+    todo.direction_id,
+  ]) {
     const id = value?.trim();
     if (id) ids.add(id);
   }
