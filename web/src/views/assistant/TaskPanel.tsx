@@ -223,7 +223,7 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
   const shown = target && (sessions[target.mid] ?? []).find((x) => x.session_id === target.sid);
   // The chat header prepends the usage-limit line of the agent it shows, so the status word is not said twice.
   const ask = openAsk(todo);
-  const hasDecisionAction = Boolean(
+  const hasStepAction = Boolean(
     !todo.done_at
     && !isCancelled(todo)
     && !deferred
@@ -265,12 +265,12 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
       onSelect: () => openPanel({ kind: "task", todo: todoId, ...(owner ? { manager: owner } : {}), agent: { mid: a.machine_id, sid: a.session_id } }, { replace: true }) };
   });
   // Decisions opened in the task panel use the same complete, round-bound action as the tray (without tray-only deferral).
-  const decisionAction = hasDecisionAction ? (
+  const stepAction = hasStepAction ? (
     <div className="p-2.5">
       <NeedsYouBody item={{ kind: "task", key: todo.id, todo, status: st.status, asks: [], countsOpen: true }} nested />
     </div>
   ) : null;
-  const askRow = (place: string) => decisionAction ? <div className={place}>{decisionAction}</div> : ask && <TodoAskLine todo={todo} className={cx(place, "px-3 py-2.5")} />;
+  const askRow = (place: string) => stepAction ? <div className={place}>{stepAction}</div> : ask && <TodoAskLine todo={todo} className={cx(place, "px-3 py-2.5")} />;
   const boxed = "rounded-card bg-inset shadow-hairline";
   const workspace = planned?.workspace && <TaskWorkspaceLine task={planned} compact={compactReport} />;
   const detailsButton = boardPlacement.showOpenDetail && (
