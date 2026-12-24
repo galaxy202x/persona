@@ -15,6 +15,7 @@ import { sameManager } from "../../lib/manager-choice";
 import { href, navigate, onLinkClick, type Route } from "../../lib/router";
 import { useStore } from "../../lib/store";
 import { reportText } from "../../lib/supervision-more";
+import { taskInConversation } from "../../lib/task-cards";
 import type { TaskSummary } from "../../lib/task-core-wire";
 import { isClosedForHistory, mostUrgentAgent, todoRank, type Todo, type TodoStatus } from "../../lib/todos";
 import { TODO_LIST_SECTIONS } from "../../lib/todo-view-wire";
@@ -216,7 +217,7 @@ function useLiveRows(read: readonly Todo[], conversation: string, direction: str
       if (corePhase(todo) !== undefined) continue;
       if (direction && (todo.effective_direction_id || todo.direction_id) !== direction) continue;
       // the same ties TodoLinkList keeps for a hub without the related read
-      if (todo.origin === conversation || todo.conversation_id === conversation || todo.supervision?.supervisor === conversation) rows.push(todo);
+      if (taskInConversation(todo, conversation) || todo.conversation_id === conversation) rows.push(todo);
     }
     return rows;
   }, [read, todos, gone, conversation, direction, manager]);

@@ -32,7 +32,7 @@ fun trayDrafts(inbox: List<AssistantInboxDraft>, feed: List<FeedItem>): List<Tra
 
 /** The sessions of [conversation]'s open tasks' Agents, in [conversation]'s group: their cards are its tray's too. */
 fun conversationTaskKeys(todos: List<Todo>, conversation: SessionKey): Set<SessionKey> =
-    todos.filter { it.origin == conversation.sessionId && it.doneAt == null }
+    todos.filter { it.belongsToConversation(conversation.sessionId, everyTodo = false) && it.doneAt == null }
         .flatMap { t -> t.activeAgents.map { GroupKeys.key(SessionKey(it.machineId, it.sessionId), GroupKeys.namespaceOf(conversation.machineId)) } }
         .toSet()
 

@@ -7,6 +7,7 @@ import {
 import { noteItemManager, sameManager, stampedHeaders } from "../../lib/manager-choice";
 import { currentRoster } from "../../lib/managers";
 import { getState, setClosedHistoryLoading, updateTodoCache, type State } from "../../lib/store";
+import { taskInConversation } from "../../lib/task-cards";
 import { isClosedForHistory, type Todo } from "../../lib/todos";
 import {
   taskDomainBackboneEnabled,
@@ -85,8 +86,7 @@ function isConversationFilterUnavailable(error: unknown): boolean {
 
 /** The row itself names the queried conversation; used for legacy reads whose filter an N-1 server may ignore. */
 function namesConversation(todo: Todo, conversationId: string): boolean {
-  return todo.origin === conversationId || todo.conversation_id === conversationId ||
-    todo.supervision?.supervisor === conversationId;
+  return taskInConversation(todo, conversationId) || todo.conversation_id === conversationId;
 }
 
 /** IDs a legacy scoped answer proves without trusting that the server applied `related_conversation_id`. */

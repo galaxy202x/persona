@@ -407,9 +407,9 @@ final class TasksStore {
         return (earlierFeeds[conversation] ?? []) + current
     }
 
-    /// The tasks the conversation opened, newest first.
+    /// The tasks belonging to the conversation (by origin, current supervisor, or direction), newest first.
     func tasks(of conversation: String) -> [TodoItem] {
-        todos.values.filter { $0.origin == conversation }
+        todos.values.filter { AssistantEntries.belongsToConversation($0, conversation: conversation, everyTodo: false) }
             .sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }
     }
 

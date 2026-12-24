@@ -243,7 +243,7 @@ private fun Todo.entryRank(status: TriageStatus): Int {
 }
 
 /** Whether [this] belongs in [conversation]'s tray: its origin, its current supervisor, or its direction. */
-internal fun Todo.belongsToConversation(conversation: String, everyTodo: Boolean = false): Boolean {
+fun Todo.belongsToConversation(conversation: String, everyTodo: Boolean = false): Boolean {
     if (everyTodo) return true
     if (conversation.isEmpty()) return false
     return origin == conversation ||

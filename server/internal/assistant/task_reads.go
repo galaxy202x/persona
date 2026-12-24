@@ -57,12 +57,12 @@ func (s *Service) readTaskListProjection(ctx context.Context, cfg Settings) ([]l
 	return tasks, p, nil
 }
 
-func taskConversationFields(row listedTodo) (string, string, string, string, string, string) {
+func taskConversationFields(row listedTodo) (string, string, string, string, string, string, string) {
 	supervisor := ""
 	if row.Supervision != nil {
 		supervisor = row.Supervision.Supervisor
 	}
-	return row.ID, row.Origin, row.ConversationID, supervisor, row.DirectionID, row.PartOf
+	return row.ID, row.Origin, row.ConversationID, supervisor, row.DirectionID, row.EffectiveDirectionID, row.PartOf
 }
 
 func (s *Service) readTaskList(w http.ResponseWriter, r *http.Request) {

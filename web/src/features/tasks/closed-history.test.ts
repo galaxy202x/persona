@@ -377,6 +377,20 @@ describe("conversation-scoped history: Core /tasks filter (#34745)", () => {
     expect(scopedTaskIdsForConversation(conv)?.has(legacyRow.id)).toBe(false);
   });
 
+  it("records legacy closed rows attributed via effective_direction_id or direction_id", async () => {
+    rosterWith(false);
+    const effDirRow = { ...legacyRow, id: "legacy_eff_dir", origin: "main", effective_direction_id: conv };
+    const explicitDirRow = { ...legacyRow, id: "legacy_explicit_dir", origin: "main", direction_id: conv };
+    const otherDirRow = { ...legacyRow, id: "legacy_other_dir", origin: "main", effective_direction_id: "conv_other" };
+    api.mockResolvedValueOnce({ todos: [effDirRow, explicitDirRow, otherDirRow], has_more: false });
+
+    await loadConversationHistoryPage({ conversationId: conv, manager: "work" });
+
+    expect(scopedTaskIdsForConversation(conv)?.has("legacy_eff_dir")).toBe(true);
+    expect(scopedTaskIdsForConversation(conv)?.has("legacy_explicit_dir")).toBe(true);
+    expect(scopedTaskIdsForConversation(conv)?.has("legacy_other_dir")).toBe(false);
+  });
+
   it("drops only the removed direct conversation when a cached row explicitly moves or clears a task", () => {
     updateTodoCache(() => ({
       todos: [
