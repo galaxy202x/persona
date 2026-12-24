@@ -137,6 +137,11 @@ type Facts struct {
 	// CanWaitSLADisabled disables automatic aging of can_wait decisions into active needs_you.
 	CanWaitSLAHours    int  `json:"-"`
 	CanWaitSLADisabled bool `json:"-"`
+	// Deterministic server-side close blockers for an open to-do, matching PATCH {done: true}.
+	OutsideDecisionPending      bool `json:"-"`
+	InvestigationReviewRequired bool `json:"-"`
+	InvestigationFindingsOpen   bool `json:"-"`
+	InvestigationHandoffOpen    bool `json:"-"`
 }
 
 func (f *Facts) stepWithSLA(index int) *Facts {

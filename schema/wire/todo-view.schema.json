@@ -286,6 +286,22 @@
         }
       }
     },
+    "TodoCloseGuardCode": {
+      "description": "Server guard blocking completion of an open to-do. Open: a newer hub may send other values.",
+      "type": "string",
+      "enum": ["outside_decision_pending", "investigation_review_required", "investigation_findings_open", "investigation_handoff_open"]
+    },
+    "TodoCloseGuard": {
+      "description": "A server guard blocking completion of an open to-do; absent when completion is allowed or closed.",
+      "type": "object",
+      "required": ["code"],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/TodoCloseGuardCode",
+          "description": "Machine-readable reason code matching the server close guard."
+        }
+      }
+    },
     "TodoSummary": {
       "description": "The view of a to-do: the row's `view` on GET /api/v1/todos and GET /api/v1/todos/{id}. The manager works it out from the to-do, its runs' sessions, its asks and the time, so every client draws the same row without rules of its own (proposal 6.1, 6.3). A row without it comes from an older manager and is drawn as before; so is a row whose section or reason the client does not know.",
       "type": "object",
@@ -334,6 +350,10 @@
         "steps": {
           "$ref": "#/$defs/TodoStepCount",
           "description": "Its steps; absent when it has none."
+        },
+        "close_guard": {
+          "$ref": "#/$defs/TodoCloseGuard",
+          "description": "Server close blocker; absent when completion is allowed or the to-do is closed."
         }
       }
     },

@@ -585,6 +585,28 @@ data class OwnerAsk(
 )
 
 /**
+ * Server guard blocking completion of an open to-do. Open: a newer hub may send other values.
+ */
+object TodoCloseGuardCode {
+    const val OUTSIDE_DECISION_PENDING = "outside_decision_pending"
+    const val INVESTIGATION_REVIEW_REQUIRED = "investigation_review_required"
+    const val INVESTIGATION_FINDINGS_OPEN = "investigation_findings_open"
+    const val INVESTIGATION_HANDOFF_OPEN = "investigation_handoff_open"
+    val ALL = listOf("outside_decision_pending", "investigation_review_required", "investigation_findings_open", "investigation_handoff_open")
+}
+
+/**
+ * A server guard blocking completion of an open to-do; absent when completion is allowed or closed.
+ */
+@Serializable
+data class TodoCloseGuard(
+    /**
+     * Machine-readable reason code matching the server close guard.
+     */
+    val code: String = "",
+)
+
+/**
  * The view of a to-do: the row's `view` on GET /api/v1/todos and GET /api/v1/todos/{id}. The manager works it out
  * from the to-do, its runs' sessions, its asks and the time, so every client draws the same row without rules of its
  * own (proposal 6.1, 6.3). A row without it comes from an older manager and is drawn as before; so is a row whose
@@ -634,6 +656,10 @@ data class TodoSummary(
      * Its steps; absent when it has none.
      */
     val steps: TodoStepCount? = null,
+    /**
+     * Server close blocker; absent when completion is allowed or the to-do is closed.
+     */
+    @SerialName("close_guard") val closeGuard: TodoCloseGuard? = null,
 )
 
 /**

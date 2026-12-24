@@ -109,3 +109,49 @@ func TestInvestigationHandoffBareCompletionBlocked(t *testing.T) {
 		})
 	}
 }
+
+func TestInvestigationHandoffCancelBlockedAndViewSurfacesCloseGuard(t *testing.T) {
+	for _, path := range []string{"/api/v1/todos/todo_receiver/cancel", "/api/v1/tasks/todo_receiver/cancel"} {
+		t.Run(path, func(t *testing.T) {
+			fx := handoffAcceptanceFixture(t, false)
+			code, body := fx.httpJSON(http.MethodPost, path, map[string]any{"reason": "No owner decision"})
+			var response struct {
+				Code  string `json:"code"`
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(body, &response); err != nil {
+				t.Fatal(err)
+			}
+			if code != http.StatusConflict || response.Code != "outside_decision_pending" || !strings.Contains(response.Error, "Complete or reassign the investigation finding") {
+				t.Fatalf("cancel bypassed handoff guard: %d %s", code, body)
+			}
+			row, err := fx.store.GetTodo(t.Context(), "todo_receiver")
+			if err != nil || row.DoneAt != nil {
+				t.Fatalf("blocked cancel mutated receiver: %+v, %v", row, err)
+			}
+		})
+	}
+
+	t.Run("view_surfaces_close_guard", func(t *testing.T) {
+		fx := handoffAcceptanceFixture(t, false)
+		code, body := fx.httpJSON(http.MethodGet, "/api/v1/todos/todo_receiver", nil)
+		if code != http.StatusOK {
+			t.Fatalf("GET todo_receiver: %d %s", code, body)
+		}
+		var detail struct {
+			Todo struct {
+				View *struct {
+					CloseGuard *struct {
+						Code string `json:"code"`
+					} `json:"close_guard"`
+				} `json:"view"`
+			} `json:"todo"`
+		}
+		if err := json.Unmarshal(body, &detail); err != nil {
+			t.Fatal(err)
+		}
+		if detail.Todo.View == nil || detail.Todo.View.CloseGuard == nil || detail.Todo.View.CloseGuard.Code != "investigation_handoff_open" {
+			t.Fatalf("expected investigation_handoff_open close_guard in view, got %s", body)
+		}
+	})
+}

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/lifecycleapi"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -33,10 +34,7 @@ func askOwnerToStop(t *testing.T, s *Service, id, recommend string) *acceptAsk {
 }
 
 func TestInvestigationOwnerCancellationRecordsSourceAndClosesFollowUp(t *testing.T) {
-	for _, scenario := range []string{
-		"recommended", "alternative", "both abandoned", "completed", "ongoing", "unauthorized",
-		"superseded", "reopened", "pending", "reopened_open", "superseded_open",
-	} {
+	for _, scenario := range []string{"recommended", "alternative", "both abandoned", "completed", "ongoing", "unauthorized", "superseded", "reopened", "pending", "reopened_open", "superseded_open"} {
 		t.Run(scenario, func(t *testing.T) { testOwnerCancellation(t, scenario) })
 	}
 }
@@ -55,10 +53,7 @@ func testOwnerCancellation(t *testing.T, scenario string) {
 	}
 	_, err := confirmTestFindings(s, parent.ID, report.Version, binding)
 	requireSupervisionOK(t, err)
-	recommend := "Stop work"
-	if scenario == "alternative" {
-		recommend = "Continue"
-	}
+	recommend := cond(scenario == "alternative", "Continue", "Stop work")
 	ask := askOwnerToStop(t, s, receiver.ID, recommend)
 	rec := postAcceptFindingDrop(s, receiver, ask, "Stop work", recommend == "Continue")
 	failSupervisionIf(t, rec.Code != 200, "owner answer: %d %s", rec.Code, rec.Body.String())
@@ -77,9 +72,7 @@ func testOwnerCancellation(t *testing.T, scenario string) {
 	if _, err := reviewErr(s, receiver.ID, map[string]any{"verdict": reviewCancelled, "note": "Stop work"}); err == nil {
 		t.Fatal("a note alone bypassed the finding guard")
 	}
-	cancel := func(id, decision string) {
-		reviewTask(t, s, id, map[string]any{"verdict": reviewCancelled, "owner_cancel_decision_id": decision, "note": "Stop work"})
-	}
+	cancel := func(id, decision string) { reviewTask(t, s, id, map[string]any{"verdict": reviewCancelled, "owner_cancel_decision_id": decision, "note": "Stop work"}) }
 	pending := scenario == "pending" || scenario == "superseded_open"
 	if pending {
 		requireSupervisionOK(t, s.recordFollowUpAbandonment(ctx, "conv1", receiver, d.ID))
@@ -105,7 +98,14 @@ func testOwnerCancellation(t *testing.T, scenario string) {
 	raw, _ := json.Marshal(map[string]any{"id": receiver.ID})
 	out, err := s.toolTodoGet(ctx, "", "conv1", raw)
 	failSupervisionIf(t, err != nil || !strings.Contains(out, "owner_abandoned_follow_ups") || !strings.Contains(out, d.ID) || !strings.Contains(out, parent.ID), "binding/decision not readable: %s %v", out, err)
-
+	forceCancel := func(id, reason string) {
+		if _, err := s.cancelTodo(ctx, id, reason, nil); lifecycleapi.InvestigationGuardKey(err) != "assistant-tasks.investigation_handoff_open" || todoNow(s, id).DoneAt != nil {
+			t.Fatalf("cancelTodo bypassed investigation_handoff_open: %v", err)
+		}
+		row, err := st.CancelTodo(ctx, id, reason, nil, time.Now().UTC())
+		requireSupervisionOK(t, err)
+		s.setTodoRow(id, *row, nil)
+	}
 	switch scenario {
 	case "both abandoned":
 		card := askOwnerToStop(t, s, other.ID, "Stop work")
@@ -117,17 +117,14 @@ func testOwnerCancellation(t *testing.T, scenario string) {
 	case "completed":
 		reviewTask(t, s, other.ID, map[string]any{"verdict": reviewAccepted})
 	case "unauthorized":
-		_, err = s.cancelTodo(ctx, other.ID, "No owner decision", nil)
-		requireSupervisionOK(t, err)
+		forceCancel(other.ID, "No owner decision")
 	case "reopened", "reopened_open":
 		requireSupervisionOK(t, s.reopenTodo(ctx, receiver.ID))
 		if scenario == "reopened" {
-			_, err = s.cancelTodo(ctx, receiver.ID, "No new decision", nil)
-			requireSupervisionOK(t, err)
+			forceCancel(receiver.ID, "No new decision")
 		}
 	case "superseded", "superseded_open":
-		_, err = st.InsertTodoDecision(ctx, db.TodoDecisionRow{ID: "replacement", TodoID: receiver.ID, Question: d.Question,
-			Choice: "Continue", Source: db.DecisionManual, SupersedesID: d.ID, CreatedAt: time.Now()})
+		_, err = st.InsertTodoDecision(ctx, db.TodoDecisionRow{ID: "replacement", TodoID: receiver.ID, Question: d.Question, Choice: "Continue", Source: db.DecisionManual, SupersedesID: d.ID, CreatedAt: time.Now()})
 		requireSupervisionOK(t, err)
 	}
 	currentParent := todoNow(s, parent.ID)

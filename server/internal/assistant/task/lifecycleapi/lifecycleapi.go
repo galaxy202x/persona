@@ -518,6 +518,47 @@ func WriteCloseBlocked(w http.ResponseWriter, code, message string, blockers []a
 	})
 }
 
+// InvestigationGuardKey returns the i18n message key when err is an investigation closeout or handoff guard error.
+func InvestigationGuardKey(err error) string {
+	var message *i18n.Message
+	if errors.As(err, &message) && strings.HasPrefix(message.Key, "assistant-tasks.investigation_") {
+		return message.Key
+	}
+	return ""
+}
+
+// IsInvestigationGuardError reports whether err is an investigation closeout or handoff guard error.
+func IsInvestigationGuardError(err error) bool { return InvestigationGuardKey(err) != "" }
+
+// IsInvestigationReviewRequiredError reports whether err requires supervisor review of investigation findings.
+func IsInvestigationReviewRequiredError(err error) bool {
+	k := InvestigationGuardKey(err)
+	return k == "assistant-tasks.investigation_review_required_by_supervisor" || k == "assistant-tasks.investigation_review_required"
+}
+
+// EvictCapped prunes expired entries and oldest entries until len(m) < limit.
+func EvictCapped[K comparable, V any](m map[K]V, limit int, expired func(V) bool, older func(a, b V) bool) {
+	if len(m) < limit {
+		return
+	}
+	for k, v := range m {
+		if expired(v) {
+			delete(m, k)
+		}
+	}
+	for len(m) >= limit {
+		var oldestK K
+		var oldestV V
+		first := true
+		for k, v := range m {
+			if first || older(v, oldestV) {
+				oldestK, oldestV, first = k, v, false
+			}
+		}
+		delete(m, oldestK)
+	}
+}
+
 // WriteCancelError maps cancellation errors to HTTP responses consistently across /todos and /tasks routes.
 func WriteCancelError(w http.ResponseWriter, r *http.Request, err error) {
 	if WriteVersionConflict(w, err) {
@@ -530,6 +571,8 @@ func WriteCancelError(w http.ResponseWriter, r *http.Request, err error) {
 		apierr.Write(w, http.StatusBadRequest, err)
 	case errors.Is(err, db.ErrConcernUnreported):
 		apierr.Write(w, http.StatusConflict, err)
+	case IsInvestigationGuardError(err):
+		apierr.WriteCode(w, http.StatusConflict, "outside_decision_pending", err)
 	case errors.Is(err, db.ErrTodoWorkspaceReclaiming):
 		apierr.WriteCode(w, http.StatusConflict, "todo_workspace_reclaiming", i18n.Err("http-status.conflict"))
 	case errors.Is(err, db.ErrTodoStateConflict):

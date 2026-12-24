@@ -6,20 +6,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/nwverse/persona/server/internal/assistant/closeoutgate"
-	"github.com/nwverse/persona/server/internal/assistant/matter/gate"
-	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
-	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
-	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/proto"
 	"maps"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/aisearch"
+	"github.com/nwverse/persona/server/internal/assistant/closeoutgate"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
+	"github.com/nwverse/persona/server/internal/assistant/matter/gate"
+	"github.com/nwverse/persona/server/internal/assistant/task/lifecycleapi"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
+	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 const (
@@ -497,6 +499,9 @@ func (s *Service) investigationDecisionMatches(ctx context.Context, parent Todo,
 	if ask.AcceptedAt.IsZero() || st == nil {
 		return false
 	}
+	if projection.IsNoIO(ctx) {
+		return true
+	}
 	decisions, err := st.ListTodoDecisions(ctx, target.ID, false)
 	return err == nil && slices.ContainsFunc(decisions, func(d db.TodoDecisionRow) bool {
 		return (d.Question == f.Next || ask.Headline == f.Next && d.Question == ask.Reason) &&
@@ -522,6 +527,9 @@ func (s *Service) findingDoneCovered(parent Todo, v *Supervision, next string) b
 }
 func (s *Service) investigationDropRecorded(ctx context.Context, id string, f recordedFinding) bool {
 	if st := s.todoDB(); st != nil {
+		if projection.IsNoIO(ctx) {
+			return true
+		}
 		if decisions, err := st.ListTodoDecisions(ctx, id, false); err == nil {
 			return slices.ContainsFunc(decisions, func(d db.TodoDecisionRow) bool {
 				return taskapp.OwnerFindingDrop(d, f.Disposition.Drop, f.ID, f.ReportedAt)
@@ -689,6 +697,9 @@ func (s *Service) findingCloseoutFacts(ctx context.Context, t Todo, v *Supervisi
 
 // investigationSupervisorName uses the ledger's supervisor and keeps the main chat label localizable by the caller.
 func (s *Service) investigationSupervisorName(ctx context.Context, v *Supervision) any {
+	if projection.IsNoIO(ctx) {
+		return nil
+	}
 	id := v.Supervisor
 	if id == "" || strings.Contains(id, "/") { // task-leader Agent references do not identify Assistant chats
 		return nil
@@ -1054,27 +1065,58 @@ func (s *Service) investigationCloseError(ctx context.Context, t Todo) error {
 	checked, gone := s.probeConfirmedStaleWorkers(ctx, t)
 	return s.investigationCloseErrorWithProbe(ctx, t, checked, gone)
 }
+func currentAcceptedReviewChecks(t Todo) []ReviewCheck {
+	if v := t.Supervision; v != nil && len(v.Reviews) > 0 {
+		r := v.Reviews[len(v.Reviews)-1]
+		return roundbind.CurrentAcceptedReviewChecks(v.State, t.ReopenedAt, v.ResumedAt, v.DoneWhen, v.Criteria, r.At, r.Verdict == reviewAccepted && r.By == "" && !r.Cannot, r.Checks)
+	}
+	return nil
+}
 func (s *Service) investigationCloseErrorWithProbe(ctx context.Context, t Todo, checked []TodoAgent, workersGone bool) error {
 	if err := s.investigationTransitionErrorWithProbe(ctx, t, t.Supervision, nil, checked, workersGone); err != nil {
 		return err
 	}
-	var checks []ReviewCheck
-	if v := t.Supervision; v != nil && len(v.Reviews) > 0 {
-		r := v.Reviews[len(v.Reviews)-1]
-		checks = roundbind.CurrentAcceptedReviewChecks(v.State, t.ReopenedAt, v.ResumedAt, v.DoneWhen, v.Criteria, r.At, r.Verdict == reviewAccepted && r.By == "" && !r.Cannot, r.Checks)
+	return s.receivedFindingsCloseError(t, currentAcceptedReviewChecks(t))
+}
+func (s *Service) receivedFindingTargets() map[string]bool {
+	s.todos.mu.RLock()
+	defer s.todos.mu.RUnlock()
+	targets := map[string]bool{}
+	for _, t := range s.todos.todos {
+		if t != nil && t.Supervision != nil && t.Supervision.Investigation != nil {
+			for _, f := range t.Supervision.Investigation.Items {
+				for _, id := range f.Disposition.followUpIDs() {
+					targets[id] = true
+				}
+			}
+		}
 	}
-	return s.receivedFindingsCloseError(t, checks)
+	return targets
 }
-func isInvestigationGuardError(err error) bool {
-	var message *i18n.Message
-	return errors.As(err, &message) && strings.HasPrefix(message.Key, "assistant-tasks.investigation_")
+func (s *Service) markCloseBlockers(f *projection.Facts, t Todo, runs todoRunInputs, received map[string]bool) {
+	if t.DoneAt != nil {
+		return
+	}
+	if s.outsideBackingPending(t.ID) {
+		f.OutsideDecisionPending = true
+		return
+	}
+	ctx := projection.WithNoIO(context.Background())
+	if v := t.Supervision; v != nil && !v.Investigation.unreportedEmpty() {
+		gone := projection.StaleWorkersStopped(f.Agents, runs.sessions, runs.failed, switchStopped)
+		if err := s.investigationTransitionErrorWithProbe(ctx, t, v, nil, activeTodoAgents(t), gone); err != nil {
+			f.MarkInvestigationCloseGuard(lifecycleapi.InvestigationGuardKey(err))
+			return
+		}
+	}
+	if received[t.ID] {
+		if err := s.receivedFindingsCloseError(t, currentAcceptedReviewChecks(t)); err != nil {
+			f.MarkInvestigationCloseGuard(lifecycleapi.InvestigationGuardKey(err))
+		}
+	}
 }
-func isInvestigationReviewRequiredError(err error) bool {
-	var message *i18n.Message
-	return errors.As(err, &message) &&
-		(message.Key == "assistant-tasks.investigation_review_required_by_supervisor" ||
-			message.Key == "assistant-tasks.investigation_review_required")
-}
+func isInvestigationGuardError(err error) bool { return lifecycleapi.IsInvestigationGuardError(err) }
+func isInvestigationReviewRequiredError(err error) bool { return lifecycleapi.IsInvestigationReviewRequiredError(err) }
 
 const (
 	investigationReviewWakeCooldown = 10 * time.Minute
@@ -1133,22 +1175,10 @@ func (s *Service) notifySupervisorInvestigationReviewBlocked(ctx context.Context
 		b.mu.Unlock()
 		return
 	}
-	if !exists && len(b.investigationWakes) >= maxInvestigationWakes {
-		for id, rec := range b.investigationWakes {
-			if now.Sub(rec.at) >= investigationReviewWakeCooldown {
-				delete(b.investigationWakes, id)
-			}
-		}
-		for len(b.investigationWakes) >= maxInvestigationWakes {
-			var oldestID string
-			var oldestAt time.Time
-			for id, rec := range b.investigationWakes {
-				if oldestID == "" || rec.at.Before(oldestAt) {
-					oldestID, oldestAt = id, rec.at
-				}
-			}
-			delete(b.investigationWakes, oldestID)
-		}
+	if !exists {
+		lifecycleapi.EvictCapped(b.investigationWakes, maxInvestigationWakes,
+			func(r investigationWakeRecord) bool { return now.Sub(r.at) >= investigationReviewWakeCooldown },
+			func(a, b investigationWakeRecord) bool { return a.at.Before(b.at) })
 	}
 	if exists && cur.key == stateKey && cur.seq > nextSeq {
 		nextSeq = cur.seq

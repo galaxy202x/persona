@@ -821,3 +821,38 @@ describe("collaboration-role pipeline upgrade (Labs)", () => {
     expect(labels).not.toContain(t("assistant-taskpanel.start_role_pipeline"));
   });
 });
+
+describe("close guard in task panel details footer", () => {
+  it.each([
+    ["outside_decision_pending", "assistant-taskpanel.close_guard_outside_decision"],
+    ["investigation_review_required", "assistant-taskpanel.close_guard_investigation_review"],
+    ["investigation_findings_open", "assistant-taskpanel.close_guard_investigation_findings"],
+    ["investigation_handoff_open", "assistant-taskpanel.close_guard_investigation_handoff"],
+    ["future_server_guard", "assistant-taskpanel.close_guard_generic"],
+  ] as const)("hides the Done button and renders the blocker reason for %s", async (code, key) => {
+    const todo: Todo = {
+      ...task([]),
+      view: { phase: "todo", section: "todo", reason: "rest", rank: 0, close_guard: { code } },
+    };
+    await open({ kind: "task", todo: todo.id }, todo, []);
+    const details = () => host.querySelector('[data-testid="task-panel-details"]');
+    await expect.poll(() => details()?.querySelector('[data-testid="task-panel-close-guard"]')?.textContent, { timeout: 5_000 }).toContain(t(key));
+    expect(details()?.querySelector('[data-testid="task-panel-close-guard"]')?.getAttribute("data-close-guard-code")).toBe(code);
+    const buttons = [...details()!.querySelectorAll("button")].map((button) => button.textContent?.trim());
+    expect(buttons).not.toContain(t("todos.complete"));
+    expect(details()?.querySelector(`a[href="${href({ name: "todos", id: todo.id, manager: todo.manager })}"]`)?.textContent?.trim()).toBe(t("assistant-taskpanel.open_todo"));
+  });
+
+  it("keeps the Done button when close_guard is absent (including N-1 hubs)", async () => {
+    const todo: Todo = {
+      ...task([]),
+      view: { phase: "todo", section: "todo", reason: "rest", rank: 0 },
+    };
+    await open({ kind: "task", todo: todo.id }, todo, []);
+    const details = () => host.querySelector('[data-testid="task-panel-details"]');
+    await expect.poll(() => details(), { timeout: 5_000 }).not.toBeNull();
+    expect(details()?.querySelector('[data-testid="task-panel-close-guard"]')).toBeNull();
+    const done = [...details()!.querySelectorAll("button")].find((button) => button.textContent?.trim() === t("todos.complete"));
+    expect(done).toBeDefined();
+  });
+});

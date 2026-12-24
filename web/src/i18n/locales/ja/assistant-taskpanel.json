@@ -14,5 +14,10 @@
   "follow_up": "元の会話で返信",
   "open_todo_detail": "タスク詳細を開く",
   "subtasks_empty_hint": "この目標はサブタスクで進行しています。詳細ページで全体の進捗を確認できます。",
-  "start_role_pipeline": "ロールパイプラインで実行…"
+  "start_role_pipeline": "ロールパイプラインで実行…",
+  "close_guard_outside_decision": "完了にする前に、保留中の判断に回答してください。",
+  "close_guard_investigation_review": "完了にする前に、調査結果を確認してください。",
+  "close_guard_investigation_findings": "完了にする前に、残りの調査項目を処理してください。",
+  "close_guard_investigation_handoff": "完了にする前に、関連する調査項目を完了するか引き継ぎ先を変更してください。",
+  "close_guard_generic": "完了にする前に、前提となる項目を解決してください。"
 }

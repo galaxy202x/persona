@@ -415,6 +415,23 @@ type OwnerAsk struct {
 	Interaction wireids.InteractionID `json:"interaction,omitempty"`
 }
 
+// TodoCloseGuardCode: server guard blocking completion of an open to-do. Open: a newer hub may send other values.
+const (
+	TodoCloseGuardCodeOutsideDecisionPending      = "outside_decision_pending"
+	TodoCloseGuardCodeInvestigationReviewRequired = "investigation_review_required"
+	TodoCloseGuardCodeInvestigationFindingsOpen   = "investigation_findings_open"
+	TodoCloseGuardCodeInvestigationHandoffOpen    = "investigation_handoff_open"
+)
+
+// TodoCloseGuardCodes are the values of TodoCloseGuardCode, in order.
+var TodoCloseGuardCodes = []string{"outside_decision_pending", "investigation_review_required", "investigation_findings_open", "investigation_handoff_open"}
+
+// TodoCloseGuard: A server guard blocking completion of an open to-do; absent when completion is allowed or closed.
+type TodoCloseGuard struct {
+	// Machine-readable reason code matching the server close guard.
+	Code string `json:"code"`
+}
+
 // TodoSummary: the view of a to-do: the row's `view` on GET /api/v1/todos and GET /api/v1/todos/{id}. The manager
 // works it out from the to-do, its runs' sessions, its asks and the time, so every client draws the same row without
 // rules of its own (proposal 6.1, 6.3). A row without it comes from an older manager and is drawn as before; so is a
@@ -444,6 +461,8 @@ type TodoSummary struct {
 	Asks []OwnerAsk `json:"asks,omitempty"`
 	// Its steps; absent when it has none.
 	Steps *TodoStepCount `json:"steps,omitempty"`
+	// Server close blocker; absent when completion is allowed or the to-do is closed.
+	CloseGuard *TodoCloseGuard `json:"close_guard,omitempty"`
 }
 
 // TodoPlaceKind: what kind of place a To-dos place is (proposal 3.3): all (All To-dos), today, upcoming, or a
@@ -925,6 +944,7 @@ var todoViewDefs = map[string]func() any{
 	"OwnerAskOption":          func() any { return new(OwnerAskOption) },
 	"OwnerAskLink":            func() any { return new(OwnerAskLink) },
 	"OwnerAsk":                func() any { return new(OwnerAsk) },
+	"TodoCloseGuard":          func() any { return new(TodoCloseGuard) },
 	"TodoSummary":             func() any { return new(TodoSummary) },
 	"TodoPlace":               func() any { return new(TodoPlace) },
 	"TodoCounts":              func() any { return new(TodoCounts) },

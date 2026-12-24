@@ -14,5 +14,10 @@
   "follow_up": "在对话中回复",
   "open_todo_detail": "查看待办详情",
   "subtasks_empty_hint": "此父任务由子任务推进，可前往待办详情查看完整进度。",
-  "start_role_pipeline": "按协作角色流水线运行…"
+  "start_role_pipeline": "按协作角色流水线运行…",
+  "close_guard_outside_decision": "请先回答待定事项，再标记完成。",
+  "close_guard_investigation_review": "请先确认调研发现清单，再标记完成。",
+  "close_guard_investigation_findings": "请先处置剩余调研发现，再标记完成。",
+  "close_guard_investigation_handoff": "请先完成或重新交接关联的调研发现，再标记完成。",
+  "close_guard_generic": "请先处理前置事项，再标记完成。"
 }

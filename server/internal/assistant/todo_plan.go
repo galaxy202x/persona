@@ -784,6 +784,12 @@ func (s *Service) cancelTodo(ctx context.Context, id, reason string, expectedVer
 		defer ow.release()
 	}
 	s.todos.writing.Lock()
+	if base, ok := s.todoNow(id); ok && base.DoneAt == nil {
+		if err := s.receivedFindingsCancelError(ctx, base); err != nil {
+			s.todos.writing.Unlock()
+			return Todo{}, err
+		}
+	}
 	if ow != nil && ow.pending {
 		base, ok := s.todoNow(id)
 		if !ok {

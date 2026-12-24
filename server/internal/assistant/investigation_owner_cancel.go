@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -85,6 +86,9 @@ func (s *Service) ownerAbandonedFollowUp(ctx context.Context, target Todo, f rec
 	}
 	if target.ReopenedAt != nil && d.CreatedAt.Before(target.ReopenedAt.Truncate(time.Microsecond)) || s.todoDB() == nil {
 		return false
+	}
+	if projection.IsNoIO(ctx) {
+		return true
 	}
 	rows, err := s.todoDB().ListTodoDecisions(ctx, target.ID, false)
 	if err != nil {

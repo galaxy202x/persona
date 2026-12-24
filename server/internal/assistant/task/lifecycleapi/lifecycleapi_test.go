@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/task/lifecycleapi"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 type stubCancelHost struct {
@@ -90,6 +91,30 @@ func TestServeCancelRoleAndValidation(t *testing.T) {
 		}
 		if reply.Code != "version_conflict" || reply.CurrentVersion != 5 {
 			t.Fatalf("unexpected conflict reply: %+v", reply)
+		}
+	})
+
+	t.Run("investigation handoff guard returns 409", func(t *testing.T) {
+		h := &stubCancelHost{
+			readable: true,
+			err:      i18n.ErrEnglish("assistant-tasks.investigation_handoff_open", i18n.Args{"finding": "Missing check", "parent_todo_id": "todo_parent", "finding_id": "f1"}),
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/todos/t1/cancel", strings.NewReader(`{"reason":"drop"}`))
+		req.SetPathValue("id", "t1")
+		rec := httptest.NewRecorder()
+		lifecycleapi.ServeCancel(h)(rec, req)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("got status %d, want 409", rec.Code)
+		}
+		var reply struct {
+			Code  string `json:"code"`
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil {
+			t.Fatal(err)
+		}
+		if reply.Code != "outside_decision_pending" || !strings.Contains(reply.Error, "Complete or reassign the investigation finding") {
+			t.Fatalf("unexpected investigation guard reply: %+v", reply)
 		}
 	})
 }
