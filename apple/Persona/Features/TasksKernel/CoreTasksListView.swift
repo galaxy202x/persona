@@ -509,7 +509,12 @@ private struct CoreTaskRow: View, Equatable {
                         compact: true
                     )
                     if let scopeLabel {
-                        Chip(text: scopeLabel, look: .neutral, compact: true)
+                        Text(scopeLabel)
+                            .font(Theme.Font.label)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .layoutPriority(-1)
                     }
                     if let managerLabel, !managerLabel.isEmpty {
                         Chip(text: managerLabel, symbol: Theme.Icon.person, look: .neutral, compact: true)
