@@ -49,7 +49,16 @@ describe("setCachedTaskDetail list cache synchronization", () => {
     resetManagerChoice();
   });
 
-  it("preserves existing TaskSummary metadata when detail omits optional fields and keeps agents only in detail cache", () => {
+  it("projects authoritative TaskSummary metadata from detail.task without leaking detail-only fields", () => {
+    const pipeline: NonNullable<TaskSummary["role_pipeline"]> = {
+      state: "running",
+      current: 0,
+      total: 1,
+      rework_rounds: 0,
+      max_rework_rounds: 2,
+      stages: [],
+      updated_at: "2026-12-01T08:00:00Z",
+    };
     const existing: TaskSummary = {
       id: taskID("todo_1"),
       manager: taskManagerID("m1"),
@@ -61,6 +70,7 @@ describe("setCachedTaskDetail list cache synchronization", () => {
       effective_direction_name: "Release Ops",
       project: "api",
       needs: { kind: "decision", since: "2026-12-01T08:30:00Z" },
+      role_pipeline: pipeline,
       ask_pending: true,
       priority: "high",
       due_at: "2026-12-02T09:00:00Z",
@@ -83,6 +93,17 @@ describe("setCachedTaskDetail list cache synchronization", () => {
       title: "Refreshed title",
       phase: "needs_you",
       updated_at: "2026-12-01T09:30:00Z",
+      effective_direction_id: conversationID("dir_1"),
+      effective_direction_name: "Release Ops",
+      project: "api",
+      needs: { kind: "decision", since: "2026-12-01T08:30:00Z" },
+      role_pipeline: pipeline,
+      ask_pending: true,
+      priority: "high",
+      due_at: "2026-12-02T09:00:00Z",
+      part_of: taskID("parent_1"),
+      seen_at: "2026-12-01T08:45:00Z",
+      failed_start_superseded: false,
       agents: [
         {
           machine_id: "mac-1",
@@ -104,6 +125,128 @@ describe("setCachedTaskDetail list cache synchronization", () => {
     expect(Object.prototype.hasOwnProperty.call(synced, "notes")).toBe(false);
     expect(Object.prototype.hasOwnProperty.call(synced, "agents")).toBe(false);
     expect(getCachedTaskDetail("m1", "todo_1")?.detail.task.agents).toHaveLength(1);
+  });
+
+  it("clears optional metadata and same-phase fields when omitted by authoritative detail.task", () => {
+    const pipeline: NonNullable<TaskSummary["role_pipeline"]> = {
+      state: "running",
+      current: 0,
+      total: 1,
+      rework_rounds: 0,
+      max_rework_rounds: 2,
+      stages: [],
+      updated_at: "2026-12-01T08:00:00Z",
+    };
+    const needsRow: TaskSummary = {
+      id: taskID("todo_needs"),
+      manager: taskManagerID("m1"),
+      title: "Cleared optional fields",
+      phase: "needs_you",
+      updated_at: "2026-12-01T09:00:00Z",
+      created_at: "2026-12-01T00:00:00Z",
+      effective_direction_id: conversationID("dir_1"),
+      effective_direction_name: "Release Ops",
+      project: "api",
+      needs: { kind: "decision", since: "2026-12-01T08:30:00Z" },
+      role_pipeline: pipeline,
+      ask_pending: true,
+      priority: "high",
+      due_at: "2026-12-02T09:00:00Z",
+      part_of: taskID("parent_1"),
+      seen_at: "2026-12-01T08:45:00Z",
+      failed_start_superseded: false,
+      quiet: true,
+    };
+    const workingRow: TaskSummary = {
+      id: taskID("todo_work"),
+      manager: taskManagerID("m1"),
+      title: "Working without reason",
+      phase: "working",
+      updated_at: "2026-12-01T09:00:00Z",
+      working: { reason: "starting", since: "2026-12-01T08:30:00Z" },
+    };
+    const idleRow: TaskSummary = {
+      id: taskID("todo_idle"),
+      manager: taskManagerID("m1"),
+      title: "Idle without reason",
+      phase: "idle",
+      updated_at: "2026-12-01T09:00:00Z",
+      idle: { reason: "queued", since: "2026-12-01T08:00:00Z" },
+    };
+
+    setCachedTaskList(
+      "m1",
+      {
+        tasks: [needsRow, workingRow, idleRow],
+        counts: { open: 3, closed: 0, needs_you: 1 },
+        fetchedAt: 100,
+      },
+      "replace",
+      "active",
+    );
+
+    // Server omits cleared omitempty/omitzero fields in detail.task, even within the same phase.
+    // Minimal mock with empty created_at falls back to existing.created_at.
+    setCachedTaskDetail(
+      "m1",
+      "todo_needs",
+      makeDetail({
+        id: taskID("todo_needs"),
+        title: "Cleared optional fields",
+        phase: "needs_you",
+        created_at: "",
+        updated_at: "2026-12-01T09:30:00Z",
+        quiet: false,
+      }),
+    );
+    setCachedTaskDetail(
+      "m1",
+      "todo_work",
+      makeDetail({
+        id: taskID("todo_work"),
+        title: "Working without reason",
+        phase: "working",
+        updated_at: "2026-12-01T09:35:00Z",
+      }),
+    );
+    setCachedTaskDetail(
+      "m1",
+      "todo_idle",
+      makeDetail({
+        id: taskID("todo_idle"),
+        title: "Idle without reason",
+        phase: "idle",
+        updated_at: "2026-12-01T09:40:00Z",
+      }),
+    );
+
+    const rows = getCachedTaskList("m1", "active")?.tasks ?? [];
+    expect(rows[0]).toEqual({
+      id: taskID("todo_needs"),
+      manager: taskManagerID("m1"),
+      title: "Cleared optional fields",
+      phase: "needs_you",
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-01T09:30:00Z",
+    });
+    for (const clearedKey of [
+      "effective_direction_id",
+      "effective_direction_name",
+      "project",
+      "needs",
+      "role_pipeline",
+      "ask_pending",
+      "priority",
+      "due_at",
+      "part_of",
+      "seen_at",
+      "failed_start_superseded",
+      "quiet",
+    ]) {
+      expect(Object.prototype.hasOwnProperty.call(rows[0], clearedKey)).toBe(false);
+    }
+    expect(Object.prototype.hasOwnProperty.call(rows[1], "working")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(rows[2], "idle")).toBe(false);
   });
 
   it("updates direction/project, phase metadata, timestamps, seen_at, and quiet from fresher detail rows", () => {
@@ -206,21 +349,6 @@ describe("setCachedTaskDetail list cache synchronization", () => {
       }),
     );
 
-    // Same-phase done row preserves done_at when minimal detail passes done_at: null,
-    // and updates it when detail carries a string timestamp.
-    setCachedTaskDetail(
-      "m1",
-      "todo_done",
-      makeDetail({
-        id: taskID("todo_done"),
-        title: "Close sprint",
-        phase: "done",
-        updated_at: "2026-12-01T09:50:00Z",
-        done_at: null,
-      }),
-    );
-    expect(getCachedTaskList("m1", "active")?.tasks[3]?.done_at).toBe("2026-12-01T08:50:00Z");
-
     setCachedTaskDetail(
       "m1",
       "todo_done",
@@ -292,6 +420,7 @@ describe("setCachedTaskDetail list cache synchronization", () => {
         title: "Wait for review",
         phase: "waiting",
         updated_at: "2026-12-01T09:10:00Z",
+        effective_direction_name: "Infra",
         wait: { kind: "user", reason: "Owner review" },
       }),
     );
@@ -308,6 +437,7 @@ describe("setCachedTaskDetail list cache synchronization", () => {
         title: "Resumed",
         phase: "working",
         updated_at: "2026-12-01T09:20:00Z",
+        effective_direction_name: "Infra",
         working: { reason: "running" },
       }),
     );
@@ -342,7 +472,7 @@ describe("setCachedTaskDetail list cache synchronization", () => {
       "active",
     );
 
-    // needs_you -> working: clears needs, ask_pending, and explicit null seen_at
+    // needs_you -> working: clears needs, ask_pending, and null seen_at
     setCachedTaskDetail(
       "m1",
       "todo_1",
@@ -350,6 +480,7 @@ describe("setCachedTaskDetail list cache synchronization", () => {
         title: "Lifecycle task",
         phase: "working",
         updated_at: "2026-12-01T08:10:00Z",
+        effective_direction_name: "Core",
         working: { reason: "starting", since: "2026-12-01T08:05:00Z" },
         seen_at: null,
       }),
@@ -369,6 +500,7 @@ describe("setCachedTaskDetail list cache synchronization", () => {
         title: "Lifecycle task",
         phase: "idle",
         updated_at: "2026-12-01T08:20:00Z",
+        effective_direction_name: "Core",
         idle: { reason: "finished", since: "2026-12-01T08:18:00Z" },
       }),
     );
@@ -384,6 +516,7 @@ describe("setCachedTaskDetail list cache synchronization", () => {
         title: "Lifecycle task",
         phase: "cancelled",
         updated_at: "2026-12-01T08:30:00Z",
+        effective_direction_name: "Core",
         done_at: "2026-12-01T08:30:00Z",
         cancelled_at: "2026-12-01T08:30:00Z",
       }),
@@ -401,7 +534,9 @@ describe("setCachedTaskDetail list cache synchronization", () => {
         title: "Lifecycle task",
         phase: "idle",
         updated_at: "2026-12-01T08:40:00Z",
+        effective_direction_name: "Core",
         done_at: null,
+        cancelled_at: null,
         idle: { reason: "not_started" },
       }),
     );
@@ -445,6 +580,8 @@ describe("setCachedTaskDetail list cache synchronization", () => {
         title: "M1 renamed",
         phase: "needs_you",
         updated_at: "2026-12-01T08:15:00Z",
+        effective_direction_name: "Alpha",
+        needs: { kind: "tool", since: "2026-12-01T07:55:00Z" },
       }),
     );
 
