@@ -6,11 +6,11 @@ import { assistantEntries } from "./assistant-entries";
 import { directUserWaiting, directWaitingCount } from "./direct-waiting";
 import { homeNeedsYouDecisions } from "./home-needs-you";
 import { getState, putTodo, refreshTodos, reset } from "./store";
-import { taskInConversation } from "./task-cards";
+import { taskCardSlots, taskInConversation } from "./task-cards";
 import { hubNeedsYou, ownerNeeds } from "./todo-triage";
 import { taskSummaryToTodo } from "./todo-domain-wire";
 import { dismissTaskDecision } from "../features/tasks/api";
-import type { Todo } from "./todos";
+import { heldForBriefing, type Todo } from "./todos";
 import type { Interaction } from "./types";
 
 const T1 = "2026-12-10T08:00:00Z";
@@ -234,7 +234,7 @@ describe("domain backbone needs-you regression (#38519)", () => {
     expect(mainEntries.running.map((i) => i.kind === "task" ? i.todo.id : i.key)).not.toContain(verifySummary.id);
   });
 
-  it("homes a direction row whose detail lacks origin/supervisor via the wire origin fallback (#35045)", async () => {
+  it("homes a direction row whose detail lacks origin/supervisor via effective_direction_id without forging origin (#40070)", async () => {
     // A Core detail that carries the effective direction but neither origin nor supervision supervisor.
     const bareSummary = {
       id: "todo_bare_dir",
@@ -271,8 +271,8 @@ describe("domain backbone needs-you regression (#38519)", () => {
     await refreshTodos();
 
     const row = getState().todos.find((t) => t.id === bareSummary.id);
-    expect(row?.origin).toBe(DIR_A);
-    // The unchanged task-cards membership rule (including #35045's todoBelongsToConversation) now homes it.
+    expect(row?.origin).toBeUndefined();
+    expect(row?.effective_direction_id).toBe(DIR_A);
     expect(taskInConversation(row!, DIR_A)).toBe(true);
     expect(taskInConversation(row!, "dir-other")).toBe(false);
 
@@ -286,6 +286,106 @@ describe("domain backbone needs-you regression (#38519)", () => {
       now: Date.parse(T2) + 1000,
     });
     expect(dirEntries.needsYou.map((i) => i.kind === "task" ? i.todo.id : i.key)).toContain(bareSummary.id);
+  });
+
+  it("attributes origin=main tasks with effective_direction_id=dir-a to the direction tray and honors Core heldForBriefing boundaries (#40070)", async () => {
+    const dirNeedsSummary = {
+      id: "todo_main_origin_needs",
+      manager: "assistant",
+      title: "Main-origin decision in direction",
+      phase: "needs_you",
+      ask_pending: true,
+      effective_direction_id: DIR_A,
+      created_at: T1,
+      updated_at: T2,
+    };
+    const dirVerifySummary = {
+      id: "todo_main_origin_verify",
+      manager: "assistant",
+      title: "Main-origin verify in direction",
+      phase: "pending_review",
+      ask_pending: true,
+      effective_direction_id: DIR_A,
+      created_at: T1,
+      updated_at: T2,
+    };
+    const dirBriefingHeldSummary = {
+      id: "todo_main_origin_briefing_held",
+      manager: "assistant",
+      title: "Briefing-held decision in direction",
+      phase: "needs_you",
+      ask_pending: true,
+      effective_direction_id: DIR_A,
+      created_at: T1,
+      updated_at: T2,
+    };
+    const detailsById: Record<string, Record<string, unknown>> = {
+      [dirNeedsSummary.id]: {
+        ...dirNeedsSummary,
+        origin: MAIN,
+        agents: [],
+        supervision: { supervisor: MAIN, state: "needs_user" },
+        ask: { verdict: "Approve rollout", asked_at: T2, outcome: "decide", for_briefing: false },
+      },
+      [dirVerifySummary.id]: {
+        ...dirVerifySummary,
+        origin: MAIN,
+        agents: [],
+        supervision: { supervisor: MAIN, state: "user_check" },
+        ask: { verdict: "Please verify", asked_at: T2 },
+      },
+      [dirBriefingHeldSummary.id]: {
+        ...dirBriefingHeldSummary,
+        origin: MAIN,
+        agents: [],
+        supervision: { supervisor: MAIN, state: "needs_user" },
+        ask: { verdict: "Wait for briefing", asked_at: T2, outcome: "decide", for_briefing: true },
+      },
+    };
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      const u = new URL(url, "http://hub");
+      if (u.pathname === "/api/v1/tasks" && u.searchParams.get("filter") === "active") {
+        return json({ tasks: [dirNeedsSummary, dirVerifySummary, dirBriefingHeldSummary] });
+      }
+      if (u.pathname === "/api/v1/tasks") return json({ tasks: [] });
+      if (u.pathname.startsWith("/api/v1/tasks/") && !u.pathname.includes("/timeline")) {
+        const id = u.pathname.split("/").pop() ?? "";
+        const task = detailsById[id];
+        return task ? json({ task, decisions: [], rounds: [], criteria: [] }) : json({ error: "task_not_found" }, { status: 404 });
+      }
+      return json({});
+    }));
+    await refreshTodos();
+
+    const todos = getState().todos;
+    const byId = new Map(todos.map((t) => [t.id, t]));
+    expect(byId.get(dirNeedsSummary.id)?.origin).toBe(MAIN);
+    expect(byId.get(dirNeedsSummary.id)?.effective_direction_id).toBe(DIR_A);
+    expect(heldForBriefing(byId.get(dirNeedsSummary.id)!)).toBe(false);
+    expect(heldForBriefing(byId.get(dirBriefingHeldSummary.id)!)).toBe(true);
+
+    const slots = taskCardSlots(DIR_A, [], [], {}, todos);
+    expect(slots.map((s) => s.todo_id)).toEqual([dirBriefingHeldSummary.id, dirNeedsSummary.id, dirVerifySummary.id]);
+
+    const dirEntries = assistantEntries({
+      conversation: DIR_A,
+      main: MAIN,
+      todos,
+      sessions: [],
+      interactions: [],
+      plans: {},
+      feed: [],
+      now: Date.parse(T2) + 1000,
+    });
+    expect(dirEntries.needsYou.map((i) => i.kind === "task" ? i.todo.id : i.key)).toEqual([dirNeedsSummary.id]);
+    expect(dirEntries.verify.map((i) => i.todo.id)).toEqual([dirVerifySummary.id]);
+
+    // A readable legacy Needs you view with reason=owner_decides still releases a briefing hold.
+    const releasedLegacy: Todo = {
+      ...byId.get(dirBriefingHeldSummary.id)!,
+      view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+    };
+    expect(heldForBriefing(releasedLegacy)).toBe(false);
   });
 
   it("does not replay a cached pre-write decision_later when updated_at stays unchanged (#38691 P2)", async () => {

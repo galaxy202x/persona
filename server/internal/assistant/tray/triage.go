@@ -508,7 +508,7 @@ type Analysis struct {
 	ptrs           []*todo
 	byID           map[wireids.TodoID]*todo
 	candidates     []*todo                    // non-inert to-dos at/after at (open, failed start, undelivered report, or within 24h Finished window)
-	byConv         map[string][]*todo         // candidates indexed by Origin and Supervision.Supervisor in list order
+	byConv         map[string][]*todo         // candidates indexed by VisitTodoConversations in list order
 	activeSubtasks map[wireids.TodoID][]*todo // direct open non-cancelled non-od subtasks by PartOf
 	openChildren   map[wireids.TodoID][]*todo // direct non-closed children by trimmed PartOf
 	waitingSteps   []*todo                    // to-dos matching the list-wide part of visibleWaitingParent
@@ -624,12 +624,10 @@ func Analyze(todos []assistantwire.TrayTodo, now time.Time) *Analysis {
 		}
 		if (dup != nil && dup[t.ID]) || !inertClosedTodo(t, a.at) {
 			a.candidates = append(a.candidates, t)
-			if t.Origin != "" {
-				a.byConv[t.Origin] = append(a.byConv[t.Origin], t)
-			}
-			if t.Supervision != nil && t.Supervision.Supervisor != "" && t.Supervision.Supervisor != t.Origin {
-				a.byConv[t.Supervision.Supervisor] = append(a.byConv[t.Supervision.Supervisor], t)
-			}
+			VisitTodoConversations(t, func(conv wireids.ConversationID) {
+				key := string(conv)
+				a.byConv[key] = append(a.byConv[key], t)
+			})
 		}
 	}
 	if hasFailedStart {

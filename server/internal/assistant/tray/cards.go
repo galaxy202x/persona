@@ -47,12 +47,59 @@ func messageWaits(it *assistantwire.FeedItem) bool {
 	return b.SentAt == "" && b.FiledAt == "" && b.DismissedAt == ""
 }
 
-// inConversation says a task belongs in this conversation's tray: its origin, or a task it currently supervises in
-// any state (a handed-over task is the supervisor's responsibility while it runs, #28499); the main conversation has
-// every task (lib/task-cards.ts taskInConversation).
+// VisitTodoConversations calls yield once for each distinct non-empty conversation ID that holds t in its tray:
+// its origin, its current supervisor (in any state, #28499), its resolved effective_direction_id, and its explicit
+// direction_id.
+func VisitTodoConversations(t *assistantwire.TrayTodo, yield func(wireids.ConversationID)) {
+	var seen [4]wireids.ConversationID
+	n := 0
+	emit := func(id wireids.ConversationID) {
+		if id == "" {
+			return
+		}
+		for i := range n {
+			if seen[i] == id {
+				return
+			}
+		}
+		seen[n] = id
+		n++
+		yield(id)
+	}
+	emit(wireids.ConversationID(t.Origin))
+	if t.Supervision != nil {
+		emit(wireids.ConversationID(t.Supervision.Supervisor))
+	}
+	emit(t.EffectiveDirectionID)
+	emit(t.DirectionID)
+}
+
+// HasTodoConversation reports whether t belongs to at least one conversation tray.
+func HasTodoConversation(t *assistantwire.TrayTodo) bool {
+	return t.Origin != "" ||
+		(t.Supervision != nil && t.Supervision.Supervisor != "") ||
+		t.EffectiveDirectionID != "" ||
+		t.DirectionID != ""
+}
+
+// inConversation says a task belongs in this conversation's tray: its origin, a task it currently supervises in
+// any state (a handed-over task is the supervisor's responsibility while it runs, #28499), or its direction
+// (effective_direction_id / direction_id); the main conversation has every task (lib/task-cards.ts taskInConversation).
 func inConversation(t *todo, conversation string, everyTodo bool) bool {
-	supervised := t.Supervision != nil && t.Supervision.Supervisor == conversation
-	return everyTodo || t.Origin == conversation || supervised
+	if everyTodo {
+		return true
+	}
+	if conversation == "" {
+		return false
+	}
+	target := wireids.ConversationID(conversation)
+	matched := false
+	VisitTodoConversations(t, func(id wireids.ConversationID) {
+		if id == target {
+			matched = true
+		}
+	})
+	return matched
 }
 
 // startFailure says the to-do's start failed, by its own start_error or, from a hub before #1077, its plan's.

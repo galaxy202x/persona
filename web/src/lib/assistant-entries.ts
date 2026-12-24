@@ -2,7 +2,7 @@ import { needsAnswer } from "./format";
 import { backgroundSupervisorTitle } from "./background-supervisor";
 import { backgroundWork, taskBackgroundWork, type BackgroundWork } from "./background-work";
 import { cardDismissed, cardFiled, cardSent, hasDeferredPlanTasks, startFailure, startInFlight, type FeedItem, type TaskPlan } from "./feed";
-import { cardBucket, taskCardSlots, type TaskCardMetadata } from "./task-cards";
+import { cardBucket, taskCardSlots, taskInConversation, type TaskCardMetadata } from "./task-cards";
 import { decisionDismissed, linkedParkInteraction, reviewState, withoutParkInteraction } from "./supervision";
 import { isFinishedCleared } from "./finished-cleared";
 import { finishedAt, hubNeedsYou, hubNeedsYouSection, JUST_DONE_MS, openByView, ownerDeliveryApproval, ownerRequestElsewhere, quietOwnerRequestSupervisor, supersededFailedStarts, triage } from "./todo-triage";
@@ -485,7 +485,7 @@ export function assistantEntries(input: AssistantEntriesInput): AssistantEntries
     const supervisesHere = todo.supervision?.supervisor === conversation;
     // A quiet task handed to another supervisor belongs to that supervisor, not to its origin or direction (#34324).
     const supervisedElsewhere = Boolean(todo.supervision?.supervisor && !supervisesHere);
-    const ownsHere = isMain || supervisesHere || (!supervisedElsewhere && (todo.origin === conversation || todo.effective_direction_id === conversation || todo.direction_id === conversation));
+    const ownsHere = isMain || supervisesHere || (!supervisedElsewhere && taskInConversation(todo, conversation));
     const ownerActionDeferred = Boolean(activeDecisionLater(todo) || input.deferred?.[decisionLaterKey(todo)] || decisionDismissed(todo));
     const hubNeedsYouHere = hubNeedsYouSection(todo) === true;
     const quietOwnerDecision = !ownerActionDeferred && (

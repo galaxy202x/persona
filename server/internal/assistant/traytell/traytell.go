@@ -165,7 +165,7 @@ func (t *Teller) buildLiveConvTodos(now time.Time) {
 		if !td.DoneAt.IsZero() && now.Sub(td.DoneAt) > liveFor {
 			continue
 		}
-		if td.Origin == "" && (td.Supervision == nil || td.Supervision.Supervisor == "") {
+		if !tray.HasTodoConversation(td) {
 			continue
 		}
 		t.liveConvTodos = append(t.liveConvTodos, td)
@@ -175,8 +175,8 @@ func (t *Teller) buildLiveConvTodos(now time.Time) {
 }
 
 // conversations are the ones whose trays the round sorts, in a stable order: the main conversation, every
-// conversation an open or lately closed to-do came from or is supervised by, and every one whose last tray had rows
-// (its tasks may have gone).
+// conversation an open or lately closed to-do belongs to (origin, supervisor, or direction), and every one whose last
+// tray had rows (its tasks may have gone).
 func (t *Teller) conversations(main wireids.ConversationID, now time.Time) []wireids.ConversationID {
 	seen := map[wireids.ConversationID]bool{}
 	add := func(c wireids.ConversationID) {
@@ -190,10 +190,7 @@ func (t *Teller) conversations(main wireids.ConversationID, now time.Time) []wir
 			if !td.DoneAt.IsZero() && now.Sub(td.DoneAt) > liveFor {
 				continue
 			}
-			add(wireids.ConversationID(td.Origin))
-			if s := td.Supervision; s != nil {
-				add(wireids.ConversationID(s.Supervisor))
-			}
+			tray.VisitTodoConversations(td, add)
 		}
 	} else {
 		for i := range t.todos {
@@ -201,10 +198,7 @@ func (t *Teller) conversations(main wireids.ConversationID, now time.Time) []wir
 			if !td.DoneAt.IsZero() && now.Sub(td.DoneAt) > liveFor {
 				continue
 			}
-			add(wireids.ConversationID(td.Origin))
-			if s := td.Supervision; s != nil {
-				add(wireids.ConversationID(s.Supervisor))
-			}
+			tray.VisitTodoConversations(td, add)
 		}
 	}
 	for c, k := range t.trays {

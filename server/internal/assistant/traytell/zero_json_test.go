@@ -26,6 +26,8 @@ func fullTrayTodoSample(at time.Time) assistantwire.TrayTodo {
 		ItemType:             "task",
 		Audience:             "developer",
 		Origin:               "main",
+		DirectionID:          "dir_explicit",
+		EffectiveDirectionID: "dir_effective",
 		PlanID:               "plan_1",
 		PartOf:               "todo_parent",
 		After:                []string{"todo_dep"},
@@ -204,6 +206,8 @@ func TestTrayTodosEqualCoversAllFieldsAndZeroAllocs(t *testing.T) {
 		{"ItemType", func(x *assistantwire.TrayTodo) { x.ItemType = "personal" }},
 		{"Audience", func(x *assistantwire.TrayTodo) { x.Audience = "human" }},
 		{"Origin", func(x *assistantwire.TrayTodo) { x.Origin = "chat2" }},
+		{"DirectionID", func(x *assistantwire.TrayTodo) { x.DirectionID = "dir_other" }},
+		{"EffectiveDirectionID", func(x *assistantwire.TrayTodo) { x.EffectiveDirectionID = "dir_eff_other" }},
 		{"PlanID", func(x *assistantwire.TrayTodo) { x.PlanID = "plan_2" }},
 		{"PartOf", func(x *assistantwire.TrayTodo) { x.PartOf = "p2" }},
 		{"After", func(x *assistantwire.TrayTodo) { x.After = []string{"other"} }},
@@ -274,6 +278,8 @@ func TestFromProjectionMatchesLegacyJSONRoundTrip(t *testing.T) {
 			ItemType             string                            `json:"item_type,omitempty"`
 			Audience             string                            `json:"audience,omitempty"`
 			Origin               string                            `json:"origin,omitempty"`
+			DirectionID          string                            `json:"direction_id,omitempty"`
+			EffectiveDirectionID string                            `json:"effective_direction_id,omitempty"`
 			PlanID               string                            `json:"plan_id,omitempty"`
 			PartOf               string                            `json:"part_of,omitempty"`
 			After                []string                          `json:"after,omitempty"`
@@ -377,6 +383,8 @@ func TestFromProjectionMatchesLegacyJSONRoundTrip(t *testing.T) {
 			ItemType:             "task",
 			Audience:             "developer",
 			Origin:               "main",
+			DirectionID:          "dir_explicit",
+			EffectiveDirectionID: "dir_effective",
 			PlanID:               "plan_1",
 			PartOf:               "todo_parent",
 			After:                []string{"todo_dep"},
@@ -446,9 +454,11 @@ func TestFromProjectionMatchesLegacyJSONRoundTrip(t *testing.T) {
 		facts := []projection.Facts{{
 			ID:           legacy.ID,
 			Title:        legacy.Title,
-			Kind:         legacy.Kind,
-			Origin:       legacy.Origin,
-			PlanID:       legacy.PlanID,
+			Kind:                 legacy.Kind,
+			Origin:               legacy.Origin,
+			DirectionID:          legacy.DirectionID,
+			EffectiveDirectionID: legacy.EffectiveDirectionID,
+			PlanID:               legacy.PlanID,
 			PartOf:       legacy.PartOf,
 			After:        legacy.After,
 			CreatedAt:    legacy.CreatedAt,

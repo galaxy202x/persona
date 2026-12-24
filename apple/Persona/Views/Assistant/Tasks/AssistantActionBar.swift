@@ -296,6 +296,17 @@ nonisolated enum AssistantEntries {
         item.kind == .message && item.ref != nil && item.sentAt == nil && item.filedAt == nil
     }
 
+    /// Whether a task belongs in this conversation's tray: its origin, its current supervisor in any state (#28499),
+    /// or its direction (`effectiveDirectionID` / `directionID`).
+    static func belongsToConversation(_ todo: TodoItem, conversation: String, everyTodo: Bool = false) -> Bool {
+        if everyTodo { return true }
+        guard !conversation.isEmpty else { return false }
+        return todo.origin == conversation
+            || todo.supervision?.supervisor == conversation
+            || todo.effectiveDirectionID == conversation
+            || todo.directionID == conversation
+    }
+
     /// Splits a conversation's things into the two entries (the web's `assistantEntries`). `main`: the main
     /// conversation's id (it watches every task and the Agents opened by hand); `messageWaits`: whether a message card
     /// still waits for Send (the app adds the inbox's word and Later); `decisionHidden`: a decision put off with Later or
@@ -332,9 +343,9 @@ nonisolated enum AssistantEntries {
         for item in feed where [.task, .receipt, .review, .report].contains(item.kind) {
             if let id = item.ref, at[id] == nil { at[id] = byID[id]?.createdAt ?? item.at }
         }
-        // #28499: a task handed to this conversation for supervision belongs to its tray in every state, not only once
-        // it waits for the owner; the origin keeps it too, as does the main conversation for every task.
-        for todo in todos where (isMain || todo.origin == conversation || todo.supervision?.supervisor == conversation) && at[todo.id] == nil {
+        // #28499 / #40070: a task handed to this conversation for supervision or owned by this direction belongs to its
+        // tray in every state; the origin keeps it too, as does the main conversation for every task.
+        for todo in todos where belongsToConversation(todo, conversation: conversation, everyTodo: isMain) && at[todo.id] == nil {
             at[todo.id] = todo.createdAt ?? .distantPast
         }
 

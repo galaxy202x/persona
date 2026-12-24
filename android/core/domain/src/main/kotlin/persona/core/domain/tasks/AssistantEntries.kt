@@ -242,6 +242,16 @@ private fun Todo.entryRank(status: TriageStatus): Int {
     }
 }
 
+/** Whether [this] belongs in [conversation]'s tray: its origin, its current supervisor, or its direction. */
+internal fun Todo.belongsToConversation(conversation: String, everyTodo: Boolean = false): Boolean {
+    if (everyTodo) return true
+    if (conversation.isEmpty()) return false
+    return origin == conversation ||
+        supervision?.supervisor == conversation ||
+        effectiveDirectionId == conversation ||
+        directionId == conversation
+}
+
 fun assistantEntries(
     conversation: String, main: String?, todos: List<Todo>, sessions: List<Session>, interactions: List<Interaction>,
     plans: Collection<TaskPlan>, feed: List<FeedItem>, now: Long, restored: Map<String, Long> = emptyMap(),
@@ -268,8 +278,8 @@ fun assistantEntries(
     val byTodo = todos.associateBy { it.id }
     // failed starts whose work finished in a related to-do: closed, as the To-dos page has them (#3713)
     val superseded = supersededFailedStarts(todos)
-    // the main conversation watches every task (docs/assistant/unified-entry.md); another one the tasks it dispatched or supervises
-    val listed = todos.filter { isMain || it.origin == conversation || it.supervision?.supervisor == conversation }
+    // the main conversation watches every task (docs/assistant/unified-entry.md); another one the tasks it dispatched, supervises, or owns as a direction
+    val listed = todos.filter { it.belongsToConversation(conversation, isMain) }
     // One home per request: prefer the task the hub ties the session to, else the first current task listing it.
     // Other tasks neither repeat its cards nor wait on the user for them (web `assistantEntries`, #7531).
     val listing = mutableMapOf<SessionKey, MutableSet<String>>()

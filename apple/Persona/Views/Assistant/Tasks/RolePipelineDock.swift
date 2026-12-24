@@ -50,11 +50,7 @@ nonisolated enum RolePipelineDockLogic {
         if let manager, !manager.isEmpty, let owner = todo.manager, !owner.isEmpty, owner != manager {
             return false
         }
-        if isMain { return true }
-        if let eff = todo.effectiveDirectionID, eff == conversation { return true }
-        if let dir = todo.directionID, dir == conversation { return true }
-        if let sup = todo.supervision?.supervisor, !sup.isEmpty, sup == conversation { return true }
-        return todo.origin == conversation
+        return AssistantEntries.belongsToConversation(todo, conversation: conversation, everyTodo: isMain)
     }
 
     /// Urgency order: needs_user/stopped > rework > running > ready > pending_review > completed.

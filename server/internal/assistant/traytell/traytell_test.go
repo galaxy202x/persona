@@ -294,3 +294,42 @@ func TestRunningOf(t *testing.T) {
 		t.Fatalf("RunningOf(main-chat) = %+v, want %+v", got, want.Entries.Running)
 	}
 }
+
+func TestTellerEmitsDirectionConversationTrayFromEffectiveDirectionID(t *testing.T) {
+	var tl Teller
+	now := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	rows := []assistantwire.TrayTodo{{
+		ID:                   "t-verify",
+		Title:                "Verify direction delivery",
+		Origin:               "main-chat",
+		EffectiveDirectionID: "dir-1",
+		CreatedAt:            now.Add(-20 * time.Minute),
+		UpdatedAt:            now.Add(-5 * time.Minute),
+		Supervision: &assistantwire.TraySupervision{
+			Supervisor: "main-chat",
+			State:      "user_check",
+			UpdatedAt:  now.Add(-5 * time.Minute),
+		},
+		Ask: &assistantwire.TrayAsk{
+			Verdict: "Please verify",
+			AskedAt: now.Add(-5 * time.Minute),
+		},
+	}}
+	events := tl.run(round{
+		gen:  1,
+		rows: trayRowsSlice(rows),
+		in:   assistantwire.TrayInput{Main: "main-chat", Now: now},
+	})
+	var found bool
+	for _, ev := range events {
+		if ev.Conversation == "dir-1" {
+			found = true
+			if ev.Entries.Verify == nil || ev.Entries.Verify.N != 1 || len(ev.Entries.Verify.Rows) != 1 || ev.Entries.Verify.Rows[0].Key != "task:t-verify" {
+				t.Fatalf("dir-1 verify entries = %+v, want [task:t-verify]", ev.Entries.Verify)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected tray event for dir-1, got %+v", events)
+	}
+}

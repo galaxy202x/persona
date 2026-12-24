@@ -222,6 +222,12 @@ func needsOf(view assistantwire.TodoSummary) *assistantwire.CoreTaskNeeds {
 	return &assistantwire.CoreTaskNeeds{Kind: kind, Since: utcTime(view.Since)}
 }
 
+// BriefingHoldReleased reports whether the manager's projected view has already released a briefing-held decision
+// (for example, once the Can wait SLA elapses) so Core detail rows without a legacy view do not keep Ask.ForBriefing true.
+func BriefingHoldReleased(view *assistantwire.TodoSummary) bool {
+	return view != nil && view.Section == assistantwire.TodoListSectionNeedsYou && view.Reason == assistantwire.TodoReasonOwnerDecides
+}
+
 func startFailed(f *todoview.Facts) bool {
 	if f.HasPriorAgentRound() {
 		return false

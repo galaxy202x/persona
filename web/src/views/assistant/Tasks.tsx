@@ -9,7 +9,7 @@ import { isOpenPipelineState, rolePipelineEffectiveState } from "./role-pipeline
 import { assistantEntries, entryStatus } from "../../lib/assistant-entries";
 import { withTrayFinished, withTrayRunning } from "../../lib/conversation-tray";
 import { tellHubOfKeptRestores } from "../../lib/todo-restore";
-import {  type TaskCardMetadata } from "../../lib/task-cards";
+import { taskInConversation, type TaskCardMetadata } from "../../lib/task-cards";
 import { directUserInteraction, directUserWaiting, projectDirectWaiting, takeDirectWaitingRequest } from "../../lib/direct-waiting";
 import { useRestoredTodos } from "../../lib/todo-restore";
 import { parkedTaskRoots } from "../../lib/parked-task-roots";
@@ -741,13 +741,7 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
       if (!todo.role_pipeline || !isOpenPipelineState(state)) return false;
       if (todo.done_at && state !== "failed") return false;
       if (manager && !sameManager(todo.manager, manager)) return false;
-      if (directWaiting) return true;
-      return (
-        todo.effective_direction_id === conversation ||
-        todo.direction_id === conversation ||
-        todo.supervision?.supervisor === conversation ||
-        todo.origin === conversation
-      );
+      return taskInConversation(todo, conversation, directWaiting);
     }),
   );
   const [pipelineMounted, setPipelineMounted] = useState(false);

@@ -180,21 +180,21 @@ func taskCriteria(t Todo) []BriefCriterion {
 
 func taskDetailOf(t listedTodo, ext bool) taskDetailRow {
 	row := taskDetailRow{
-		TaskSummary: *t.taskSummary, Notes: t.Notes, Origin: t.Origin, PlanID: t.PlanID,
-		DoneBy: t.DoneBy, DoneReason: t.DoneReason, CancelledReason: t.CancelledReason,
-		ReopenedAt: t.ReopenedAt, StartError: t.StartError, Quiet: t.Quiet,
-		Agents: nonNilSlice(t.Agents), Brief: t.Brief, Supervision: t.Supervision,
+		TaskSummary: *t.taskSummary, Notes: t.Notes, Origin: t.Origin, PlanID: t.PlanID, DoneBy: t.DoneBy, DoneReason: t.DoneReason, CancelledReason: t.CancelledReason,
+		ReopenedAt: t.ReopenedAt, StartError: t.StartError, Quiet: t.Quiet, Agents: nonNilSlice(t.Agents), Brief: t.Brief, Supervision: t.Supervision,
 		Stage: t.Stage, StageKind: t.StageKind, RuntimePhase: t.Phase, WaitState: t.WaitState,
 		Ask: t.Ask, DecisionReview: t.DecisionReview, Delivery: t.Delivery, Check: t.Check, ResultReport: t.ResultReport, ExternalRun: taskview.ExternalRun(t.ExternalRun),
 	}
-	// The detail neighborhood resolves direction with the sibling-aware pass; override the summary's pass with it.
+	if row.Ask != nil && row.Ask.ForBriefing && taskview.BriefingHoldReleased(t.View) {
+		ask := *row.Ask
+		ask.ForBriefing = false
+		row.Ask = &ask
+	}
 	row.EffectiveDirectionID, row.EffectiveDirectionName = wireids.ConversationID(t.EffectiveDirectionID), t.EffectiveDirectionName
 	if !ext {
-		row.DecisionLater = t.DecisionLater
-		row.Images = slices.Clone(t.Images)
+		row.DecisionLater, row.Images = t.DecisionLater, slices.Clone(t.Images)
 		for i := range row.Images {
-			row.Images[i].URL = "/api/v1/tasks/" + url.PathEscape(t.ID) + "/images/" + url.PathEscape(row.Images[i].ID) +
-				"?" + url.Values{assistantwire.ManagerQuery: {row.Manager.String()}}.Encode()
+			row.Images[i].URL = "/api/v1/tasks/" + url.PathEscape(t.ID) + "/images/" + url.PathEscape(row.Images[i].ID) + "?" + url.Values{assistantwire.ManagerQuery: {row.Manager.String()}}.Encode()
 		}
 	}
 	return row

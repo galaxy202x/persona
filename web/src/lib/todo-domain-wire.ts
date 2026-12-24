@@ -154,8 +154,8 @@ function coreRow(row: TaskSummary): Todo {
  * overlap is spread rather than re-listed; only the required created_at default, phase-derived closed clocks and the
  * wait's words are normalized. Rich projections (notes, view, agents, blockers) are absent from the list summary: the
  * session lists' own task links supply the Agents (`withLinkedAgents`), waiting rows get a detail read, and what the
- * summary already says stands in for the rest. Its home is its resolved direction until a detail names one
- * (`directionOriginFallback`), and a working task its supervisor is reviewing reads as that review, as its supervision says.
+ * summary already says stands in for the rest. A narrow summary without a detail read uses its resolved direction as
+ * its home, and a working task its supervisor is reviewing reads as that review, as its supervision says.
  */
 export function taskSummaryToTodo(summary: TaskSummary): Todo {
   if (!summary || typeof summary.id !== "string" || !summary.id) {
@@ -274,24 +274,11 @@ export function narrowWaitingFallback(summary: Pick<TaskSummary, "phase" | "effe
 }
 
 /**
- * Last-resort conversation home for a merged detail row. The shared membership rule
- * (`todoBelongsToConversation`, #35045) homes a task by `origin` or `supervision.supervisor`; a Core detail can
- * carry the resolved `effective_direction_id` without either membership field (the narrow summary carries it too).
- * When neither home field is present, stamp the resolved direction onto `origin` so direction conversations and the
- * workspace roster attribute the row correctly without touching `task-cards.ts`. Returns undefined when no fallback
- * is needed (a real origin/supervisor exists, or no direction is known).
- */
-export function directionOriginFallback(summary: Pick<TaskSummary, "effective_direction_id">, detail: Todo): Pick<Todo, "origin"> | undefined {
-  const direction = detail.effective_direction_id?.trim() || summary.effective_direction_id?.trim();
-  if (!direction) return undefined;
-  if (detail.origin?.trim() || detail.supervision?.supervisor?.trim()) return undefined;
-  return { origin: direction };
-}
-
-/**
- * Fold an enriched detail row back over its narrow summary row. The detail's rich fields win; a waiting row without a
- * detail (read failure or the bounded cap) keeps the summary scalars plus the conservative classification floor so
- * the Needs-you / To-verify surfaces still place it. Pure and id-keyed; returns a new array.
+ * Fold an enriched detail row back over its narrow summary row. The detail's rich fields and real `origin` win (never
+ * forging `origin` from direction), while the resolved `effective_direction_id` is preserved from detail or summary so
+ * `taskInConversation` attributes direction membership directly. A waiting row without a detail (read failure or the
+ * bounded cap) keeps the summary scalars plus the conservative classification floor so the Needs-you / To-verify
+ * surfaces still place it. Pure and id-keyed; returns a new array.
  */
 export function enrichDomainTaskRows(
   summaries: readonly TaskSummary[],
@@ -301,8 +288,13 @@ export function enrichDomainTaskRows(
     const base = taskSummaryToTodo(summary);
     const detail = details.get(summary.id);
     if (detail) {
-      // the detail's own home wins; the summary's direction stands in only where the detail names neither
-      return { ...base, ...detail, origin: detail.origin?.trim() ? detail.origin : directionOriginFallback(summary, detail)?.origin };
+      const effectiveDirection = detail.effective_direction_id?.trim() || summary.effective_direction_id?.trim();
+      return {
+        ...base,
+        ...detail,
+        origin: detail.origin?.trim() || undefined,
+        ...(effectiveDirection ? { effective_direction_id: effectiveDirection } : {}),
+      };
     }
     if (taskDetailEnrichmentNeeded(summary)) {
       return { ...base, ...narrowWaitingFallback(summary) };

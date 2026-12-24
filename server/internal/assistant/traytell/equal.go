@@ -32,6 +32,8 @@ func trayTodoEqual(a, b *assistantwire.TrayTodo) bool {
 		a.ItemType != b.ItemType ||
 		a.Audience != b.Audience ||
 		a.Origin != b.Origin ||
+		a.DirectionID != b.DirectionID ||
+		a.EffectiveDirectionID != b.EffectiveDirectionID ||
 		a.PlanID != b.PlanID ||
 		a.PartOf != b.PartOf ||
 		a.DoneBy != b.DoneBy ||

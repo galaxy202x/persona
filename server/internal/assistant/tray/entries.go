@@ -617,7 +617,9 @@ func (b *book) splitAnalysis(in *assistantwire.TrayInput, loc *time.Location, an
 		deliveryApproval := d != nil && d.Unblock == "user"
 		userCheck := t.DoneAt.IsZero() && reviewState(t) == reviewUserCheck
 		supervisesHere := t.Supervision != nil && t.Supervision.Supervisor == conversation
-		quietOwnerAskHere := t.Quiet && (isMain || supervisesHere) && (reviewState(t) == reviewUserCheck || openSupervisorNeedsUser(t))
+		supervisedElsewhere := t.Supervision != nil && t.Supervision.Supervisor != "" && !supervisesHere
+		ownsHere := isMain || supervisesHere || (!supervisedElsewhere && inConversation(t, conversation, false))
+		quietOwnerAskHere := t.Quiet && ownsHere && (reviewState(t) == reviewUserCheck || openSupervisorNeedsUser(t))
 		viewed := t
 		if quietOwnerAskHere {
 			c := *t

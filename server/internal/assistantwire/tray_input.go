@@ -50,6 +50,9 @@ type TrayTodo struct {
 	Audience string         `json:"audience,omitempty"`
 	// Origin is the conversation that handed it out; empty for a to-do made by hand.
 	Origin string `json:"origin,omitempty"`
+	// DirectionID is the to-do's explicit direction conversation; EffectiveDirectionID its board-resolved direction.
+	DirectionID          wireids.ConversationID `json:"direction_id,omitempty"`
+	EffectiveDirectionID wireids.ConversationID `json:"effective_direction_id,omitempty"`
 	// PlanID is its plan; PartOf its parent to-do; After and PrerequisiteBlockers the to-dos it waits for (the latter
 	// strict: absent from an older hub, present and maybe empty from a newer one).
 	PlanID               TrayPlanID          `json:"plan_id,omitempty"`
