@@ -250,7 +250,7 @@ export async function updateTodoReply(id: string, patch: TodoPatch, manager?: st
     );
     const removed = [known?.effective_direction_id, known?.direction_id]
       .map((cid) => cid?.trim())
-      .filter((cid): cid is string => Boolean(cid) && !retained.has(cid));
+      .filter((cid): cid is string => typeof cid === "string" && cid.length > 0 && !retained.has(cid));
     if (removed.length) forgetScopedTaskMembership(id, removed);
   }
   // The write may change projections that do not move `updated_at`; drop the enriched detail before the next read.
