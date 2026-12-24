@@ -8,6 +8,7 @@ import { forgetScopedTaskMembership } from "../../lib/task-conversation-membersh
 import type {
   CoreTaskPhase,
   CoreTaskWait,
+  TaskDetailRow,
   TaskDetailsResponse,
   TaskListCounts,
   TaskSummary,
@@ -180,6 +181,78 @@ export function getCachedTaskDetail(manager: string | undefined, id: string): Ta
   return detailCache.get(taskCompositeKey(manager, id));
 }
 
+function mergeDetailIntoTaskSummary(existing: TaskSummary, task: TaskDetailRow): TaskSummary {
+  const next: TaskSummary = {
+    ...existing,
+    id: task.id,
+    manager: task.manager,
+    title: task.title,
+    phase: task.phase,
+    updated_at: task.updated_at,
+  };
+
+  if (task.wait) {
+    next.wait = task.wait;
+  } else {
+    delete next.wait;
+  }
+
+  if (task.idle !== undefined) {
+    next.idle = task.idle;
+  } else if (task.phase !== "idle" || existing.phase !== "idle") {
+    delete next.idle;
+  }
+  if (task.working !== undefined) {
+    next.working = task.working;
+  } else if (task.phase !== "working" || existing.phase !== "working") {
+    delete next.working;
+  }
+  if (task.needs !== undefined) {
+    next.needs = task.needs;
+  } else if (task.phase !== "needs_you" || existing.phase !== "needs_you") {
+    delete next.needs;
+  }
+
+  if (typeof task.done_at === "string" && task.done_at) {
+    next.done_at = task.done_at;
+  } else if (task.phase !== existing.phase) {
+    delete next.done_at;
+  }
+  if (typeof task.cancelled_at === "string" && task.cancelled_at) {
+    next.cancelled_at = task.cancelled_at;
+  } else if (task.cancelled_at === null || task.phase !== "cancelled") {
+    delete next.cancelled_at;
+  }
+  if (typeof task.seen_at === "string" && task.seen_at) {
+    next.seen_at = task.seen_at;
+  } else if (task.seen_at === null) {
+    delete next.seen_at;
+  }
+
+  if (task.quiet === true) {
+    next.quiet = true;
+  } else if (task.quiet === false) {
+    delete next.quiet;
+  }
+
+  if (task.created_at) next.created_at = task.created_at;
+  if (task.due_at !== undefined) next.due_at = task.due_at;
+  if (task.part_of !== undefined) next.part_of = task.part_of;
+  if (task.project !== undefined) next.project = task.project;
+  if (task.effective_direction_id !== undefined) next.effective_direction_id = task.effective_direction_id;
+  if (task.effective_direction_name !== undefined) next.effective_direction_name = task.effective_direction_name;
+  if (task.role_pipeline !== undefined) next.role_pipeline = task.role_pipeline;
+  if (task.priority !== undefined) next.priority = task.priority;
+  if (task.failed_start_superseded !== undefined) next.failed_start_superseded = task.failed_start_superseded;
+  if (task.ask_pending !== undefined) {
+    next.ask_pending = task.ask_pending;
+  } else if (task.phase !== existing.phase) {
+    delete next.ask_pending;
+  }
+
+  return next;
+}
+
 export function setCachedTaskDetail(
   manager: string | undefined,
   id: string,
@@ -195,19 +268,12 @@ export function setCachedTaskDetail(
     fetchedAt: Date.now(),
   };
   detailCache.set(key, entry);
-  // Keep any matching summary row in sync with fresh title/phase/wait/updated_at.
+  // Keep any matching summary row in sync without stripping list-only or unchanged TaskSummary metadata.
   for (const [scopeKey, cachedList] of listCache) {
     const idx = cachedList.tasks.findIndex((row) => taskCompositeKey(row.manager, row.id) === key);
     if (idx >= 0) {
       const updatedTasks = cachedList.tasks.slice();
-      updatedTasks[idx] = {
-        id: detail.task.id,
-        manager: detail.task.manager,
-        title: detail.task.title,
-        phase: detail.task.phase,
-        updated_at: detail.task.updated_at,
-        ...(detail.task.wait ? { wait: detail.task.wait } : {}),
-      };
+      updatedTasks[idx] = mergeDetailIntoTaskSummary(cachedList.tasks[idx]!, detail.task);
       listCache.set(scopeKey, { ...cachedList, tasks: updatedTasks });
     }
   }
