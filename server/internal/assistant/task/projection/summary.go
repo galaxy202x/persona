@@ -228,6 +228,20 @@ func BriefingHoldReleased(view *assistantwire.TodoSummary) bool {
 	return view != nil && view.Section == assistantwire.TodoListSectionNeedsYou && view.Reason == assistantwire.TodoReasonOwnerDecides
 }
 
+// ReleaseBriefingHold returns a shallow copy of ask with its briefing-hold flag cleared when view has already released
+// a briefing-held decision; otherwise it returns ask unchanged.
+func ReleaseBriefingHold[T any](ask *T, forBriefing func(*T) *bool, view *assistantwire.TodoSummary) *T {
+	if ask == nil || !BriefingHoldReleased(view) {
+		return ask
+	}
+	if held := forBriefing(ask); held == nil || !*held {
+		return ask
+	}
+	cp := *ask
+	*forBriefing(&cp) = false
+	return &cp
+}
+
 func startFailed(f *todoview.Facts) bool {
 	if f.HasPriorAgentRound() {
 		return false

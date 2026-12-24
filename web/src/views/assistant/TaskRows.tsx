@@ -9,7 +9,7 @@ import { TaskGoal, GoalReturn } from "./TaskGoal";
 import { lazy, memo, Suspense, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { t } from "../../i18n";
 import { sanitizeOneLine, type QueuedRunningTask, type RowSteps } from "../../lib/assistant-overview";
-import { taskMeter, taskSubtaskMeter, type TaskCardMetadata, type TaskMeter } from "../../lib/task-cards";
+import { taskInConversation, taskMeter, taskSubtaskMeter, type TaskCardMetadata, type TaskMeter } from "../../lib/task-cards";
 import { answerableDecisionAsk, hubNeedsYouSection, ownerDeliveryApproval } from "../../lib/todo-triage";
 import { agentRowKey, agentRowLabel, agentRowMark, agentRowStopped, agentRowTone, todoChipLabel, todoChipState } from "../../lib/task-row-status";
 import type { NeedsYouItem, RunningTask } from "../../lib/assistant-entries";
@@ -638,7 +638,7 @@ function questionsIn(s: State, conversation: string) {
   const out: { todo: Todo; ix: Interaction }[] = [];
   const keys = new Set<string>();
   for (const t of s.todos) {
-    if (t.origin !== conversation || t.done_at) continue;
+    if (!taskInConversation(t, conversation) || t.done_at) continue;
     const mine = (t.agents ?? []).filter((a) => !a.released_at).map((a) => `${a.machine_id}/${a.session_id}`);
     mine.forEach((k) => keys.add(k));
     for (const ix of s.interactions) if (mine.includes(`${ix.machine_id}/${ix.session_id}`)) out.push({ todo: t, ix });
@@ -682,7 +682,7 @@ function dockTasksIn(s: State, conversation: string, plans: Record<string, TaskP
   const interactions = manager ? s.interactions.filter((ix) => sameManager(ix.manager, manager)) : s.interactions;
   const lookup = answeredLookup(taskSessionLookup(s), interactions, s.answered);
   return s.todos
-    .filter((t) => t.origin === conversation && (!manager || sameManager(t.manager, manager)))
+    .filter((t) => taskInConversation(t, conversation) && (!manager || sameManager(t.manager, manager)))
     .map((t) => ({ t, st: statusOf(t, lookup, plans) }))
     // a to-do nobody dispatched is not going on (#7552)
     .filter((x) => DOCK_RANK[x.st] !== undefined && (x.st !== "not_started" || beingStarted(x.t, plans)))
@@ -717,7 +717,7 @@ export const TaskDock = memo(function TaskDock({ conversation }: { conversation:
     s.assistant?.main,
   ));
   const going = useStoreRows((s) => dockTasksIn(s, conversation, plans, manager));
-  const mine = useStore((s) => s.todos.filter((t) => t.origin === conversation && sameManager(t.manager, manager)).length);
+  const mine = useStore((s) => s.todos.filter((t) => taskInConversation(t, conversation) && sameManager(t.manager, manager)).length);
   if (mine === 0 && agents.length === 0) return null;
   const capsule = DOCK_CAPSULE;
   const pill = cx(capsule, "max-w-[240px] gap-2 font-semibold");

@@ -324,8 +324,8 @@ func TestTellerEmitsDirectionConversationTrayFromEffectiveDirectionID(t *testing
 	for _, ev := range events {
 		if ev.Conversation == "dir-1" {
 			found = true
-			if ev.Entries.Verify == nil || ev.Entries.Verify.N != 1 || len(ev.Entries.Verify.Rows) != 1 || ev.Entries.Verify.Rows[0].Key != "task:t-verify" {
-				t.Fatalf("dir-1 verify entries = %+v, want [task:t-verify]", ev.Entries.Verify)
+			if ev.Tray.Rev != 1 || ev.Tray.Entries.Verify == nil || ev.Tray.Entries.Verify.N != 1 || len(ev.Tray.Entries.Verify.Rows) != 1 || ev.Tray.Entries.Verify.Rows[0].Key != "task:t-verify" {
+				t.Fatalf("dir-1 tray = %+v, want rev=1 verify=[task:t-verify]", ev.Tray)
 			}
 		}
 	}

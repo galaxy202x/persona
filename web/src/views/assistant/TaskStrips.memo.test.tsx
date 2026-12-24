@@ -127,4 +127,41 @@ describe("the task strips above a Persona conversation's composer", () => {
     act(() => setRoute("c1", "t2"));
     expect(chip()).toContain("Second task");
   });
+
+  it("includes direction-attributed tasks without matching origin in TaskQuestions and TaskDock (#40070)", async () => {
+    const bareDirTodo = {
+      id: "t-dir-bare",
+      title: "Bare direction task",
+      effective_direction_id: "dir-1",
+      created_at: now,
+      updated_at: now,
+      agents: [{ machine_id: "m1", session_id: "s-dir-1" }],
+    };
+    const mainOriginDirTodo = {
+      id: "t-dir-main",
+      title: "Main origin direction task",
+      origin: "main",
+      effective_direction_id: "dir-1",
+      created_at: later,
+      updated_at: later,
+      agents: [{ machine_id: "m1", session_id: "s-dir-2" }],
+    };
+    hub = {
+      todos: [bareDirTodo, mainOriginDirTodo],
+      sessions: [session("s-dir-1"), { ...session("s-dir-2"), state: "working", status: "working" }],
+      interactions: [question("ix-dir", "s-dir-1")],
+    };
+    await act(async () => {
+      await refresh();
+    });
+    act(() => root.render(<Chat conversation="dir-1" />));
+    expect(shown()).toBe("ix-dir");
+    expect(dock()).toContain("Bare direction task");
+    expect(dock()).toContain("Main origin direction task");
+    expect(host.querySelector('[data-testid="task-dock-board"]')).not.toBeNull();
+
+    act(() => root.render(<Chat conversation="dir-other" />));
+    expect(shown()).toBeUndefined();
+    expect(host.querySelector('[data-testid="task-dock"]')).toBeNull();
+  });
 });
