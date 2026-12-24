@@ -5,14 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/task/lifecycleapi"
 	"github.com/nwverse/persona/server/internal/db"
 )
-
-func ownerCancellationCard(d db.TodoDecisionRow) bool { return lifecycleapi.OwnerCancellationCard(d, timeKeyLayout, askDecisionPrefix, decisionReceiptKey) }
 
 // ownerCancellationDecision verifies an existing owner answer. The supervisor
 // supplies the exact decision it interprets as cancelling this follow-up; notes
@@ -25,39 +22,23 @@ func (s *Service) ownerCancellationDecision(ctx context.Context, t Todo, id stri
 	if err != nil {
 		return db.TodoDecisionRow{}, err
 	}
-	for _, d := range rows {
-		d.CreatedAt = d.CreatedAt.UTC()
-		if d.ID != id || d.TodoID != t.ID || d.SupersededBy != "" || strings.TrimSpace(d.Choice) == "" ||
-			d.CreatedAt.Before(t.CreatedAt.Truncate(time.Microsecond)) || t.ReopenedAt != nil && d.CreatedAt.Before(t.ReopenedAt.Truncate(time.Microsecond)) {
-			continue
-		}
-		if ownerCancellationCard(d) {
-			return d, nil
-		}
-		if d.Source == db.DecisionManual && d.SourceMachine != "" && d.SourceSession != "" {
-			// Only an owner decision can replace owner intent; Agent notes
-			// cannot manufacture consent or revoke the owner's recorded choice.
-			if lifecycleapi.LatestOwnerDecisionID(rows) == d.ID && s.verifiedChatCancellation(ctx, t, d) {
-				return d, nil
+	d, ok := lifecycleapi.MatchOwnerCancellationDecision(
+		rows, t.ID, id, t.CreatedAt, t.ReopenedAt, timeKeyLayout, askDecisionPrefix, decisionReceiptKey,
+		func(d db.TodoDecisionRow) bool {
+			return s.verifiedChatCancellation(ctx, t, d)
+		},
+		func(d db.TodoDecisionRow) bool {
+			ask, ok := s.askCopy(t.ID)
+			chosen := ask.Chosen
+			if chosen == "" && ask.Response == "" && ask.TextDelivery == "" {
+				chosen = ask.Recommend
 			}
-			continue
-		}
-		if d.Source != db.DecisionManual || d.SourceMachine != "" || d.SourceSession != "" {
-			continue
-		}
-		if strings.HasPrefix(d.SourceMessage, "inline-answer:") {
-			return d, nil
-		}
-		ask, ok := s.askCopy(t.ID)
-		chosen := ask.Chosen
-		// Taking the recommended option records AcceptedAt with an empty Chosen.
-		if chosen == "" && ask.Response == "" && ask.TextDelivery == "" {
-			chosen = ask.Recommend
-		}
-		if ok && decideAsk(&ask) && !ask.AcceptedAt.IsZero() && !ask.ByDefault && !ask.ByAssistant && !ask.BySupervisor && !ask.Superseded &&
-			chosen == d.Choice && ask.Reason == d.Question && !d.CreatedAt.Before(ask.AskedAt.Truncate(time.Microsecond)) && !acceptAskStale(&ask, t) {
-			return d, nil
-		}
+			return ok && decideAsk(&ask) && !ask.AcceptedAt.IsZero() && !ask.ByDefault && !ask.ByAssistant && !ask.BySupervisor && !ask.Superseded &&
+				chosen == d.Choice && ask.Reason == d.Question && !d.CreatedAt.Before(ask.AskedAt.Truncate(time.Microsecond)) && !acceptAskStale(&ask, t)
+		},
+	)
+	if ok {
+		return d, nil
 	}
 	return db.TodoDecisionRow{}, errors.New("owner_cancel_decision_id needs a current owner answer on this follow-up; an agent note or an unverified manual entry is not an owner cancellation")
 }
@@ -70,7 +51,7 @@ func (s *Service) ownerAbandonedFollowUp(ctx context.Context, target Todo, f rec
 	if target.ReopenedAt != nil && d.CreatedAt.Before(target.ReopenedAt.Truncate(time.Microsecond)) {
 		return false
 	}
-	rows, err := s.liveTodoDecisions(ctx, target.ID)
+	rows, err := lifecycleapi.LiveDecisions(ctx, s.todoDB(), target.ID, errNoDecisionStore)
 	return err == nil && lifecycleapi.OwnerAbandonmentMatches(rows, d)
 }
 

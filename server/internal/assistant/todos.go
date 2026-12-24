@@ -1340,7 +1340,9 @@ func hubClosedTask(t *Todo) bool {
 
 var errTodosUnavailable = errors.New("todos service unavailable")
 
-func ownerReadCloseCtx(ctx context.Context, r *http.Request) context.Context { return lifecycleapi.OwnerReadCloseCtx(ctx, r) }
+func ownerReadCloseCtx(ctx context.Context, r *http.Request) context.Context {
+	return lifecycleapi.OwnerReadCloseCtx(ctx, r)
+}
 
 func (s *Service) todoRoutes() {
 	s.parkWatchRoutes()

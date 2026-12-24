@@ -652,10 +652,17 @@ func ChainReviewTxCheck(prev, next func(context.Context, db.TodoReviewReads) err
 	}
 }
 
-// WrapReviewCancelTxCheck reads live decisions and supervision inside a locked ReviewTodo transaction
-// and runs check with the in-transaction decision snapshot and supervision row.
-func WrapReviewCancelTxCheck(id string, check func(context.Context, *db.TodoSupervisionRow) error) func(context.Context, db.TodoReviewReads) error {
+// WrapReviewCancelTxCheck reads the locked todo row, live decisions, and supervision inside a ReviewTodo
+// transaction and runs check with the in-transaction decision snapshot, locked row, and supervision row.
+func WrapReviewCancelTxCheck(id string, check func(context.Context, db.TodoRow, *db.TodoSupervisionRow) error) func(context.Context, db.TodoReviewReads) error {
 	return func(ctx context.Context, reads db.TodoReviewReads) error {
+		cur, ok, err := reads.TodoRowForReview(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return db.ErrTodoNotFound
+		}
 		decisions, err := reads.TodoDecisionsForReview(ctx, id)
 		if err != nil {
 			return err
@@ -668,7 +675,7 @@ func WrapReviewCancelTxCheck(id string, check func(context.Context, *db.TodoSupe
 		if hasSup {
 			sup = &supRow
 		}
-		return check(WithDecisionSnapshot(ctx, map[string][]db.TodoDecisionRow{id: decisions}, nil), sup)
+		return check(WithDecisionSnapshot(ctx, map[string][]db.TodoDecisionRow{id: decisions}, nil), cur, sup)
 	}
 }
 
@@ -687,6 +694,42 @@ func OwnerCancellationCard(d db.TodoDecisionRow, timeKeyLayout, askPrefix string
 	}
 	asked, err := time.Parse(timeKeyLayout, strings.TrimPrefix(d.AskID, askPrefix))
 	return err == nil && d.SourceMessage == d.AskID && d.AskID == receiptKey(asked)
+}
+
+// MatchOwnerCancellationDecision locates and verifies the active owner cancellation decision id in rows.
+func MatchOwnerCancellationDecision(
+	rows []db.TodoDecisionRow,
+	todoID, id string,
+	createdAt time.Time,
+	reopenedAt *time.Time,
+	timeKeyLayout, askPrefix string,
+	receiptKey func(time.Time) string,
+	verifiedChat func(db.TodoDecisionRow) bool,
+	matchesAsk func(db.TodoDecisionRow) bool,
+) (db.TodoDecisionRow, bool) {
+	for _, d := range rows {
+		d.CreatedAt = d.CreatedAt.UTC()
+		if d.ID != id || d.TodoID != todoID || d.SupersededBy != "" || strings.TrimSpace(d.Choice) == "" ||
+			d.CreatedAt.Before(createdAt.Truncate(time.Microsecond)) || reopenedAt != nil && d.CreatedAt.Before(reopenedAt.Truncate(time.Microsecond)) {
+			continue
+		}
+		if OwnerCancellationCard(d, timeKeyLayout, askPrefix, receiptKey) {
+			return d, true
+		}
+		if d.Source == db.DecisionManual && d.SourceMachine != "" && d.SourceSession != "" {
+			if LatestOwnerDecisionID(rows) == d.ID && verifiedChat(d) {
+				return d, true
+			}
+			continue
+		}
+		if d.Source != db.DecisionManual || d.SourceMachine != "" || d.SourceSession != "" {
+			continue
+		}
+		if strings.HasPrefix(d.SourceMessage, "inline-answer:") || matchesAsk(d) {
+			return d, true
+		}
+	}
+	return db.TodoDecisionRow{}, false
 }
 
 // WrapCancelDecisionGuard builds the transactional cancel guard callback that skips already-terminal rows
@@ -814,7 +857,9 @@ func InvestigationGuardKey(err error) string {
 }
 
 // IsInvestigationGuardError reports whether err is an investigation closeout or handoff guard error.
-func IsInvestigationGuardError(err error) bool { return InvestigationGuardKey(err) != "" }
+func IsInvestigationGuardError(err error) bool {
+	return InvestigationGuardKey(err) != ""
+}
 
 // IsInvestigationReviewRequiredError reports whether err requires supervisor review of investigation findings.
 func IsInvestigationReviewRequiredError(err error) bool {

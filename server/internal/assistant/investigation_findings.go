@@ -104,7 +104,9 @@ func cleanInvestigationFindings(in []json.RawMessage) ([]investigationFinding, e
 	}
 	return out, nil
 }
-func hasFindingDropOption(options []DecisionOption) bool { return slices.ContainsFunc(options, func(o DecisionOption) bool { return len(o.DropsFindings) > 0 }) }
+func hasFindingDropOption(options []DecisionOption) bool {
+	return slices.ContainsFunc(options, func(o DecisionOption) bool { return len(o.DropsFindings) > 0 })
+}
 
 func findingDropNotice(l i18n.Lang, i int, o DecisionOption) string {
 	return i18n.T(l, "assistant-reports.finding_drop_option", i18n.Args{"n": i + 1, "label": o.Label, "ids": strings.Join(o.DropsFindings, ", ")})
@@ -491,11 +493,12 @@ func (s *Service) investigationDecisionMatches(ctx context.Context, parent Todo,
 	if ask.AcceptedAt.IsZero() {
 		return false
 	}
-	decisions, err := s.liveTodoDecisions(ctx, target.ID)
+	decisions, err := lifecycleapi.LiveDecisions(ctx, s.todoDB(), target.ID, errNoDecisionStore)
 	return err == nil && lifecycleapi.DecisionMatchesFinding(decisions, f.Next, ask.Headline, ask.Reason, ask.AskedAt, ask.ByDefault)
 }
-func findingActionMet(v *Supervision, next string) bool { return v != nil && taskapp.FindingActionMet(v.Criteria, next) }
-func findingActionMetCurrent(t Todo, next string) bool { return t.Supervision != nil && taskapp.FindingActionMetSince(t.Supervision.Criteria, next, t.ReopenedAt, t.Supervision.ResumedAt) }
+func findingActionMet(v *Supervision, next string) bool {
+	return v != nil && taskapp.FindingActionMet(v.Criteria, next)
+}
 func (s *Service) findingDoneCovered(parent Todo, v *Supervision, next string) bool {
 	if findingActionMet(v, next) {
 		return true
@@ -510,7 +513,7 @@ func (s *Service) findingDoneCovered(parent Todo, v *Supervision, next string) b
 	return false
 }
 func (s *Service) investigationDropRecorded(ctx context.Context, id string, f recordedFinding) bool {
-	decisions, err := s.liveTodoDecisions(ctx, id)
+	decisions, err := lifecycleapi.LiveDecisions(ctx, s.todoDB(), id, errNoDecisionStore)
 	return err == nil && lifecycleapi.DropDecisionRecorded(decisions, f.Disposition.Drop, f.ID, f.ReportedAt)
 }
 
@@ -920,7 +923,7 @@ func (s *Service) reviewInvestigationFindings(ctx context.Context, t Todo, in *f
 		}
 		return "", problem
 	}
-	if summary := formatCloseoutBoundCriteria(boundNotes); summary != "" {
+	if summary := lifecycleapi.FormatCloseoutBoundCriteria(boundNotes, oneLine, clip); summary != "" {
 		_, _ = s.appendFeed(ctx, cmp.Or(t.Origin, supervisorOf(t)), feedRouted, t.ID, map[string]string{
 			"text": i18n.T(i18n.From(ctx), "assistant-tasks.investigation_closeout_acceptance_prefix") + summary,
 			"from": routedFromAssistant,
@@ -936,8 +939,6 @@ func (s *Service) reviewInvestigationFindings(ctx context.Context, t Todo, in *f
 	s.dismissAgentSendReplyWaitsForTodo(reviewer, t.ID, time.Now(), t.Agents...)
 	return closeoutgate.FindingsReviewReply(in.Version, current.DoneAt != nil), nil
 }
-
-func formatCloseoutBoundCriteria(notes []string) string { return lifecycleapi.FormatCloseoutBoundCriteria(notes, oneLine, clip) }
 
 type receivedFinding struct {
 	ParentID  string          `json:"parent_todo_id"`
@@ -983,8 +984,14 @@ func (s *Service) investigationReceivedFindings(id string) []receivedFinding {
 	})
 	return found
 }
-func (s *Service) receivedFindingsCloseError(t Todo, checks []ReviewCheck) error { return s.receivedFindingsTransitionError(context.Background(), t, checks, false) }
-func (s *Service) receivedFindingsCancelError(ctx context.Context, t Todo) error { return s.receivedFindingsTransitionError(ctx, t, nil, true) }
+func (s *Service) receivedFindingsCloseError(t Todo, checks []ReviewCheck) error {
+	return s.receivedFindingsTransitionError(context.Background(), t, checks, false)
+}
+
+func (s *Service) receivedFindingsCancelError(ctx context.Context, t Todo) error {
+	return s.receivedFindingsTransitionError(ctx, t, nil, true)
+}
+
 func refreshCancelTodo(base Todo, cur db.TodoRow, sup *db.TodoSupervisionRow) Todo {
 	base.Title, base.Notes, base.DoneAt, base.DoneBy, base.StartError, base.ReopenedAt = cur.Title, cur.Notes, cur.DoneAt, cur.DoneBy, cur.StartError, cur.ReopenedAt
 	if sup != nil {
@@ -992,8 +999,11 @@ func refreshCancelTodo(base Todo, cur db.TodoRow, sup *db.TodoSupervisionRow) To
 	}
 	return base
 }
+
 func (s *Service) chainCancelHandoffTxCheck(prev func(context.Context, db.TodoReviewReads) error, base Todo) func(context.Context, db.TodoReviewReads) error {
-	return lifecycleapi.ChainReviewTxCheck(prev, lifecycleapi.WrapReviewCancelTxCheck(base.ID, func(ctx context.Context, sup *db.TodoSupervisionRow) error { return s.receivedFindingsCancelError(ctx, refreshCancelTodo(base, todoRowOf(base), sup)) }))
+	return lifecycleapi.ChainReviewTxCheck(prev, lifecycleapi.WrapReviewCancelTxCheck(base.ID, func(ctx context.Context, cur db.TodoRow, sup *db.TodoSupervisionRow) error {
+		return s.receivedFindingsCancelError(ctx, refreshCancelTodo(base, cur, sup))
+	}))
 }
 func (s *Service) receivedFindingsTransitionError(ctx context.Context, t Todo, checks []ReviewCheck, ownerCancel bool) error {
 	for _, received := range s.investigationReceivedFindings(t.ID) {
@@ -1006,7 +1016,7 @@ func (s *Service) receivedFindingsTransitionError(ctx context.Context, t Todo, c
 			parentTodo = Todo{ID: received.ParentID}
 		}
 		fu := followUpFact(parentTodo, t)
-		if findingActionMetCurrent(t, f.Next) || !ownerCancel && fu.CriteriaSatisfy(f.Next) || slices.ContainsFunc(checks, func(c ReviewCheck) bool {
+		if (t.Supervision != nil && taskapp.FindingActionMetSince(t.Supervision.Criteria, f.Next, t.ReopenedAt, t.Supervision.ResumedAt)) || !ownerCancel && fu.CriteriaSatisfy(f.Next) || slices.ContainsFunc(checks, func(c ReviewCheck) bool {
 			return sameCriterion(c.Criterion, f.Next) && c.Met && strings.TrimSpace(c.Evidence) != ""
 		}) {
 			continue
@@ -1063,8 +1073,7 @@ func (s *Service) investigationCloseErrorWithProbe(ctx context.Context, t Todo, 
 	}
 	return s.receivedFindingsCloseError(t, currentAcceptedReviewChecks(t))
 }
-func (s *Service) liveTodoDecisions(ctx context.Context, todoID string) ([]db.TodoDecisionRow, error) { return lifecycleapi.LiveDecisions(ctx, s.todoDB(), todoID, errNoDecisionStore) }
-func (s *Service) closeGuardContext(ctx context.Context, list []listedTodo) context.Context {
+func (s *Service) closeGuardInputs(ctx context.Context, list []listedTodo) (context.Context, map[string]bool) {
 	seen, ids := map[string]bool{}, []string(nil)
 	for i := range list {
 		live, ok := s.todoNow(list[i].ID)
@@ -1083,11 +1092,7 @@ func (s *Service) closeGuardContext(ctx context.Context, list []listedTodo) cont
 			}
 		}
 	}
-	return lifecycleapi.PrefetchDecisions(ctx, s.todoDB(), ids, observeTodoListInput[map[string][]db.TodoDecisionRow], rejectTodoListCache)
-}
-func (s *Service) receivedFindingTargets() map[string]bool {
 	s.todos.mu.RLock()
-	defer s.todos.mu.RUnlock()
 	targets := map[string]bool{}
 	s.visitInvestigationFindingsLocked(func(_ string, items []recordedFinding) {
 		for _, f := range items {
@@ -1096,7 +1101,8 @@ func (s *Service) receivedFindingTargets() map[string]bool {
 			}
 		}
 	})
-	return targets
+	s.todos.mu.RUnlock()
+	return lifecycleapi.PrefetchDecisions(ctx, s.todoDB(), ids, observeTodoListInput[map[string][]db.TodoDecisionRow], rejectTodoListCache), targets
 }
 func (s *Service) markCloseBlockers(ctx context.Context, f *projection.Facts, listed Todo, received map[string]bool) {
 	live, ok := s.todoNow(listed.ID)
@@ -1128,8 +1134,13 @@ func (s *Service) markCloseBlockers(ctx context.Context, f *projection.Facts, li
 		}
 	}
 }
-func isInvestigationGuardError(err error) bool { return lifecycleapi.IsInvestigationGuardError(err) }
-func isInvestigationReviewRequiredError(err error) bool { return lifecycleapi.IsInvestigationReviewRequiredError(err) }
+func isInvestigationGuardError(err error) bool {
+	return lifecycleapi.IsInvestigationGuardError(err)
+}
+
+func isInvestigationReviewRequiredError(err error) bool {
+	return lifecycleapi.IsInvestigationReviewRequiredError(err)
+}
 
 const (
 	investigationReviewWakeCooldown = 10 * time.Minute

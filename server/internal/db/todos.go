@@ -1364,12 +1364,19 @@ func CancelTodoTxGuarded(ctx context.Context, tx pgx.Tx, id, reason string, expe
 	if cur.Kind == KindConcern && cur.DoneAt == nil {
 		return nil, ErrConcernUnreported
 	}
+	edit, err := readTodoStateEdit(ctx, tx, id, machine)
+	if err != nil {
+		return nil, err
+	}
 	if guard != nil {
-		decisions, err := ListTodoDecisionsTx(ctx, tx, id)
+		supRow, hasSup, supXmin, err := getTodoSupervisionLockedTx(ctx, tx, id)
 		if err != nil {
 			return nil, err
 		}
-		supRow, hasSup, err := GetTodoSupervisionTx(ctx, tx, id)
+		if supXmin != edit.row.supervisionVersion {
+			return nil, ErrTodoStateConflict
+		}
+		decisions, err := ListTodoDecisionsTx(ctx, tx, id)
 		if err != nil {
 			return nil, err
 		}
@@ -1380,10 +1387,6 @@ func CancelTodoTxGuarded(ctx context.Context, tx pgx.Tx, id, reason string, expe
 		if err := guard(ctx, *cur, sup, decisions); err != nil {
 			return nil, err
 		}
-	}
-	edit, err := readTodoStateEdit(ctx, tx, id, machine)
-	if err != nil {
-		return nil, err
 	}
 	if err := writeTodoCompletion(ctx, tx, cur, edit, DoneByCancelled, reason, updatedAt, nil); err != nil {
 		return nil, err

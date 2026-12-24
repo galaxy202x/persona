@@ -27,6 +27,13 @@ func newDispositionTestStore() *dispositionTestStore {
 
 type dispositionReviewTxReads struct{ s *dispositionTestStore }
 
+func (r dispositionReviewTxReads) TodoRowForReview(_ context.Context, todoID string) (db.TodoRow, bool, error) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	row, ok := r.s.todos[todoID]
+	return row, ok, nil
+}
+
 func (r dispositionReviewTxReads) TodoSupervisionForReview(_ context.Context, todoID string) (db.TodoSupervisionRow, bool, error) {
 	r.s.mu.Lock()
 	defer r.s.mu.Unlock()

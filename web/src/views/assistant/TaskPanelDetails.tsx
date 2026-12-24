@@ -119,11 +119,11 @@ export default function TaskPanelDetails({ todo, verification = false, hideOrigi
           </p>
         )}
         <div className="flex flex-wrap gap-2">
-          {!verification && (!open || todo.kind !== "concern") && (!open || !closeGuardOf(todo)) && (
+          {!verification && (!open || todo.kind !== "concern") && ((!open || !closeGuardOf(todo)) ? (
             <Button size="sm" className="touch-hit" icon={open ? "check" : "undo"} onClick={() => void toggleDone(todo, open)}>
               {t(open ? "todos.complete" : "todos.reopen")}
             </Button>
-          )}
+          ) : null)}
           <Button size="sm" className="touch-hit" tone="quiet" icon="external" href={href({ name: "todos", id: todo.id, manager: todo.manager })}>
             {t("assistant-taskpanel.open_todo")}
           </Button>

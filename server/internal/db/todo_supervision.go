@@ -188,15 +188,31 @@ func (d *DB) ListTodoSupervision(ctx context.Context) ([]TodoSupervisionRow, err
 
 // GetTodoSupervisionTx reads one todo's supervision ledger inside the caller's transaction.
 func GetTodoSupervisionTx(ctx context.Context, tx pgx.Tx, todoID string) (TodoSupervisionRow, bool, error) {
+	r, ok, _, err := getTodoSupervisionTx(ctx, tx, todoID, false)
+	return r, ok, err
+}
+
+// getTodoSupervisionLockedTx locks and reads one todo's supervision ledger (in todos -> todo_supervision order),
+// returning its Postgres xmin so callers can verify it matches the snapshot captured by readTodoStateEdit.
+func getTodoSupervisionLockedTx(ctx context.Context, tx pgx.Tx, todoID string) (TodoSupervisionRow, bool, string, error) {
+	return getTodoSupervisionTx(ctx, tx, todoID, true)
+}
+
+func getTodoSupervisionTx(ctx context.Context, tx pgx.Tx, todoID string, forUpdate bool) (TodoSupervisionRow, bool, string, error) {
 	var r TodoSupervisionRow
 	var when, auto, waits, ownerWork, criteria []byte
-	err := tx.QueryRow(ctx, `SELECT todo_id, supervisor, done_when, expect_minutes, state, round, reviews, auto_review, waits, owner_work, updated_at, criteria, pending_since, supervisor_source, cardless_told_at, investigation_findings, followed_up_at, resumed_at, quiet_until, quiet_since
-		FROM todo_supervision WHERE todo_id = $1`, todoID).Scan(&r.TodoID, &r.Supervisor, &when, &r.ExpectMinutes, &r.State, &r.Round, &r.Reviews, &auto, &waits, &ownerWork, &r.UpdatedAt, &criteria, &r.PendingSince, &r.SupervisorSource, &r.CardlessToldAt, &r.InvestigationFindings, &r.FollowedUpAt, &r.ResumedAt, &r.QuietUntil, &r.QuietSince)
+	var xmin string
+	q := `SELECT todo_id, supervisor, done_when, expect_minutes, state, round, reviews, auto_review, waits, owner_work, updated_at, criteria, pending_since, supervisor_source, cardless_told_at, investigation_findings, followed_up_at, resumed_at, quiet_until, quiet_since, xmin::text
+		FROM todo_supervision WHERE todo_id = $1`
+	if forUpdate {
+		q += ` FOR UPDATE`
+	}
+	err := tx.QueryRow(ctx, q, todoID).Scan(&r.TodoID, &r.Supervisor, &when, &r.ExpectMinutes, &r.State, &r.Round, &r.Reviews, &auto, &waits, &ownerWork, &r.UpdatedAt, &criteria, &r.PendingSince, &r.SupervisorSource, &r.CardlessToldAt, &r.InvestigationFindings, &r.FollowedUpAt, &r.ResumedAt, &r.QuietUntil, &r.QuietSince, &xmin)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return TodoSupervisionRow{}, false, nil
+		return TodoSupervisionRow{}, false, "", nil
 	}
 	if err != nil {
-		return TodoSupervisionRow{}, false, err
+		return TodoSupervisionRow{}, false, "", err
 	}
 	if len(auto) > 0 {
 		r.AutoReview = auto
@@ -210,7 +226,7 @@ func GetTodoSupervisionTx(ctx context.Context, tx pgx.Tx, todoID string) (TodoSu
 	_ = json.Unmarshal(when, &r.DoneWhen)
 	_ = json.Unmarshal(criteria, &r.Criteria)
 	r.Criteria = AlignTodoCriteria(r.DoneWhen, r.Criteria)
-	return r, true, nil
+	return r, true, xmin, nil
 }
 
 // TodoSupervisionGuard binds an asynchronous update or answer to its observed execution.
@@ -405,11 +421,19 @@ func putTodoSupervision(ctx context.Context, q execer, r TodoSupervisionRow) err
 
 // TodoReviewReads is the narrow transaction-scoped read surface a TodoReviewGuard.CheckTx may use.
 type TodoReviewReads interface {
+	TodoRowForReview(ctx context.Context, todoID string) (TodoRow, bool, error)
 	TodoSupervisionForReview(ctx context.Context, todoID string) (TodoSupervisionRow, bool, error)
 	TodoDecisionsForReview(ctx context.Context, todoID string) ([]TodoDecisionRow, error)
 }
 
-type reviewTxReads struct{ tx pgx.Tx }
+type reviewTxReads struct {
+	tx  pgx.Tx
+	cur TodoRow
+}
+
+func (r reviewTxReads) TodoRowForReview(_ context.Context, _ string) (TodoRow, bool, error) {
+	return r.cur, true, nil
+}
 
 func (r reviewTxReads) TodoSupervisionForReview(ctx context.Context, todoID string) (TodoSupervisionRow, bool, error) {
 	return GetTodoSupervisionTx(ctx, r.tx, todoID)
@@ -540,7 +564,7 @@ func reviewDoneTodo(ctx context.Context, tx pgx.Tx, id, reason string, accepted 
 		return nil, false, ErrTodoRepositoryRevision
 	}
 	if expected.CheckTx != nil {
-		if err := expected.CheckTx(ctx, reviewTxReads{tx}); err != nil {
+		if err := expected.CheckTx(ctx, reviewTxReads{tx: tx, cur: *cur}); err != nil {
 			return nil, false, err
 		}
 	}

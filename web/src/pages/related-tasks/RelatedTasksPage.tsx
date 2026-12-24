@@ -70,7 +70,7 @@ const FROM_SUMMARY: Record<Exclude<keyof TaskSummary, "id" | "manager">, boolean
   title: true, phase: true, updated_at: true, created_at: true, done_at: true, cancelled_at: true, due_at: true,
   priority: true, quiet: true, project: true, effective_direction_id: true, effective_direction_name: true,
   ask_pending: true, idle: true, working: true, needs: true, role_pipeline: true, failed_start_superseded: true,
-  seen_at: true, part_of: true,
+  seen_at: true, part_of: true, close_guard: true,
   // the summary's wait is the narrower Core wait (no waiting_on, no wake condition): handled in withLive
   wait: false,
 };
@@ -87,6 +87,10 @@ export function withLive(read: Todo, live: Todo): Todo {
   const next: Record<string, unknown> = { ...read };
   const from = live as unknown as Record<string, unknown>;
   for (const [key, take] of Object.entries(FROM_SUMMARY)) if (take && key in from) next[key] = from[key];
+  if (live.close_guard_known) {
+    next.close_guard = live.close_guard;
+    next.close_guard_known = true;
+  }
   if (live.wait != null) next.wait = read.wait ?? live.wait;
   else if (phase !== "waiting") next.wait = undefined;
   return next as unknown as Todo;

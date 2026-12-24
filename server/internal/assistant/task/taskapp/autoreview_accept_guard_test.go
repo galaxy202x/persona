@@ -40,6 +40,10 @@ type fakeReviewReads struct {
 	decisions []db.TodoDecisionRow
 }
 
+func (f fakeReviewReads) TodoRowForReview(context.Context, string) (db.TodoRow, bool, error) {
+	return db.TodoRow{ID: f.row.TodoID}, true, nil
+}
+
 func (f fakeReviewReads) TodoSupervisionForReview(context.Context, string) (db.TodoSupervisionRow, bool, error) {
 	return f.row, f.ok, nil
 }

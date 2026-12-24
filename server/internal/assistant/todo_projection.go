@@ -60,7 +60,9 @@ func (s *Service) todoProjectionOf(ctx context.Context, list []listedTodo, now t
 
 // projectTodoRows is shared by list reads and view rechecks. For a subset, superseded supplies failed-start
 // relationships from the whole list that the subset might not contain.
-func (s *Service) projectTodoRows(ctx context.Context, list []listedTodo, now time.Time, superseded map[string][2]string, cfg Settings, bounded bool) todoProjection { return s.projectTodoReads(ctx, list, now, superseded, cfg, bounded, true) }
+func (s *Service) projectTodoRows(ctx context.Context, list []listedTodo, now time.Time, superseded map[string][2]string, cfg Settings, bounded bool) todoProjection {
+	return s.projectTodoReads(ctx, list, now, superseded, cfg, bounded, true)
+}
 
 // projectTodoReads uses the legacy placements for shared view tracking and builds
 // the flat summaries for Core reads and their revision.
@@ -159,7 +161,9 @@ func (s *Service) projectTodoReads(ctx context.Context, list []listedTodo, now t
 	return p
 }
 
-func todoQueuedPlanIDs(list []listedTodo) []string { return projection.MapIDs(list, func(row listedTodo) string { return row.ID }) }
+func todoQueuedPlanIDs(list []listedTodo) []string {
+	return projection.MapIDs(list, func(row listedTodo) string { return row.ID })
+}
 
 // projectionQueuedTask shares display-only queued-plan reads within one round; dispatch and CAS keep fresh reads.
 func (s *Service) projectionQueuedTask(ctx context.Context, todo Todo, bounded bool, ids []string) (*PlanTask, error) {
@@ -648,9 +652,13 @@ func toRepoGatePR(fallbackURL string, obs TodoPRStatus) repoGatePR {
 	return repoGatePR{URL: cmp.Or(strings.TrimSpace(obs.URL), strings.TrimSpace(fallbackURL)), State: obs.State, Draft: obs.Draft, Review: obs.Review, Checks: obs.Checks, Conflicts: obs.Conflicts}
 }
 
-func normalizeRepoGateURL(raw string) string { return projection.NormalizeRepoGateURL(raw) }
+func normalizeRepoGateURL(raw string) string {
+	return projection.NormalizeRepoGateURL(raw)
+}
 
-func applyTodoProjectionSettings(f *projection.Facts, cfg Settings) { f.ApplySLA(prioritizeOwnerRequestsOf(cfg), cfg.todosV2PendingReviewSLAHours(), cfg.todosV2CanWaitSLAHours()) }
+func applyTodoProjectionSettings(f *projection.Facts, cfg Settings) {
+	f.ApplySLA(prioritizeOwnerRequestsOf(cfg), cfg.todosV2PendingReviewSLAHours(), cfg.todosV2CanWaitSLAHours())
+}
 
 // hasParkInteractionLink says whether this park's projection must retain its workers' pending cards, even after release.
 func hasParkInteractionLink(v *Supervision) bool {
@@ -703,8 +711,7 @@ func (s *Service) todoRunsForRows(ctx context.Context, list []listedTodo) todoRu
 
 func (s *Service) todoFactsWithRuns(ctx context.Context, list []listedTodo, loc *time.Location, runs todoRunInputs) []projection.Facts {
 	facts := make([]projection.Facts, len(list))
-	received := s.receivedFindingTargets()
-	guardCtx := s.closeGuardContext(ctx, list)
+	guardCtx, received := s.closeGuardInputs(ctx, list)
 	for i := range list {
 		t := &list[i]
 		linked := hasParkInteractionLink(t.Supervision)
@@ -862,10 +869,14 @@ func (p todoProjection) byID() map[string]assistantwire.TodoSummary {
 func (p todoProjection) counts() assistantwire.TodoCounts { return projection.Counts(p.facts, p.views) }
 
 // sharedBlockers are prerequisites or external blockers shared by open to-dos.
-func (p todoProjection) sharedBlockers() []assistantwire.TodoSharedBlocker { return projection.SharedBlockers(p.facts, p.views) }
+func (p todoProjection) sharedBlockers() []assistantwire.TodoSharedBlocker {
+	return projection.SharedBlockers(p.facts, p.views)
+}
 
 // todoPlaces are the list's places, each project's titled by the knowledge base (todoProjectTitles).
-func (s *Service) todoPlaces(ctx context.Context, p todoProjection) assistantwire.TodoPlaces { return projection.Places(p.facts, p.views, s.todoProjectTitles(ctx, p.facts)) }
+func (s *Service) todoPlaces(ctx context.Context, p todoProjection) assistantwire.TodoPlaces {
+	return projection.Places(p.facts, p.views, s.todoProjectTitles(ctx, p.facts))
+}
 
 // todoProjectTitles are the titles of the live projects the to-dos are in, by slug, as ownProject finds them; a
 // project it does not find, or a knowledge base that cannot be read, leaves the place titled by its slug.

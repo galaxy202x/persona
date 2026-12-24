@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -176,5 +177,66 @@ func TestCommittedRevisionPropagatedAcrossLifecycleDBWrites(t *testing.T) {
 	}
 	if failed.StateRevision != stored.StateRevision || failed.StateRevision != taken.StateRevision+1 {
 		t.Fatalf("FailTodo StateRevision = %d, DB = %d, want %d", failed.StateRevision, stored.StateRevision, taken.StateRevision+1)
+	}
+}
+
+func TestCancelTodoGuardedLocksSupervisionWithStateEdit(t *testing.T) {
+	d := open(t)
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	if err := d.CreateTodo(t.Context(), TodoRow{
+		ID: "cancel-sup-lock", Title: "Guarded cancel", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.PutTodoSupervision(t.Context(), TodoSupervisionRow{
+		TodoID: "cancel-sup-lock", Supervisor: "conv1", State: "pending_review", UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	inGuard := make(chan struct{})
+	releaseGuard := make(chan struct{})
+	putDone := make(chan error, 1)
+	guardErr := errors.New("handoff blocked")
+
+	cancelDone := make(chan error, 1)
+	go func() {
+		_, err := d.CancelTodoGuarded(t.Context(), "cancel-sup-lock", "try cancel", nil, now.Add(time.Minute),
+			func(_ context.Context, _ TodoRow, sup *TodoSupervisionRow, _ []TodoDecisionRow) error {
+				if sup == nil || sup.TodoID != "cancel-sup-lock" {
+					return errors.New("missing locked supervision row")
+				}
+				close(inGuard)
+				<-releaseGuard
+				return guardErr
+			})
+		cancelDone <- err
+	}()
+
+	<-inGuard
+	resumedAt := now.Add(30 * time.Second)
+	go func() {
+		putDone <- d.PutTodoSupervision(t.Context(), TodoSupervisionRow{
+			TodoID: "cancel-sup-lock", Supervisor: "conv1", State: "pending_review",
+			ResumedAt: &resumedAt, UpdatedAt: resumedAt,
+		})
+	}()
+
+	select {
+	case err := <-putDone:
+		t.Fatalf("PutTodoSupervision completed while CancelTodoGuarded held supervision lock (err=%v)", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	close(releaseGuard)
+	if err := <-cancelDone; !errors.Is(err, guardErr) {
+		t.Fatalf("CancelTodoGuarded err = %v, want %v", err, guardErr)
+	}
+	if err := <-putDone; err != nil {
+		t.Fatalf("PutTodoSupervision after rollback: %v", err)
+	}
+	row, err := d.GetTodo(t.Context(), "cancel-sup-lock")
+	if err != nil || row.DoneAt != nil {
+		t.Fatalf("rolled back cancel mutated row: %+v, %v", row, err)
 	}
 }

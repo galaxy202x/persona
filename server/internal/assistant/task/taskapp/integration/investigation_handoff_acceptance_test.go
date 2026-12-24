@@ -747,4 +747,77 @@ func TestInvestigationHandoffCancelBlockedAndViewSurfacesCloseGuard(t *testing.T
 			t.Fatalf("expected 409 version_conflict (current_version=3), got %d %s", code, body)
 		}
 	})
+
+	t.Run("supervisor_cancel_uses_locked_row_reopened_at", func(t *testing.T) {
+		fx := newDispositionFixture(t)
+		now := time.Now().UTC().Truncate(time.Second)
+		metAt := now.Add(-10 * time.Minute)
+		reopenedAt := now.Add(-time.Minute)
+		fx.seedTodo(db.TodoRow{ID: "todo_source", Title: "Audit", Origin: "conv1", CreatedAt: metAt}, &db.TodoSupervisionRow{
+			TodoID: "todo_source", Supervisor: "conv1", State: "accepted",
+			InvestigationFindings: json.RawMessage(`{"version":1,"confirmed":1,"items":[{"id":"f1","summary":"Gap","next":"Repair request validation","disposition":{"follow_up_todo_ids":["todo_receiver"]}}]}`),
+		})
+		fx.seedTodo(db.TodoRow{ID: "todo_receiver", Title: "Repair request validation", Notes: "Repair request validation", Origin: "conv1", CreatedAt: metAt}, &db.TodoSupervisionRow{
+			TodoID: "todo_receiver", Supervisor: "conv1", State: "pending_review",
+			DoneWhen: []string{"Repair request validation"},
+			Criteria: []db.TodoCriterion{{Criterion: "Repair request validation", State: "met", Evidence: "Previous round proof", At: &metAt, By: "supervisor:conv1"}},
+		})
+		raceStore := &reviewCancelRaceStore{
+			dispositionTestStore: fx.store,
+			beforeCheckTx: func() {
+				fx.store.mu.Lock()
+				row := fx.store.todos["todo_receiver"]
+				row.ReopenedAt = &reopenedAt
+				fx.store.todos["todo_receiver"] = row
+				fx.store.mu.Unlock()
+			},
+		}
+		fx.s = newService(assistant.Options{Hub: fx.hub, Store: func() assistant.Store { return raceStore }, Logf: func(string, ...any) {}})
+
+		res := fx.tool("conv1", "task_review", map[string]any{
+			"todo_id": "todo_receiver", "verdict": "cancelled", "note": "Cancel using stale round proof",
+		})
+		if !res.IsError || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "Complete or reassign the investigation finding") {
+			t.Fatalf("raced ReopenedAt in DB must reject supervisor cancel inside CheckTx, got %+v", res)
+		}
+		row, err := fx.store.GetTodo(t.Context(), "todo_receiver")
+		if err != nil || row.DoneAt != nil {
+			t.Fatalf("raced supervisor cancel unexpectedly closed receiver: %+v, %v", row, err)
+		}
+	})
+
+	t.Run("direct_cancel_installs_guard_when_memory_stale_closed_but_db_reopened", func(t *testing.T) {
+		fx := handoffAcceptanceFixture(t, false)
+		now := time.Now().UTC().Truncate(time.Second)
+		closedAt := now.Add(-10 * time.Minute)
+		fx.store.mu.Lock()
+		row := fx.store.todos["todo_receiver"]
+		row.DoneAt = &closedAt
+		row.DoneBy = db.DoneByReview
+		fx.store.todos["todo_receiver"] = row
+		fx.store.mu.Unlock()
+
+		raceStore := &guardedCancelRaceStore{dispositionTestStore: fx.store}
+		fx.s = newService(assistant.Options{Hub: fx.hub, Store: func() assistant.Store { return raceStore }, Logf: func(string, ...any) {}})
+		// Warm in-memory book while receiver still appears closed, then reopen in DB without reloading memory.
+		if gCode, gBody := fx.httpJSON(http.MethodGet, "/api/v1/todos/todo_receiver", nil); gCode != http.StatusOK {
+			t.Fatalf("warm GET: %d %s", gCode, gBody)
+		}
+		fx.store.mu.Lock()
+		row = fx.store.todos["todo_receiver"]
+		row.DoneAt = nil
+		row.DoneBy = ""
+		row.ReopenedAt = &now
+		fx.store.todos["todo_receiver"] = row
+		fx.store.mu.Unlock()
+
+		code, body := fx.httpJSON(http.MethodPost, "/api/v1/todos/todo_receiver/cancel", map[string]any{"reason": "cancel stale-closed memory row"})
+		if code != http.StatusConflict || !strings.Contains(string(body), `"outside_decision_pending"`) {
+			t.Fatalf("direct cancel with stale closed memory row must still run locked tx guard, got %d %s", code, body)
+		}
+		persisted, err := fx.store.GetTodo(t.Context(), "todo_receiver")
+		if err != nil || persisted.DoneAt != nil {
+			t.Fatalf("blocked cancel unexpectedly closed reopened receiver: %+v, %v", persisted, err)
+		}
+	})
 }

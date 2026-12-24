@@ -72,7 +72,9 @@ func testOwnerCancellation(t *testing.T, scenario string) {
 	if _, err := reviewErr(s, receiver.ID, map[string]any{"verdict": reviewCancelled, "note": "Stop work"}); err == nil {
 		t.Fatal("a note alone bypassed the finding guard")
 	}
-	cancel := func(id, decision string) { reviewTask(t, s, id, map[string]any{"verdict": reviewCancelled, "owner_cancel_decision_id": decision, "note": "Stop work"}) }
+	cancel := func(id, decision string) {
+		reviewTask(t, s, id, map[string]any{"verdict": reviewCancelled, "owner_cancel_decision_id": decision, "note": "Stop work"})
+	}
 	pending := scenario == "pending" || scenario == "superseded_open"
 	if pending {
 		requireSupervisionOK(t, s.recordFollowUpAbandonment(ctx, "conv1", receiver, d.ID))
