@@ -163,7 +163,7 @@ func (s *Service) todoSeenRoutes() {
 					s.writeTaskReply(w, t)
 					return nil
 				}
-				apierr.WriteJSON(w, s.todoWriteReply(ctx, id, obs, &t))
+				apierr.WriteJSON(w, s.todoWriteReply(ownerReadCloseCtx(ctx, r), id, obs, &t))
 				return nil
 			}))
 	}

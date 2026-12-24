@@ -251,7 +251,7 @@ func (s *Service) editTodoChecked(ctx context.Context, id string, e db.TodoEdit,
 	if err := validateTodoWaitingEdit(cur.WaitingKind, cur.WaitingOn, e); err != nil {
 		return Todo{}, err
 	}
-	if e.Done != nil && *e.Done && cur.DoneAt == nil && !lifecycleapi.HasOwnerOutsideWithdraw(ctx) && s.outsideBackingPending(id) {
+	if e.Done != nil && *e.Done && !cur.closedForGood() && !lifecycleapi.HasOwnerOutsideWithdraw(ctx) && s.outsideBackingPending(id) {
 		return Todo{}, errOutsideDecisionPending
 	}
 	if cur.isConcern() && cur.DoneAt == nil && e.Done != nil && *e.Done {
@@ -273,11 +273,11 @@ func (s *Service) editTodoChecked(ctx context.Context, id string, e db.TodoEdit,
 	}
 	var staleChecked []TodoAgent
 	var staleGone bool
-	if e.Done != nil && *e.Done && cur.DoneAt == nil {
+	if e.Done != nil && *e.Done && !cur.closedForGood() {
 		staleChecked, staleGone = s.probeConfirmedStaleWorkers(ctx, cur)
 	}
 	var ow *ownerOutsideWithdrawal
-	if e.Done != nil && *e.Done && cur.DoneAt == nil && !cur.isConcern() && lifecycleapi.HasOwnerOutsideWithdraw(ctx) {
+	if e.Done != nil && *e.Done && !cur.closedForGood() && !cur.isConcern() && lifecycleapi.HasOwnerOutsideWithdraw(ctx) {
 		var err error
 		if ow, err = s.beginOwnerOutsideWithdraw(ctx, id); err != nil {
 			return Todo{}, err
@@ -310,7 +310,7 @@ func (s *Service) editTodoChecked(ctx context.Context, id string, e db.TodoEdit,
 		}
 	}
 	if e.Done != nil && *e.Done {
-		if current, ok := s.todoNow(id); ok && current.DoneAt == nil {
+		if current, ok := s.todoNow(id); ok && !current.closedForGood() {
 			if err := s.investigationCloseErrorWithProbe(ctx, current, staleChecked, staleGone); err != nil {
 				unlock()
 				return Todo{}, err
@@ -789,7 +789,7 @@ func (s *Service) cancelTodo(ctx context.Context, id, reason string, expectedVer
 		s.todos.writing.Unlock()
 		return Todo{}, db.ErrTodoNotFound
 	}
-	if err := lifecycleapi.CheckPreWithdrawCAS(s.todoDB() != nil, expectedVersion, base.StateRevision); err != nil {
+	if err := lifecycleapi.CheckCancelCAS(ctx, s.store(), id, expectedVersion, base.StateRevision); err != nil {
 		s.todos.writing.Unlock()
 		return Todo{}, err
 	}
@@ -797,11 +797,13 @@ func (s *Service) cancelTodo(ctx context.Context, id, reason string, expectedVer
 		s.todos.writing.Unlock()
 		return Todo{}, db.ErrConcernUnreported
 	}
+	var cancelGuard func(context.Context, db.TodoRow, []db.TodoDecisionRow) error
 	if !base.closedForGood() {
 		if err := s.receivedFindingsCancelError(ctx, base); err != nil {
 			s.todos.writing.Unlock()
 			return Todo{}, err
 		}
+		cancelGuard = lifecycleapi.WrapCancelDecisionGuard(id, func(gctx context.Context) error { return s.receivedFindingsCancelError(gctx, base) })
 	}
 	if ow != nil && ow.pending {
 		if err := ow.commit(ctx); err != nil {
@@ -810,13 +812,9 @@ func (s *Service) cancelTodo(ctx context.Context, id, reason string, expectedVer
 		}
 	}
 	now := time.Now().UTC()
-	row, err := lifecycleapi.ExecuteCancel(ctx, s.store(), id, reason, expectedVersion, now, func() (db.TodoRow, bool, bool) {
-		base, ok := s.todoNow(id)
-		if !ok {
-			return db.TodoRow{}, false, false
-		}
+	row, err := lifecycleapi.ExecuteCancelGuarded(ctx, s.store(), id, reason, expectedVersion, now, func() (db.TodoRow, bool, bool) {
 		return todoRowOf(base), base.isConcern(), true
-	})
+	}, cancelGuard)
 	if err != nil {
 		ow.rollback(ctx)
 		s.todos.writing.Unlock()

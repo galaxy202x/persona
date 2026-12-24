@@ -276,3 +276,26 @@ func TestOwnerReadCloseCtxAndDecisionSnapshot(t *testing.T) {
 		t.Fatalf("expected cached decision snapshot hit, got %+v err=%v single=%d", got, err, st.single)
 	}
 }
+
+type stubVersionStore struct {
+	row *db.TodoRow
+}
+
+func (s *stubVersionStore) GetTodo(_ context.Context, _ string) (*db.TodoRow, error) {
+	return s.row, nil
+}
+
+func TestCheckCancelCASChecksPersistedVersionForSmallerAndLargerMismatch(t *testing.T) {
+	st := &stubVersionStore{row: &db.TodoRow{ID: "t1", StateRevision: 2}}
+	for _, bad := range []int64{1, 3} {
+		v := bad
+		err := lifecycleapi.CheckCancelCAS(context.Background(), st, "t1", &v, 2)
+		if err == nil || !strings.Contains(err.Error(), "version") {
+			t.Fatalf("expected version conflict for expected=%d current=2, got %v", bad, err)
+		}
+	}
+	okVer := int64(2)
+	if err := lifecycleapi.CheckCancelCAS(context.Background(), st, "t1", &okVer, 2); err != nil {
+		t.Fatalf("matching version rejected: %v", err)
+	}
+}

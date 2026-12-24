@@ -214,6 +214,17 @@ func TestFindingHelpers(t *testing.T) {
 	if !FindingCriteriaSupervisorMet(met) || !FindingActionMet(met, next) {
 		t.Fatal("supervisor-verified met criterion was rejected")
 	}
+	oldAt := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	cycleAt := oldAt.Add(time.Minute)
+	dated := []db.TodoCriterion{{Criterion: next, State: "met", Evidence: "checked", At: &oldAt, By: "supervisor:conv1"}}
+	if FindingActionMetSince(dated, next, &cycleAt, nil) || FindingActionMetSince(dated, next, nil, &cycleAt) ||
+		FindingCriteriaSupervisorMetSince(dated, &cycleAt, nil) || FindingActionMetSince(met, next, &cycleAt, nil) {
+		t.Fatal("stale or undated criterion passed reopened/resumed cycle check")
+	}
+	fresh := []db.TodoCriterion{{Criterion: next, State: "met", Evidence: "rechecked", At: &cycleAt, By: "supervisor:conv1"}}
+	if !FindingActionMetSince(fresh, next, &cycleAt, &cycleAt) || !FindingCriteriaSupervisorMetSince(fresh, &cycleAt, &cycleAt) {
+		t.Fatal("fresh reopened/resumed criterion was rejected")
+	}
 	if FindingCriteriaSupervisorMet(nil) || FindingActionMet([]db.TodoCriterion{{Criterion: next, State: "met", Evidence: "checked", By: "agent"}}, next) {
 		t.Fatal("non-supervisor or empty criteria unexpectedly passed")
 	}

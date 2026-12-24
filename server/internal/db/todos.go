@@ -1318,10 +1318,16 @@ func writeTodoCompletion(ctx context.Context, tx pgx.Tx, cur *TodoRow, edit todo
 // CancelTodo transitions a to-do directly into the FSM cancelled lifecycle state with an optional reason and
 // expected_version optimistic concurrency guard (#39867). Concerns still close only via ReportConcern.
 func (d *DB) CancelTodo(ctx context.Context, id, reason string, expectedVersion *int64, updatedAt time.Time) (*TodoRow, error) {
+	return d.CancelTodoGuarded(ctx, id, reason, expectedVersion, updatedAt, nil)
+}
+
+// CancelTodoGuarded cancels id inside a transaction and runs guard after locking the todo row and checking
+// expectedVersion and concern state, passing the locked row and its live in-transaction decisions.
+func (d *DB) CancelTodoGuarded(ctx context.Context, id, reason string, expectedVersion *int64, updatedAt time.Time, guard func(ctx context.Context, cur TodoRow, decisions []TodoDecisionRow) error) (*TodoRow, error) {
 	var row *TodoRow
 	err := d.Transaction(ctx, func(tx pgx.Tx) error {
 		var err error
-		row, err = CancelTodoTx(ctx, tx, id, reason, expectedVersion, updatedAt, d.todoState)
+		row, err = CancelTodoTxGuarded(ctx, tx, id, reason, expectedVersion, updatedAt, d.todoState, guard)
 		return err
 	})
 	if err != nil {
@@ -1332,6 +1338,11 @@ func (d *DB) CancelTodo(ctx context.Context, id, reason string, expectedVersion 
 
 // CancelTodoTx performs a guarded FSM cancellation inside the caller's transaction.
 func CancelTodoTx(ctx context.Context, tx pgx.Tx, id, reason string, expectedVersion *int64, updatedAt time.Time, machine TodoStateMachine) (*TodoRow, error) {
+	return CancelTodoTxGuarded(ctx, tx, id, reason, expectedVersion, updatedAt, machine, nil)
+}
+
+// CancelTodoTxGuarded performs a guarded FSM cancellation inside tx, invoking guard after the row lock and CAS check.
+func CancelTodoTxGuarded(ctx context.Context, tx pgx.Tx, id, reason string, expectedVersion *int64, updatedAt time.Time, machine TodoStateMachine, guard func(ctx context.Context, cur TodoRow, decisions []TodoDecisionRow) error) (*TodoRow, error) {
 	reason = strings.TrimSpace(reason)
 	if utf8.RuneCountInString(reason) > MaxTodoWaitingOnLen {
 		return nil, assistantwire.ErrTodoCancelReasonTooLong
@@ -1352,6 +1363,15 @@ func CancelTodoTx(ctx context.Context, tx pgx.Tx, id, reason string, expectedVer
 	}
 	if cur.Kind == KindConcern && cur.DoneAt == nil {
 		return nil, ErrConcernUnreported
+	}
+	if guard != nil {
+		decisions, err := ListTodoDecisionsTx(ctx, tx, id)
+		if err != nil {
+			return nil, err
+		}
+		if err := guard(ctx, *cur, decisions); err != nil {
+			return nil, err
+		}
 	}
 	edit, err := readTodoStateEdit(ctx, tx, id, machine)
 	if err != nil {

@@ -104,23 +104,16 @@ func cleanInvestigationFindings(in []json.RawMessage) ([]investigationFinding, e
 	}
 	return out, nil
 }
-func hasFindingDropOption(options []DecisionOption) bool {
-	return slices.ContainsFunc(options, func(o DecisionOption) bool { return len(o.DropsFindings) > 0 })
-}
+func hasFindingDropOption(options []DecisionOption) bool { return slices.ContainsFunc(options, func(o DecisionOption) bool { return len(o.DropsFindings) > 0 }) }
 
 func findingDropNotice(l i18n.Lang, i int, o DecisionOption) string {
-	return i18n.T(l, "assistant-reports.finding_drop_option", i18n.Args{
-		"n": i + 1, "label": o.Label, "ids": strings.Join(o.DropsFindings, ", "),
-	})
+	return i18n.T(l, "assistant-reports.finding_drop_option", i18n.Args{"n": i + 1, "label": o.Label, "ids": strings.Join(o.DropsFindings, ", ")})
 }
 
 // Treat every answer on a drop card (including Keep) as owner-only.
 func findingDropCard(question string, options []DecisionOption) bool {
-	if hasFindingDropOption(options) {
-		return true
-	}
 	_, legacy := taskapp.FindingDropIDs(question)
-	return legacy
+	return hasFindingDropOption(options) || legacy
 }
 
 func findingDropScope(options []DecisionOption) []string {
@@ -454,10 +447,11 @@ func staleInvestigationCancelAllowed(cur Todo, checked []TodoAgent, workersGone 
 }
 func followUpFact(parent, target Todo) closeoutgate.FollowUp {
 	doneWhen, criteria := []string(nil), []db.TodoCriterion(nil)
+	var resumedAt *time.Time
 	if target.Supervision != nil {
-		doneWhen, criteria = target.Supervision.DoneWhen, target.Supervision.Criteria
+		doneWhen, criteria, resumedAt = target.Supervision.DoneWhen, target.Supervision.Criteria, target.Supervision.ResumedAt
 	}
-	return closeoutgate.NewFollowUp(target.ID, parent.ID, target.PartOf, target.Title, target.Notes, target.DoneBy, target.StartError, doneWhen, criteria, target.After, target.DoneAt, target.Cancelled(), target.isConcern(), target.Supervision != nil && target.Supervision.Supervisor != "").WithBindRoot(parent.PartOf)
+	return closeoutgate.NewFollowUp(target.ID, parent.ID, target.PartOf, target.Title, target.Notes, target.DoneBy, target.StartError, doneWhen, criteria, target.After, target.DoneAt, target.Cancelled(), target.isConcern(), target.Supervision != nil && target.Supervision.Supervisor != "").WithBindRoot(parent.PartOf).WithCycleTimes(target.ReopenedAt, resumedAt)
 }
 func (s *Service) investigationActionCovered(ctx context.Context, parent Todo, f recordedFinding, closing bool) bool {
 	ids := f.Disposition.followUpIDs()
@@ -501,8 +495,9 @@ func (s *Service) investigationDecisionMatches(ctx context.Context, parent Todo,
 	decisions, err := s.liveTodoDecisions(ctx, target.ID)
 	return err == nil && lifecycleapi.DecisionMatchesFinding(decisions, f.Next, ask.Headline, ask.Reason, ask.AskedAt, ask.ByDefault)
 }
-func findingActionMet(v *Supervision, next string) bool {
-	return v != nil && taskapp.FindingActionMet(v.Criteria, next)
+func findingActionMet(v *Supervision, next string) bool { return v != nil && taskapp.FindingActionMet(v.Criteria, next) }
+func findingActionMetCurrent(t Todo, next string) bool {
+	return t.Supervision != nil && taskapp.FindingActionMetSince(t.Supervision.Criteria, next, t.ReopenedAt, t.Supervision.ResumedAt)
 }
 func (s *Service) findingDoneCovered(parent Todo, v *Supervision, next string) bool {
 	if findingActionMet(v, next) {
@@ -1013,7 +1008,7 @@ func (s *Service) receivedFindingsTransitionError(ctx context.Context, t Todo, c
 			parentTodo = Todo{ID: received.ParentID}
 		}
 		fu := followUpFact(parentTodo, t)
-		if findingActionMet(t.Supervision, f.Next) || !ownerCancel && fu.CriteriaSatisfy(f.Next) || slices.ContainsFunc(checks, func(c ReviewCheck) bool {
+		if findingActionMetCurrent(t, f.Next) || !ownerCancel && fu.CriteriaSatisfy(f.Next) || slices.ContainsFunc(checks, func(c ReviewCheck) bool {
 			return sameCriterion(c.Criterion, f.Next) && c.Met && strings.TrimSpace(c.Evidence) != ""
 		}) {
 			continue
@@ -1077,7 +1072,7 @@ func (s *Service) closeGuardContext(ctx context.Context, list []listedTodo) cont
 	seen, ids := map[string]bool{}, []string(nil)
 	for i := range list {
 		live, ok := s.todoNow(list[i].ID)
-		if !ok || live.DoneAt != nil || live.Supervision == nil || live.Supervision.Investigation.unreportedEmpty() {
+		if !ok || live.closedForGood() || live.Supervision == nil || live.Supervision.Investigation.unreportedEmpty() {
 			continue
 		}
 		for _, f := range live.Supervision.Investigation.Items {
@@ -1112,7 +1107,7 @@ func (s *Service) markCloseBlockers(ctx context.Context, f *projection.Facts, li
 	if !ok {
 		live = listed
 	}
-	if live.DoneAt != nil {
+	if live.closedForGood() {
 		return
 	}
 	if !lifecycleapi.HasOwnerOutsideWithdraw(ctx) && s.outsideBackingPending(live.ID) {

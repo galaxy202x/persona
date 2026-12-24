@@ -225,6 +225,32 @@ it.each([
   expect(todoWithDetail(olderRow, { ...snapshot, data: full }).supervision).toBe(full.supervision);
 });
 
+it("does not resurrect a cleared close_guard from a stale detail when refresh fails with unchanged updated_at", () => {
+  const staleDetail: Todo = {
+    ...full,
+    updated_at: at,
+    close_guard: { code: "investigation_handoff_open" },
+    view: { phase: "todo", section: "todo", reason: "rest", rank: 0, close_guard: { code: "investigation_handoff_open" } },
+  };
+  const clearedCoreRow: Todo = {
+    ...row,
+    notes: undefined,
+    updated_at: at,
+    close_guard: undefined,
+    view: undefined,
+  };
+  const clearedLegacyRow: Todo = {
+    ...row,
+    updated_at: at,
+    close_guard: undefined,
+    view: { phase: "todo", section: "todo", reason: "rest", rank: 0 },
+  };
+  const failed = { data: staleDetail, loading: false, error: new Error("Detail unavailable") };
+  expect(todoWithDetail(clearedCoreRow, failed).close_guard).toBeUndefined();
+  expect(todoWithDetail(clearedLegacyRow, failed).close_guard).toBeUndefined();
+  expect(todoWithDetail(clearedLegacyRow, failed).view?.close_guard).toBeUndefined();
+});
+
 it.each([undefined, projected.manager])("reads full details for Manager %s separately from the list", async (manager) => {
   row = { ...row, manager };
   full = { ...full, manager };

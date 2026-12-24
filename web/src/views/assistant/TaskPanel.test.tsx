@@ -898,4 +898,57 @@ describe("close guard in task panel details footer", () => {
     const buttons = [...details()!.querySelectorAll("button")].map((button) => button.textContent?.trim());
     expect(buttons).not.toContain(t("todos.complete"));
   });
+
+  it("restores the Done button when a fresh Core list clears close_guard even if detail refresh fails", async () => {
+    Object.assign(getState(), { assistant: { manager: "assistant", tasks_kernel: true, conversations: [] } });
+    await act(async () => { patchAssistant({ tasks_kernel: true }); });
+    const id = "core-cleared-task";
+    let guarded = true;
+    let failDetail = false;
+    const makeCoreTask = () => ({
+      id,
+      manager: "assistant",
+      title: "Fix handoff gap",
+      phase: "todo",
+      updated_at: at,
+      created_at: at,
+      ...(guarded ? { close_guard: { code: "investigation_handoff_open" as const } } : {}),
+    });
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const target = String(url);
+      if (target.endsWith(`/tasks/${id}/repositories`)) {
+        return new Response(JSON.stringify({ schema_version: 1, manager: defaultManager(), todo_id: id, revision: 0, repositories: [] }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (target.endsWith(`/tasks/${id}`)) {
+        if (failDetail) return new Response("unavailable", { status: 503 });
+        return new Response(JSON.stringify({ task: makeCoreTask(), criteria: [], rounds: [], decisions: [], ask: null }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (target.includes("/tasks")) {
+        return new Response(JSON.stringify({ tasks: [makeCoreTask()], counts: { open: 1, closed: 0, needs_you: 0 } }), { headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({}), { headers: { "Content-Type": "application/json" } });
+    }));
+
+    await act(async () => {
+      applyCompleteSessions([]);
+      await refreshTodos();
+    });
+    act(() => {
+      openPanel({ kind: "task", todo: id });
+      root.render(<StrictMode><SidePanel /><Toasts /></StrictMode>);
+    });
+    const details = () => host.querySelector('[data-testid="task-panel-details"]');
+    await expect.poll(() => details()?.querySelector('[data-testid="task-panel-close-guard"]')?.getAttribute("data-close-guard-code"), { timeout: 5_000 })
+      .toBe("investigation_handoff_open");
+
+    // Parent reassigns the handoff: receiver updated_at is unchanged, list omits close_guard, detail refresh fails.
+    guarded = false;
+    failDetail = true;
+    await act(async () => { await refreshTodos(); });
+    for (let i = 0; i < 4; i++) await settle();
+
+    await expect.poll(() => details()?.querySelector('[data-testid="task-panel-close-guard"]'), { timeout: 5_000 }).toBeNull();
+    const done = [...details()!.querySelectorAll("button")].find((button) => button.textContent?.trim() === t("todos.complete"));
+    expect(done).toBeDefined();
+  });
 });

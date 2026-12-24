@@ -262,14 +262,33 @@ func FindingDoneWhenHas(doneWhen []string, next string) bool {
 	return slices.ContainsFunc(doneWhen, func(criterion string) bool { return SameCriterion(criterion, next) })
 }
 
+func criterionFreshForCycle(c db.TodoCriterion, reopenedAt, resumedAt *time.Time) bool {
+	if c.ReturnPending {
+		return false
+	}
+	if reopenedAt != nil && (c.At == nil || c.At.Before(*reopenedAt)) {
+		return false
+	}
+	if resumedAt != nil && (c.At == nil || c.At.Before(*resumedAt)) {
+		return false
+	}
+	return true
+}
+
 // FindingCriteriaSupervisorMet reports whether every criterion is marked met with supervisor evidence.
 func FindingCriteriaSupervisorMet(criteria []db.TodoCriterion) bool {
+	return FindingCriteriaSupervisorMetSince(criteria, nil, nil)
+}
+
+// FindingCriteriaSupervisorMetSince reports whether every criterion is marked met with supervisor evidence
+// that is fresh for the current reopen/resume cycle.
+func FindingCriteriaSupervisorMetSince(criteria []db.TodoCriterion, reopenedAt, resumedAt *time.Time) bool {
 	if len(criteria) == 0 {
 		return false
 	}
 	for _, criterion := range criteria {
 		if criterion.State != "met" || strings.TrimSpace(criterion.Evidence) == "" ||
-			!strings.HasPrefix(criterion.By, "supervisor:") {
+			!strings.HasPrefix(criterion.By, "supervisor:") || !criterionFreshForCycle(criterion, reopenedAt, resumedAt) {
 			return false
 		}
 	}
@@ -278,9 +297,15 @@ func FindingCriteriaSupervisorMet(criteria []db.TodoCriterion) bool {
 
 // FindingActionMet reports whether criteria contains a supervisor-verified met entry for next.
 func FindingActionMet(criteria []db.TodoCriterion, next string) bool {
+	return FindingActionMetSince(criteria, next, nil, nil)
+}
+
+// FindingActionMetSince reports whether criteria contains a supervisor-verified met entry for next
+// that is fresh for the current reopen/resume cycle.
+func FindingActionMetSince(criteria []db.TodoCriterion, next string, reopenedAt, resumedAt *time.Time) bool {
 	return slices.ContainsFunc(criteria, func(c db.TodoCriterion) bool {
 		return SameCriterion(c.Criterion, next) && c.State == "met" && strings.TrimSpace(c.Evidence) != "" &&
-			strings.HasPrefix(c.By, "supervisor:")
+			strings.HasPrefix(c.By, "supervisor:") && criterionFreshForCycle(c, reopenedAt, resumedAt)
 	})
 }
 

@@ -34,6 +34,52 @@ func (s *coldHandoffStore) TodoDetailsByID(_ context.Context, ids []string) ([]d
 	return out, nil
 }
 
+type guardedCancelRaceStore struct {
+	*dispositionTestStore
+	beforeLock func()
+}
+
+func (s *guardedCancelRaceStore) CancelTodoGuarded(
+	ctx context.Context,
+	id, reason string,
+	expectedVersion *int64,
+	updatedAt time.Time,
+	guard func(ctx context.Context, cur db.TodoRow, decisions []db.TodoDecisionRow) error,
+) (*db.TodoRow, error) {
+	if s.beforeLock != nil {
+		s.beforeLock()
+	}
+	s.mu.Lock()
+	cur, ok := s.todos[id]
+	if !ok {
+		s.mu.Unlock()
+		return nil, db.ErrTodoNotFound
+	}
+	if err := db.CheckExpectedVersion(expectedVersion, cur.StateRevision); err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	decisions := []db.TodoDecisionRow{}
+	for _, d := range s.decisions {
+		if d.TodoID == id && d.SupersededBy == "" {
+			decisions = append(decisions, d)
+		}
+	}
+	s.mu.Unlock()
+	if guard != nil {
+		if err := guard(ctx, cur, decisions); err != nil {
+			return nil, err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur = s.todos[id]
+	cur.ProjectCancelled(reason, updatedAt)
+	s.todos[id] = cur
+	cp := cur
+	return &cp, nil
+}
+
 func handoffAcceptanceFixture(t *testing.T, withoutCriteria bool) *dispositionFixture {
 	t.Helper()
 	fx := newDispositionFixture(t)
@@ -224,7 +270,7 @@ func TestInvestigationHandoffCancelBlockedAndViewSurfacesCloseGuard(t *testing.T
 		}
 	})
 
-	t.Run("failed_start_cancel_blocked", func(t *testing.T) {
+	t.Run("failed_start_cancel_and_complete_blocked_and_view_surfaces_close_guard", func(t *testing.T) {
 		for _, path := range []string{"/api/v1/todos/todo_receiver/cancel", "/api/v1/tasks/todo_receiver/cancel"} {
 			fx := handoffAcceptanceFixture(t, false)
 			at := time.Now().UTC().Add(-time.Minute)
@@ -236,6 +282,22 @@ func TestInvestigationHandoffCancelBlockedAndViewSurfacesCloseGuard(t *testing.T
 			fx.store.todos["todo_receiver"] = row
 			fx.store.mu.Unlock()
 			fx.s = newService(assistant.Options{Hub: fx.hub, Store: func() assistant.Store { return fx.store }, Logf: func(string, ...any) {}})
+
+			for _, readPath := range []string{"/api/v1/todos/todo_receiver", "/api/v1/tasks/todo_receiver"} {
+				rCode, rBody := fx.httpJSON(http.MethodGet, readPath, nil)
+				if rCode != http.StatusOK || !strings.Contains(string(rBody), `"investigation_handoff_open"`) {
+					t.Fatalf("%s failed-start missing close_guard: %d %s", readPath, rCode, rBody)
+				}
+			}
+
+			patchCode, patchBody := fx.httpJSON(http.MethodPatch, "/api/v1/todos/todo_receiver", map[string]any{"done": true})
+			if patchCode != http.StatusConflict || !strings.Contains(string(patchBody), `"outside_decision_pending"`) {
+				t.Fatalf("failed-start manual completion bypassed handoff guard: %d %s", patchCode, patchBody)
+			}
+			persisted, err := fx.store.GetTodo(t.Context(), "todo_receiver")
+			if err != nil || persisted.StartError == "" || persisted.DoneBy != "" {
+				t.Fatalf("blocked failed-start completion mutated row: %+v, %v", persisted, err)
+			}
 
 			code, body := fx.httpJSON(http.MethodPost, path, map[string]any{"reason": "drop failed start"})
 			var reply struct {
@@ -275,24 +337,26 @@ func TestInvestigationHandoffCancelBlockedAndViewSurfacesCloseGuard(t *testing.T
 	})
 
 	t.Run("stale_expected_version_returns_version_conflict_before_handoff_guard", func(t *testing.T) {
-		fx := handoffAcceptanceFixture(t, false)
-		fx.store.mu.Lock()
-		row := fx.store.todos["todo_receiver"]
-		row.StateRevision = 2
-		fx.store.todos["todo_receiver"] = row
-		fx.store.mu.Unlock()
-		fx.s = newService(assistant.Options{Hub: fx.hub, Store: func() assistant.Store { return fx.store }, Logf: func(string, ...any) {}})
+		for _, badVer := range []int64{1, 3} {
+			fx := handoffAcceptanceFixture(t, false)
+			fx.store.mu.Lock()
+			row := fx.store.todos["todo_receiver"]
+			row.StateRevision = 2
+			fx.store.todos["todo_receiver"] = row
+			fx.store.mu.Unlock()
+			fx.s = newService(assistant.Options{Hub: fx.hub, Store: func() assistant.Store { return fx.store }, Logf: func(string, ...any) {}})
 
-		code, body := fx.httpJSON(http.MethodPost, "/api/v1/todos/todo_receiver/cancel", map[string]any{"expected_version": 1, "reason": "stale"})
-		var reply struct {
-			Code           string `json:"code"`
-			CurrentVersion int64  `json:"current_version"`
-		}
-		if err := json.Unmarshal(body, &reply); err != nil {
-			t.Fatal(err)
-		}
-		if code != http.StatusConflict || reply.Code != "version_conflict" || reply.CurrentVersion != 2 {
-			t.Fatalf("expected 409 version_conflict (current_version=2), got %d %s", code, body)
+			code, body := fx.httpJSON(http.MethodPost, "/api/v1/todos/todo_receiver/cancel", map[string]any{"expected_version": badVer, "reason": "stale"})
+			var reply struct {
+				Code           string `json:"code"`
+				CurrentVersion int64  `json:"current_version"`
+			}
+			if err := json.Unmarshal(body, &reply); err != nil {
+				t.Fatal(err)
+			}
+			if code != http.StatusConflict || reply.Code != "version_conflict" || reply.CurrentVersion != 2 {
+				t.Fatalf("expected_version=%d: expected 409 version_conflict (current_version=2), got %d %s", badVer, code, body)
+			}
 		}
 	})
 
@@ -393,7 +457,7 @@ func TestInvestigationHandoffCancelBlockedAndViewSurfacesCloseGuard(t *testing.T
 		fx.seedTodo(db.TodoRow{ID: "todo_stale", Title: "Audit", Origin: "conv1", CreatedAt: reported}, &db.TodoSupervisionRow{
 			TodoID: "todo_stale", Supervisor: "conv1", State: "accepted",
 			DoneWhen:              []string{"Fix gap"},
-			Criteria:              []db.TodoCriterion{{Criterion: "Fix gap", Met: true, Evidence: "Fixed", At: reported}},
+			Criteria:              []db.TodoCriterion{{Criterion: "Fix gap", State: "met", Evidence: "Fixed", At: &reported, By: "supervisor:conv1"}},
 			InvestigationFindings: json.RawMessage(findings),
 		})
 		fx.store.mu.Lock()
@@ -407,6 +471,140 @@ func TestInvestigationHandoffCancelBlockedAndViewSurfacesCloseGuard(t *testing.T
 		code, body := fx.httpJSON(http.MethodGet, "/api/v1/todos/todo_stale", nil)
 		if code != http.StatusOK || !strings.Contains(string(body), `"investigation_review_required"`) {
 			t.Fatalf("dismissed replacement worker must block stale close_guard, got %d %s", code, body)
+		}
+	})
+
+	t.Run("cancel_revalidates_superseded_abandonment_inside_locked_tx", func(t *testing.T) {
+		fx := newDispositionFixture(t)
+		now := time.Now().UTC().Truncate(time.Second)
+		reported := now.Add(-10 * time.Minute)
+		decided := now.Add(-5 * time.Minute)
+		dec := db.TodoDecisionRow{
+			ID: "dec_abandon", TodoID: "todo_receiver", Question: "Keep?", Choice: "Cancel it",
+			Source: db.DecisionCard, SourceMachine: "server", SourceSession: "conv1", SourceMessage: "msg-1",
+			CreatedAt: decided,
+		}
+		if _, err := fx.store.InsertTodoDecision(t.Context(), dec); err != nil {
+			t.Fatal(err)
+		}
+		rawAbandon, _ := json.Marshal(dec)
+		findings := `{"version":1,"confirmed":1,"items":[{"id":"f1","summary":"Gap","next":"Fix gap","reported_at":"` + reported.Format(time.RFC3339) + `","disposition":{"follow_up_todo_ids":["todo_receiver"]},"owner_abandoned_follow_ups":{"todo_receiver":` + string(rawAbandon) + `}}]}`
+		fx.seedTodo(db.TodoRow{ID: "todo_source", Title: "Audit", Origin: "conv1", CreatedAt: reported}, &db.TodoSupervisionRow{
+			TodoID: "todo_source", Supervisor: "conv1", State: "accepted", InvestigationFindings: json.RawMessage(findings),
+		})
+		fx.seedTodo(db.TodoRow{ID: "todo_receiver", Title: "Fix gap", Notes: "Fix gap", Origin: "conv1", CreatedAt: reported}, &db.TodoSupervisionRow{
+			TodoID: "todo_receiver", Supervisor: "conv1", State: "pending_review",
+		})
+		raceStore := &guardedCancelRaceStore{
+			dispositionTestStore: fx.store,
+			beforeLock: func() {
+				fx.store.mu.Lock()
+				for i := range fx.store.decisions {
+					if fx.store.decisions[i].ID == "dec_abandon" {
+						fx.store.decisions[i].SupersededBy = "dec_supersede"
+					}
+				}
+				fx.store.mu.Unlock()
+			},
+		}
+		fx.s = newService(assistant.Options{Hub: fx.hub, Store: func() assistant.Store { return raceStore }, Logf: func(string, ...any) {}})
+
+		code, body := fx.httpJSON(http.MethodPost, "/api/v1/todos/todo_receiver/cancel", map[string]any{"reason": "raced cancel"})
+		if code != http.StatusConflict || !strings.Contains(string(body), `"outside_decision_pending"`) {
+			t.Fatalf("raced supersede before locked cancel tx must block cancel, got %d %s", code, body)
+		}
+		row, err := fx.store.GetTodo(t.Context(), "todo_receiver")
+		if err != nil || row.DoneAt != nil {
+			t.Fatalf("raced cancel unexpectedly closed receiver: %+v, %v", row, err)
+		}
+	})
+
+	t.Run("cold_completed_receiver_preserves_verification_for_open_parent", func(t *testing.T) {
+		fx := newDispositionFixture(t)
+		oldDone := time.Now().UTC().Add(-14 * 24 * time.Hour).Truncate(time.Second)
+		reported := oldDone.Add(-time.Hour)
+		fx.seedTodo(db.TodoRow{ID: "todo_source", Title: "Audit", Origin: "conv1", CreatedAt: reported}, &db.TodoSupervisionRow{
+			TodoID: "todo_source", Supervisor: "conv1", State: "accepted",
+			InvestigationFindings: json.RawMessage(`{"version":1,"confirmed":1,"items":[{"id":"f1","summary":"Gap","next":"Fix gap","reported_at":"` + reported.Format(time.RFC3339) + `","disposition":{"follow_up_todo_ids":["todo_receiver"]}}]}`),
+		})
+		fx.seedTodo(db.TodoRow{
+			ID: "todo_receiver", Title: "Complete repair", Notes: "Fix gap", Origin: "conv1",
+			CreatedAt: reported, UpdatedAt: oldDone, DoneAt: &oldDone, DoneBy: db.DoneByReview,
+		}, &db.TodoSupervisionRow{
+			TodoID: "todo_receiver", Supervisor: "conv1", State: "accepted",
+			DoneWhen: []string{"Regression passes"},
+			Criteria: []db.TodoCriterion{{Criterion: "Regression passes", State: "met", Evidence: "Passed", At: &oldDone, By: "supervisor:conv1"}},
+		})
+		coldStore := &coldHandoffStore{dispositionTestStore: fx.store}
+		fx.s = newService(assistant.Options{Hub: fx.hub, Store: func() assistant.Store { return coldStore }, Logf: func(string, ...any) {}})
+
+		for _, readPath := range []string{"/api/v1/todos/todo_source", "/api/v1/tasks/todo_source"} {
+			code, body := fx.httpJSON(http.MethodGet, readPath, nil)
+			if code != http.StatusOK || strings.Contains(string(body), `"close_guard"`) {
+				t.Fatalf("%s cold completed receiver caused false close_guard: %d %s", readPath, code, body)
+			}
+		}
+	})
+
+	t.Run("reopened_receiver_cannot_reuse_previous_round_criterion", func(t *testing.T) {
+		now := time.Now().UTC().Truncate(time.Second)
+		oldMet := now.Add(-10 * time.Minute)
+		cycleAt := now.Add(-2 * time.Minute)
+		for _, mode := range []string{"reopened", "resumed"} {
+			t.Run(mode, func(t *testing.T) {
+				fx := newDispositionFixture(t)
+				fx.seedTodo(db.TodoRow{ID: "todo_source", Title: "Audit", Origin: "conv1", CreatedAt: oldMet}, &db.TodoSupervisionRow{
+					TodoID: "todo_source", Supervisor: "conv1", State: "accepted",
+					InvestigationFindings: json.RawMessage(`{"version":1,"confirmed":1,"items":[{"id":"f1","summary":"Gap","next":"Repair request validation","disposition":{"follow_up_todo_ids":["todo_receiver"]}}]}`),
+				})
+				recvRow := db.TodoRow{ID: "todo_receiver", Title: "Repair request validation", Notes: "Repair request validation", Origin: "conv1", CreatedAt: oldMet}
+				recvSup := &db.TodoSupervisionRow{
+					TodoID: "todo_receiver", Supervisor: "conv1", State: "pending_review",
+					DoneWhen: []string{"Repair request validation"},
+					Criteria: []db.TodoCriterion{{Criterion: "Repair request validation", State: "met", Evidence: "Old round check", At: &oldMet, By: "supervisor:conv1"}},
+				}
+				if mode == "reopened" {
+					recvRow.ReopenedAt = &cycleAt
+				} else {
+					recvSup.ResumedAt = &cycleAt
+				}
+				fx.seedTodo(recvRow, recvSup)
+
+				cCode, cBody := fx.httpJSON(http.MethodPost, "/api/v1/todos/todo_receiver/cancel", map[string]any{"reason": "skip new proof"})
+				if cCode != http.StatusConflict || !strings.Contains(string(cBody), `"outside_decision_pending"`) {
+					t.Fatalf("%s cancel reused stale criterion: %d %s", mode, cCode, cBody)
+				}
+				pCode, pBody := fx.httpJSON(http.MethodPatch, "/api/v1/todos/todo_receiver", map[string]any{"done": true})
+				if pCode != http.StatusConflict || !strings.Contains(string(pBody), `"outside_decision_pending"`) {
+					t.Fatalf("%s complete reused stale criterion: %d %s", mode, pCode, pBody)
+				}
+				gCode, gBody := fx.httpJSON(http.MethodGet, "/api/v1/tasks/todo_receiver", nil)
+				if gCode != http.StatusOK || !strings.Contains(string(gBody), `"investigation_handoff_open"`) {
+					t.Fatalf("%s /tasks/{id} missed close_guard: %d %s", mode, gCode, gBody)
+				}
+			})
+		}
+	})
+
+	t.Run("owner_notes_patch_reply_omits_outside_decision_pending_close_guard", func(t *testing.T) {
+		fx := newDispositionFixture(t)
+		now := time.Now().UTC().Truncate(time.Second)
+		fx.seedTodo(db.TodoRow{ID: "todo_od_1", Title: "Outside decision task", Origin: "conv1", CreatedAt: now}, &db.TodoSupervisionRow{
+			TodoID: "todo_od_1", Supervisor: "conv1", State: "needs_user",
+		})
+		if err := fx.store.PutSetting(t.Context(), "assistant.acceptance", map[string]any{
+			"todo_od_1": map[string]any{"asked_at": now.Format(time.RFC3339), "outside_id": "dec_out_1", "reason": "Approve rollout?"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		fx.s = newService(assistant.Options{Hub: fx.hub, Store: func() assistant.Store { return fx.store }, Logf: func(string, ...any) {}})
+
+		pCode, pBody := fx.httpJSON(http.MethodPatch, "/api/v1/todos/todo_od_1", map[string]any{"notes": "updated"})
+		if pCode != http.StatusOK || !strings.Contains(string(pBody), `"summary"`) {
+			t.Fatalf("PATCH notes missing summary: %d %s", pCode, pBody)
+		}
+		if strings.Contains(string(pBody), `"outside_decision_pending"`) {
+			t.Fatalf("owner PATCH notes reply falsely included outside_decision_pending: %s", pBody)
 		}
 	})
 }

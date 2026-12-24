@@ -570,8 +570,18 @@ func (s *Service) loadTodosLocked(ctx context.Context) error {
 	b.history = records.NewTodoHistory(st, decodeSupervision)
 	b.todos = tmap
 	b.childrenByTodo, b.closedByRelation, b.byWorkIdentity = nil, nil, nil
+	keepFollowUps := map[string]bool{}
 	for _, todo := range tmap {
-		if todo.closedForGood() && b.history.Index(todo.ID, *todo.DoneAt) {
+		if !todo.closedForGood() && todo.Supervision != nil && todo.Supervision.Investigation != nil {
+			for _, f := range todo.Supervision.Investigation.Items {
+				for _, id := range f.Disposition.followUpIDs() {
+					keepFollowUps[id] = true
+				}
+			}
+		}
+	}
+	for _, todo := range tmap {
+		if !keepFollowUps[todo.ID] && todo.closedForGood() && b.history.Index(todo.ID, *todo.DoneAt) {
 			b.history.SetHandoff(todo.ID, todo.Supervision.handoffOnly())
 			todo.Notes, todo.Supervision = "", todo.Supervision.header()
 		}
@@ -1748,7 +1758,7 @@ func (s *Service) todoRoutes() {
 		if fullRole(r) {
 			s.decorateTodoCategory(ctx, &resTodo)
 		}
-		reply := s.todoWriteReply(ctx, id, observation, &resTodo)
+		reply := s.todoWriteReply(ownerReadCloseCtx(ctx, r), id, observation, &resTodo)
 		reply.StillRunning, reply.CloseWarnings = stillRunning.stillRunning(), closeWarnings
 		apierr.WriteJSON(w, reply)
 	})
