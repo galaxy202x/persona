@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PublicPlacements } from "../lib/ui-placements-client";
@@ -80,7 +80,7 @@ import { initI18n, t } from "../i18n";
 import { AGENT_ARCHIVES_FEATURE } from "../lib/agent-archives";
 import { clearGroupPreview, groupPreview, previewGroupWrite } from "../lib/conversation-groups";
 import { applyLeadersEvent, resetDirectionNames } from "../lib/direction-names";
-import type { AssistantInfo } from "../lib/types";
+import type { AssistantInfo, Session } from "../lib/types";
 import { resetDirectionTree } from "../lib/direction-tree";
 import { DEFAULT_ROW_DISPLAY, resetSidebarRowDisplay, setSidebarRowDisplayOption } from "../lib/sidebar-display";
 import { setRecentCount } from "../lib/sidebar-recent";
@@ -733,6 +733,73 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
     expect(option().querySelector("[data-direction-indicator]")?.className).not.toContain("group-hover");
   });
 
+  it("places the conversation direction indicator inline after the title and origin mark (#40373)", () => {
+    act(() => setSidebarRowDisplayOption("directionBadge", true));
+    const drawRow = (s: Session, extra?: Partial<ComponentProps<typeof SessionRow>>) => {
+      act(() => {
+        root.render(
+          <SidebarConversationsPlacementContext.Provider value={projectSidebarConversations(undefined, "regular")}>
+            <SessionRow
+              s={s}
+              k={`j:${s.session_id}`}
+              reg={() => () => {}}
+              hover={() => {}}
+              active={false}
+              to={{ name: "persona", sid: s.session_id }}
+              go={() => () => {}}
+              showState={false}
+              isDirection
+              onMenu={() => {}}
+              {...extra}
+            />
+          </SidebarConversationsPlacementContext.Provider>,
+        );
+      });
+      return host.querySelector<HTMLAnchorElement>("a")!;
+    };
+
+    // Direction-only row: the title stays compact at wide widths and grows only below the 264px give-way, and the
+    // indicator is the last inline mark (owns mr-auto) without the hover-R0 fade class.
+    const dirOnly = drawRow({ ...chats[0]!, session_id: "dir-only", title: "Direction Only Chat" });
+    const dirOnlyTitle = [...dirOnly.querySelectorAll("span")].find((el) => el.textContent === "Direction Only Chat")!;
+    const dirOnlyBadge = dirOnly.querySelector<HTMLElement>("[data-direction-indicator]")!;
+    expect(dirOnlyTitle).not.toBeNull();
+    expect(dirOnlyTitle.className).toContain("min-w-0");
+    expect(dirOnlyTitle.className).toContain("@max-[264px]:flex-1");
+    expect(dirOnlyBadge.className).toContain("-ml-1");
+    expect(dirOnlyBadge.className).toContain("mr-auto");
+    expect(dirOnlyBadge.className).toContain("@max-[264px]:hidden");
+    expect(dirOnlyBadge.className).not.toContain("group-hover/row:opacity-0");
+    expect(dirOnlyTitle.nextElementSibling).toBe(dirOnlyBadge);
+    const dirOnlyTime = dirOnly.querySelector(`[data-ui-placement="${NAV_CONVERSATION_ROW_TIMESTAMP}"]`);
+    expect(dirOnlyTime).not.toBeNull();
+    expect(dirOnlyBadge.compareDocumentPosition(dirOnlyTime!) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+
+    // Origin + direction: only the direction mark keeps mr-auto; the origin mark hugs the title and the indicator
+    // follows it, both ahead of the trailing timestamp.
+    const withOrigin = drawRow({ ...chats[1]!, session_id: "dir-origin", title: "Direction Origin Chat", origin: "task" });
+    const originMark = withOrigin.querySelector<HTMLElement>("[data-origin-mark]")!;
+    const originBadge = withOrigin.querySelector<HTMLElement>("[data-direction-indicator]")!;
+    expect(originMark).not.toBeNull();
+    expect(originMark.className).toContain("-ml-1");
+    expect(originMark.className).not.toContain("mr-auto");
+    expect(originMark.nextElementSibling).toBe(originBadge);
+    expect(originBadge.className).toContain("mr-auto");
+    const originTime = withOrigin.querySelector(`[data-ui-placement="${NAV_CONVERSATION_ROW_TIMESTAMP}"]`);
+    expect(originTime).not.toBeNull();
+    expect(originBadge.compareDocumentPosition(originTime!) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+
+    // With a subtask badge the inline marks still precede it in the right trailing column.
+    const withSubtask = drawRow({ ...chats[2]!, session_id: "dir-subtask", title: "Direction Subtask Chat" }, {
+      subtask: { phase: "running", needsYou: 0, running: 2, starting: 0, activeCount: 2, userCheck: 0, items: [] },
+    });
+    const subtaskBadge = withSubtask.querySelector("[data-subtask-badge]");
+    const subtaskDirBadge = withSubtask.querySelector("[data-direction-indicator]");
+    expect(subtaskBadge).not.toBeNull();
+    expect(subtaskDirBadge).not.toBeNull();
+    expect(subtaskDirBadge!.compareDocumentPosition(subtaskBadge!) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  });
+
   it("can reset row metadata on a hub that predates the direction badge", async () => {
     const snapshot = makeSnapshot([{
       scope: uIPlacementScope("web:regular"), region_id: defaultConvBucket.region_id,
@@ -1354,11 +1421,13 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
     }], { includePhase8: true });
     renderDirections();
     expect(host.querySelector(`[data-ui-placement="${NAV_CONVERSATION_ROW_TODO_TAG}"]`)).not.toBeNull();
-    // Direction badge is enabled by default on Web (#40229), with hover/narrow give-way classes.
+    // Direction badge is enabled by default on Web (#40229). On conversation rows it sits inline after the title/origin
+    // group (#40373): narrow give-way stays, but the hover-R0 fade belongs to the trailing cluster and must not hide it.
     const dirBadge = host.querySelector<HTMLElement>(`[data-direction-indicator][data-ui-placement="${NAV_CONVERSATION_ROW_DIRECTION_BADGE}"]`);
     expect(dirBadge).not.toBeNull();
     expect(dirBadge?.className).toContain("@max-[264px]:hidden");
-    expect(dirBadge?.className).toContain("group-hover/row:opacity-0");
+    expect(dirBadge?.className).toContain("mr-auto");
+    expect(dirBadge?.className).not.toContain("group-hover/row:opacity-0");
 
     // Explicitly hiding direction badge removes it from the row.
     placementsState.value = makeSnapshot([{

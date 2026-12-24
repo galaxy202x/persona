@@ -29,22 +29,22 @@ internal fun sidebarConversationTreeEnabled(): Boolean =
     LocalAppStyleStore.current?.sidebarConversationTreeEnabled?.collectAsStateWithLifecycle()?.value ?: true
 
 /**
- * Attention label for an ordinary conversation home (aligned with Web `conversationDirectionCounts` / `directionHint`
- * and Apple `SidebarConversationTaskPresentation.countsWithLooseRequests`): counts `counts.needsYou` plus any visible
- * loose filed session in `needs_you` (excluding agents already listed under tasks or hidden as top-level pins), and
- * optional owner verification (`user_check`) when present. Returns null when nothing needs attention.
+ * Attention label for an ordinary conversation home, strictly matching Web `conversationDirectionCounts` /
+ * `directionHint` and Apple `SidebarConversationTaskPresentation.countsWithLooseRequests`: counts `counts.needsYou`
+ * plus any loose filed session in `needs_you` (deduplicating only agents already listed under tasks, never excluding
+ * pinned sessions so every client reports the same count for the same server projection), plus optional owner
+ * verification (`user_check`) when present. Returns null when nothing needs attention.
  */
 internal fun conversationCountsLabel(
     direction: Direction?,
     resources: android.content.res.Resources,
-    hiddenFiledKeys: Set<SessionKey> = emptySet(),
 ): String? {
     if (direction == null) return null
     val taskAgents = direction.tasks.flatMap { it.agents }.flatMap { it.flatten() }.mapTo(HashSet()) { it.key }
     val looseNeedsYou = direction.sessions
         .distinctBy { it.key }
         .count {
-            it.key !in taskAgents && it.key !in hiddenFiledKeys &&
+            it.key !in taskAgents &&
                 persona.core.contracts.AgentState.of(it.state.ifEmpty { null }, null) == persona.core.contracts.AgentState.NeedsYou
         }
     val needsYou = direction.counts.needsYou + looseNeedsYou

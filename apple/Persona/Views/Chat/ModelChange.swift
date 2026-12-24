@@ -160,6 +160,7 @@ struct ModelChanges {
     private struct ReplyMark {
         let anchorIndex: Int
         let answered: String
+        let turnModel: String?
         let switched: String?
         let era: Int
         var fallback: Bool
@@ -323,7 +324,7 @@ struct ModelChanges {
                         eras.append(ReplyEra(marked: false, agent: agent))
                     }
                     if let fb = fallbackTo, !ModelNames.same(fb, answered) { fallbackTo = nil }
-                    marks.append(ReplyMark(anchorIndex: anchor, answered: answered, switched: switched,
+                    marks.append(ReplyMark(anchorIndex: anchor, answered: answered, turnModel: latestItem?.turnModel, switched: switched,
                                            era: eras.count - 1, fallback: fallbackTo != nil))
                     previous = answered
                 } else {
@@ -383,7 +384,7 @@ struct ModelChanges {
 
         for (idx, m) in marks.enumerated() {
             let era = eras[m.era]
-            let pick = era.pick ?? (!era.marked && idx == latestIdx ? (fallbackAsk ?? orchestratorAsk) : nil)
+            let pick = m.turnModel ?? era.pick ?? (!era.marked && idx == latestIdx ? (fallbackAsk ?? orchestratorAsk) : nil)
             let orchestrated = isOrchestrated(era.agent, pick)
             let switched = (m.switched != nil && !orchestrated) ? m.switched : nil
             let off = pick != nil && !ModelNames.same(pick, m.answered)

@@ -89,6 +89,16 @@ struct ReplyModelTests {
 
     // MARK: Reply model attribution & `model_switch` projection
 
+    @Test func supervisionRequestAppliesToOneReplyOnly() throws {
+        let helium = "gemini-helium-medium"
+        var review = said(2, helium)
+        review.turnModel = helium
+        let models = replyModels(project([user(1), review, user(3), said(4, helium)], asked: Self.answered, agent: "agy"))
+        try #require(models.count == 2)
+        #expect(models[0].picked == helium && !models[0].off)
+        #expect(models[1].picked == Self.answered && models[1].off)
+    }
+
     @Test func quietLabelAndMismatchWarning() {
         let quiet = ReplyModel(answered: Self.routed)
         #expect(quiet.answeredName == "Seed Serving Dev Test")

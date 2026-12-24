@@ -23,6 +23,7 @@ const (
 	toolchainCacheTTL       = 60 * time.Second
 	toolchainOverallTimeout = 8 * time.Second
 	toolchainCmdTimeout     = 2 * time.Second
+	toolchainGHAuthTimeout  = 5 * time.Second
 	toolchainSocketTimeout  = 500 * time.Millisecond
 	toolchainMaxConcurrency = 6
 	toolchainMaxOutputBytes = 8 << 10
@@ -446,6 +447,8 @@ func probeMachineToolchain(parent context.Context, deps toolchainDeps) (proto.Ma
 				if ghInfo.Authenticated {
 					coreEntries[i].Status = "ready"
 					coreEntries[i].Capabilities = appendUnique(coreEntries[i].Capabilities, "authenticated")
+				} else if ghInfo.Status != "" {
+					coreEntries[i].Status = ghInfo.Status
 				} else {
 					coreEntries[i].Status = "unauthenticated"
 				}
@@ -602,7 +605,7 @@ func probeGitHubCLI(
 		return info
 	}
 
-	cctx, cancel := context.WithTimeout(ctx, toolchainCmdTimeout)
+	cctx, cancel := context.WithTimeout(ctx, toolchainGHAuthTimeout)
 	defer cancel()
 	// Pass GitHub CLI auth environment variables only to the local `gh auth status`
 	// child process so headless/CI token-authenticated machines are detected accurately.

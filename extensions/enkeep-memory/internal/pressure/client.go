@@ -1,6 +1,7 @@
 // Package pressure makes background work give way to the host's foreground: it reads the hub's advised pressure
-// tier (the read-only Host RPC host.pressure) and, at the safe points of a pass, slows it down or parks it until
-// the host has room again. A wait too long to sit out in place suspends the pass, to be run again later.
+// tier through the typed Hub.HostPressure (docs/extensions/extensions.md, "Host pressure: host.pressure") and, at
+// the safe points of a pass, slows it down or parks it until the host has room again. A wait too long to sit out in
+// place suspends the pass, to be run again later.
 //
 // Reading fails open: a hub without the method, a failed or slow call and a tier this build does not know all read
 // as L0, so a pass never stops because the pressure could not be read.
@@ -17,9 +18,6 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/ext"
 )
-
-// Method is the Host RPC that answers the current pressure.
-const Method = "host.pressure"
 
 // Tier is the hub's advised level; the hub debounces it, so it is taken as it comes.
 type Tier int
@@ -40,24 +38,6 @@ func (t Tier) String() string {
 	return "L0"
 }
 
-// Snapshot is the answer of host.pressure as the hub sends it. Every number is decoded as a float so that a
-// ratio where a count was expected (or the reverse) never turns a good answer into a decode error.
-type Snapshot struct {
-	Tier                     string   `json:"tier"`
-	Reasons                  []string `json:"reasons"`
-	ForegroundActive         float64  `json:"foreground_active"`
-	DBFgWaiting              float64  `json:"db_fg_waiting"`
-	DBFgUtilization          float64  `json:"db_fg_utilization"`
-	ManagerMemBytes          float64  `json:"manager_mem_bytes"`
-	ManagerMemSoftLimitBytes float64  `json:"manager_mem_soft_limit_bytes"`
-	ManagerMemRatio          float64  `json:"manager_mem_ratio"`
-	IOSomeAvg10              float64  `json:"io_some_avg10"`
-	IOFullAvg10              float64  `json:"io_full_avg10"`
-	CPUSomeAvg10             float64  `json:"cpu_some_avg10"`
-	LoadPerCPU               float64  `json:"load_per_cpu"`
-	RetryAfterMS             float64  `json:"retry_after_ms"`
-}
-
 // Reading is what a pass acts on. The zero value is L0.
 type Reading struct {
 	Tier       Tier
@@ -70,8 +50,9 @@ type Source interface {
 	Read(ctx context.Context) Reading
 }
 
-// CallFunc is the hub's RPC (ext.Hub.Call).
-type CallFunc func(ctx context.Context, method string, params, out any) error
+// PressureFunc reads the hub's current pressure grade: ext.Hub.HostPressure, which already fails open (an older
+// hub without host.pressure and a tier this SDK does not know read as L0 with no error).
+type PressureFunc func(ctx context.Context) (ext.Pressure, error)
 
 // Defaults of a Client.
 const (
@@ -84,17 +65,17 @@ const (
 const (
 	maxReasons      = 8
 	maxReasonBytes  = 32
-	maxRetryAfterMS = float64(time.Hour / time.Millisecond)
+	maxRetryAfterMS = int64(time.Hour / time.Millisecond)
 )
 
-// Client reads host.pressure with a short cache; concurrent readers share one call. Safe for concurrent use.
+// Client reads host pressure with a short cache; concurrent readers share one call. Safe for concurrent use.
 type Client struct {
-	Call     CallFunc
-	Logf     func(format string, args ...any)
-	Now      func() time.Time
-	TTL      time.Duration // ≤0: DefaultTTL
-	Timeout  time.Duration // ≤0: DefaultTimeout
-	Cooldown time.Duration // ≤0: DefaultCooldown
+	HostPressure PressureFunc
+	Logf         func(format string, args ...any)
+	Now          func() time.Time
+	TTL          time.Duration // ≤0: DefaultTTL
+	Timeout      time.Duration // ≤0: DefaultTimeout
+	Cooldown     time.Duration // ≤0: DefaultCooldown
 
 	mu          sync.Mutex
 	last        Reading
@@ -109,9 +90,9 @@ type flight struct {
 	reading Reading
 }
 
-// NewClient is a client over the hub's RPC with the defaults.
-func NewClient(call CallFunc, logf func(format string, args ...any)) *Client {
-	return &Client{Call: call, Logf: logf}
+// NewClient is a client over the hub's typed pressure call (ext.Hub.HostPressure) with the defaults.
+func NewClient(hostPressure PressureFunc, logf func(format string, args ...any)) *Client {
+	return &Client{HostPressure: hostPressure, Logf: logf}
 }
 
 func (c *Client) now() time.Time {
@@ -130,7 +111,7 @@ func orDefault(d, def time.Duration) time.Duration {
 
 // Peek is the cached reading without a call; fresh is false when Read would have to ask the hub.
 func (c *Client) Peek() (r Reading, fresh bool) {
-	if c == nil || c.Call == nil {
+	if c == nil || c.HostPressure == nil {
 		return Reading{}, true
 	}
 	c.mu.Lock()
@@ -147,7 +128,7 @@ func (c *Client) Peek() (r Reading, fresh bool) {
 
 // Read answers from the cache or asks the hub once for everyone waiting. A done ctx returns L0 at once.
 func (c *Client) Read(ctx context.Context) Reading {
-	if c == nil || c.Call == nil || ctx.Err() != nil {
+	if c == nil || c.HostPressure == nil || ctx.Err() != nil {
 		return Reading{}
 	}
 	c.mu.Lock()
@@ -180,19 +161,26 @@ func (c *Client) Read(ctx context.Context) Reading {
 func (c *Client) fetch(ctx context.Context, f *flight) {
 	ctx, cancel := context.WithTimeout(ctx, orDefault(c.Timeout, DefaultTimeout))
 	defer cancel()
-	s, err := c.ask(ctx)
+	p, err := c.ask(ctx)
 
 	var r Reading
 	problem, absent := "", false
 	switch {
 	case err != nil && unsupported(err):
-		problem, absent = "the hub has no "+Method+": "+err.Error(), true
+		problem, absent = "the hub has no "+ext.MethodHostPressure+": "+err.Error(), true
 	case err != nil:
-		problem = Method + " failed: " + err.Error()
+		problem = ext.MethodHostPressure + " failed: " + err.Error()
+	case slices.Contains(p.Reasons, ext.PressureReasonUnsupported):
+		// Hub.HostPressure reads a hub without host.pressure as L0 with reason "unsupported" and no error.
+		problem, absent = "the hub has no "+ext.MethodHostPressure+": "+ext.PressureReasonUnsupported, true
+	case slices.Contains(p.Reasons, ext.PressureReasonUnknownTier):
+		// The typed call already read the unknown tier as L0 and cleared RetryAfterMS; act on that L0.
+		problem = ext.MethodHostPressure + " answered an unknown tier: " + ext.PressureReasonUnknownTier
+		r, _ = reading(p)
 	default:
 		var known bool
-		if r, known = reading(s); !known {
-			problem = fmt.Sprintf("%s answered an unknown tier %q", Method, clip(s.Tier))
+		if r, known = reading(p); !known {
+			problem = ext.MethodHostPressure + " answered a tier this build does not know"
 		}
 	}
 
@@ -216,16 +204,15 @@ func (c *Client) fetch(ctx context.Context, f *flight) {
 	}
 }
 
-// ask makes the call. A panic in the transport is an error like any other: reading pressure must never take the
-// process down.
-func (c *Client) ask(ctx context.Context) (s Snapshot, err error) {
+// ask makes the typed call (Hub.HostPressure). A panic in the transport is an error like any other: reading
+// pressure must never take the process down.
+func (c *Client) ask(ctx context.Context) (p ext.Pressure, err error) {
 	defer func() {
-		if p := recover(); p != nil {
-			err = fmt.Errorf("call panicked: %v", p)
+		if r := recover(); r != nil {
+			err = fmt.Errorf("call panicked: %v", r)
 		}
 	}()
-	err = c.Call(ctx, Method, map[string]any{}, &s)
-	return s, err
+	return c.HostPressure(ctx)
 }
 
 // unsupported says whether err means this hub does not serve the method (or does not serve it to extensions), so
@@ -248,25 +235,29 @@ func unsupported(err error) bool {
 	return false
 }
 
-// reading keeps what a pass acts on; known is false for a tier this build does not know (read as L0).
-func reading(s Snapshot) (r Reading, known bool) {
-	switch s.Tier {
-	case "L0":
+// reading keeps what a pass acts on; known is false for a tier this build does not know (read as L0). The SDK's
+// own sentinel reasons ("unsupported", "unknown_tier") are not host signals and are left out.
+func reading(p ext.Pressure) (r Reading, known bool) {
+	switch p.Tier {
+	case ext.PressureL0:
 		r.Tier = L0
-	case "L1":
+	case ext.PressureL1:
 		r.Tier = L1
-	case "L2":
+	case ext.PressureL2:
 		r.Tier = L2
 	default:
 		return Reading{}, false
 	}
-	for _, reason := range s.Reasons {
+	for _, reason := range p.Reasons {
+		if reason == ext.PressureReasonUnsupported || reason == ext.PressureReasonUnknownTier {
+			continue
+		}
 		if reason = clip(reason); reason != "" && !slices.Contains(r.Reasons, reason) && len(r.Reasons) < maxReasons {
 			r.Reasons = append(r.Reasons, reason)
 		}
 	}
-	if s.RetryAfterMS > 0 {
-		r.RetryAfter = time.Duration(min(s.RetryAfterMS, maxRetryAfterMS)) * time.Millisecond
+	if p.RetryAfterMS > 0 {
+		r.RetryAfter = time.Duration(min(p.RetryAfterMS, maxRetryAfterMS)) * time.Millisecond
 	}
 	return r, true
 }

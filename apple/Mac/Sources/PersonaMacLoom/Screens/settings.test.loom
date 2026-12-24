@@ -12,11 +12,11 @@ test "a switch asks the app to change the setting" {
     expectCall("app.setSetting", args: ["launchAtLogin", true])
 }
 
-test "conversation work is off by default and can be enabled on this Mac" {
-    expect(state("settings").conversationTree == false)
+test "conversation work is on by default and can be disabled on this Mac" {
+    expect(state("settings").conversationTree == true)
     tap("switch-conversationTree")
     advance(20)
-    expectCall("app.setSetting", args: ["conversationTree", true])
+    expectCall("app.setSetting", args: ["conversationTree", false])
 }
 
 test "sign out asks first" {

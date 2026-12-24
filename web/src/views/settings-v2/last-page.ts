@@ -10,7 +10,7 @@ const INTEGRATIONS = "/settings?tab=integrations";
 
 export function hasExplicitDestination(path: string, search: string, hash: string): boolean {
   const query = new URLSearchParams(search);
-  return (path !== "/settings" && path !== "/settings/") || query.has("tab") || query.has("page") || hash.length > 1;
+  return (path !== "/settings" && path !== "/settings/") || query.has("tab") || query.has("page") || query.has("template") || hash.length > 1;
 }
 
 function destination(pathname: string, search: string, picked: string | null, hash = "") {

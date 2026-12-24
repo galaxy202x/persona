@@ -228,6 +228,11 @@ def settings(browser, args, shots):
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.set_default_timeout(15000)
         page.goto(args.url.rstrip("/") + "/settings?tab=general")
+        # Agent preferences is a single fold by default; open it before touching the option inside.
+        pref_toggle = page.locator('[data-settings-group="agent-preferences"] [data-group-title] button[aria-expanded]')
+        pref_toggle.wait_for()
+        if pref_toggle.get_attribute("aria-expanded") == "false":
+            pref_toggle.click()
         group = page.get_by_role("radiogroup", name="How Agents open")
         expect(group).to_be_visible()
         panel, full = group.get_by_role("radio", name="Side panel"), group.get_by_role("radio", name="Full page")

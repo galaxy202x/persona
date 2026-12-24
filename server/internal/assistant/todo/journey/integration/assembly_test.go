@@ -383,3 +383,46 @@ func mustAssembly(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+func TestTodoJourneyHTTPCannotConclusionPendingDecision(t *testing.T) {
+	ctx := context.Background()
+	settings := &assemblyStore{MemStore: &platformtest.MemStore{}}
+	enabled := true
+	mustAssembly(t, settings.PutSetting(ctx, "assistant", assistant.Settings{TodosV2: &enabled}))
+	// The acceptance book is read once; an early unreadable read keeps it unloaded, so the stored conclusion seeded
+	// below is the first book the service can read.
+	settings.FailKey("assistant.acceptance", errors.New("acceptance temporarily unavailable"))
+	service := assistant.New(assistant.Options{Hub: assemblyHub{}, Store: func() assistant.Store { return settings }, Modules: []modapi.Module{}, Logf: func(string, ...any) {}})
+	created := httptest.NewRecorder()
+	service.ServeHTTP(created, httptest.NewRequest(http.MethodPost, "/api/v1/todos", strings.NewReader(`{"title":"Cannot deliver"}`)))
+	var write struct {
+		Todo struct {
+			ID string `json:"id"`
+		} `json:"todo"`
+	}
+	mustAssembly(t, json.Unmarshal(created.Body.Bytes(), &write))
+	if created.Code != http.StatusOK || write.Todo.ID == "" {
+		t.Fatalf("POST todo = %d: %s", created.Code, created.Body)
+	}
+	askedAt := time.Now().UTC().Truncate(time.Second)
+	ask := map[string]any{"conclusion": true, "outcome": "cannot", "headline": "Could not deliver",
+		"reason": "The upstream service is unavailable", "no_card": true, "asked_at": askedAt.Format(time.RFC3339Nano)}
+	mustAssembly(t, settings.PutSetting(ctx, "assistant.acceptance", map[string]any{write.Todo.ID: ask}))
+	settings.FailKey("assistant.acceptance", nil)
+	res := httptest.NewRecorder()
+	service.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/v1/todos/"+write.Todo.ID+"/journey", nil))
+	var got assistantwire.TodoJourney
+	mustAssembly(t, json.Unmarshal(res.Body.Bytes(), &got))
+	if res.Code != http.StatusOK || got.Story == nil || !got.Story.PendingDecisionKnown || got.Story.PendingDecision == nil ||
+		got.Story.PendingDecision.Ask.Outcome != "cannot" || got.Story.PendingDecision.AskID != assistantwire.TodoAskID("todo:decision@"+askedAt.Format(time.RFC3339Nano)) ||
+		!strings.Contains(res.Body.String(), `"outcome":"cannot"`) {
+		t.Fatalf("open cannot conclusion journey = %d %s", res.Code, res.Body)
+	}
+	if got.Story.NextAction.Action != assistantwire.TodoJourneyActionAnswerDecision || len(got.Story.PendingDecision.Evidence) == 0 ||
+		got.Story.LatestChange == nil || got.Story.LatestChange.Code != assistantwire.TodoJourneyEventDecisionAsked ||
+		!slices.ContainsFunc(got.Story.NextAction.Evidence, func(evidence assistantwire.TodoStoryEvidence) bool {
+			return evidence.Kind == assistantwire.TodoStoryEvidenceAsk
+		}) {
+		t.Fatalf("cannot conclusion story next/pending/latest = %+v / %+v / %+v", got.Story.NextAction, got.Story.PendingDecision, got.Story.LatestChange)
+	}
+}

@@ -254,7 +254,7 @@ func (h taskWorkspaceHost) AskWaiting(ctx context.Context, task workspace.TraceT
 	ask, readable, found := s.askCopyReadable(todo.ID)
 	question, questionFound, questionErr := askround.FindAskTodoRecordChecked(ctx, s, &s.askTodos, todo.ID)
 	waiting, since := false, time.Time{}
-	if found && (decisionOpen(&ask, todo) || answerBlocked(&ask) && todo.DoneAt == nil && !acceptAskStale(&ask, todo) || s.outsideBackingPending(todo.ID)) {
+	if found && (decisionOpen(&ask, todo) || ask.Conclusion && ask.Outcome == outcomeCannot && ask.AcceptedAt.IsZero() && todo.DoneAt == nil && !acceptAskStale(&ask, todo) && ask.RecheckAt.IsZero() && !ownerDecisionReturned(todo.Supervision) || answerBlocked(&ask) && todo.DoneAt == nil && !acceptAskStale(&ask, todo) || s.outsideBackingPending(todo.ID)) {
 		waiting, since = true, ask.AskedAt
 	}
 	if !waiting && questionErr == nil && questionFound && todo.DoneAt == nil && !question.ByDefault && question.AnsweredAt.IsZero() && question.DroppedAt.IsZero() && !question.Held(time.Now()) {

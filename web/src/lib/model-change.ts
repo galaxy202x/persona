@@ -67,13 +67,17 @@ function later(a: Item, b: Item): boolean {
 /** The model that wrote an exchange's reply: that of its latest assistant item that names one, its answer and every
  *  step alike (a tool call included), so work a fallback model did after the last words counts. */
 export function replyModel(seg: Segment): string | undefined {
+  return replyItem(seg)?.model;
+}
+
+function replyItem(seg: Segment): Item | undefined {
   let latest: Item | undefined;
   const see = (it: Item | undefined) => {
     if (it?.role === "assistant" && it.model && (!latest || later(it, latest))) latest = it;
   };
   see(seg.answer);
   for (const st of seg.steps) see(st.kind === "tool" ? st.use : st.item);
-  return latest?.model;
+  return latest;
 }
 
 /** The switch an upstream refusal's fallback record names (#2528): the model it moved to; undefined for any other
@@ -200,7 +204,7 @@ export function markReplyModels(
   const latestEngineStart = lines.findLastIndex((line) => line.kind === "segment" && line.seg.engineSwitch);
   let agent = latestEngineStart === -1 ? replyModelAgent : undefined;
   const eras: { pick?: string; marked: boolean; agent?: string }[] = [{ marked: false, agent }];
-  const marks: { at: number; answered: string; switched?: string; era: number; fallback: boolean }[] = [];
+  const marks: { at: number; answered: string; turnModel?: string; switched?: string; era: number; fallback: boolean }[] = [];
   let pending: string | undefined;
   let previous: string | undefined;
   let fallbackTo: string | undefined;
@@ -230,7 +234,8 @@ export function markReplyModels(
       previous = undefined;
       fallbackTo = undefined;
     }
-    const answered = replyModel(line.seg);
+    const item = replyItem(line.seg);
+    const answered = item?.model;
     latestAnswered = Boolean(answered);
     if (answered) {
       let to: string | undefined;
@@ -243,7 +248,7 @@ export function markReplyModels(
         eras.push({ marked: false, agent });
       }
       if (fallbackTo && !sameModelId(fallbackTo, answered)) fallbackTo = undefined;
-      marks.push({ at: i, answered, switched: to, era: eras.length - 1, fallback: Boolean(fallbackTo) });
+      marks.push({ at: i, answered, turnModel: item?.turn_model, switched: to, era: eras.length - 1, fallback: Boolean(fallbackTo) });
       previous = answered;
     }
     // a switch inside the exchange's own work applies from the next one
@@ -268,7 +273,7 @@ export function markReplyModels(
     const line = out[m.at];
     if (line.kind !== "segment") continue;
     const era = eras[m.era];
-    const pick = era.pick ?? (!era.marked && m === latest ? fallbackAsk ?? orchestratorAsk : undefined);
+    const pick = m.turnModel ?? era.pick ?? (!era.marked && m === latest ? fallbackAsk ?? orchestratorAsk : undefined);
     const orchestrated = orchestratorSelection(era.agent, pick);
     const rm: ReplyModel = { answered: m.answered };
     if (pick) rm.picked = pick;

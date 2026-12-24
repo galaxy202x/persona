@@ -1,5 +1,6 @@
 import Foundation
 import os
+import PersonaModuleAPI
 import Testing
 @testable import Persona
 
@@ -294,6 +295,23 @@ private extension DayHub.Request {
         #expect(f.hub.requests.isEmpty)
         enabled = true
         #expect(await sync.syncNow(f.id) == .done)
+        #expect(f.hub.requests.map(\.method) == ["PUT", "POST"])
+    }
+
+    /// A background launch (the catch-up, or a chunk from the watch) comes before any hello: with the grant this hub
+    /// last gave, the held text goes; with none, nothing goes and nothing queued is dropped.
+    @Test func aColdStartWithARememberedGrantStillUploadsHeldText() async throws {
+        let f = Fixture()
+        defer { f.cleanUp() }
+        try await f.chunk(0, at: 0, texts: ["Morning."])
+        var hub = HubModules(stored: nil)
+        let sync = f.sync(allowsRecording: { RecordingBacklog(hub: hub).offersCatchUp })
+        #expect(await sync.drain() == false)
+        #expect(f.hub.requests.isEmpty, "no grant at all, live or remembered")
+
+        hub = HubModules(stored: ["module.recording"])
+        #expect(RecordingAllowance(hub: hub) == .off, "nothing new may start without a live grant")
+        _ = await sync.drain()
         #expect(f.hub.requests.map(\.method) == ["PUT", "POST"])
     }
 

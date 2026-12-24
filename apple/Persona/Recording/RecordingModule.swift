@@ -22,6 +22,36 @@ nonisolated enum RecordingAllowance: Hashable, Sendable {
     var offersWrites: Bool { self == .on }
 }
 
+/// Whether what the phone already holds from all-day recording (transcription on the phone, then the text and audio
+/// upload) may go on. This is not a grant to record: capture, the switch and every edit keep `RecordingAllowance`.
+///
+/// A background launch (the catch-up, or WatchConnectivity waking the app for a chunk) runs before any hello, so a
+/// live grant never exists there. What the phone holds goes on with the grant this hub gave in its last hello, and
+/// the hub's HTTP answer then decides: a hub that has turned the module off refuses the request (`403`, or `404` for
+/// a route it no longer serves), and the uploads pause on that answer. A hello that explicitly leaves the module out
+/// is remembered, so it stops this too.
+nonisolated enum RecordingBacklog: Hashable, Sendable {
+    /// This connection's hello grants the module.
+    case live
+    /// No live hello yet, and the last hello of this hub granted the module.
+    case remembered
+    /// Neither: nothing heard from this hub, an older hub, or a hub that left the module out.
+    case off
+
+    init(hub: HubModules) {
+        if hub.allows(RecordingModule.descriptor) {
+            self = .live
+        } else if let feature = RecordingModule.descriptor.feature, hub.published?.contains(feature) == true {
+            self = .remembered
+        } else {
+            self = .off
+        }
+    }
+
+    /// The phone's held recordings may be transcribed and uploaded.
+    var offersCatchUp: Bool { self != .off }
+}
+
 /// The recording feature as the hub's module flags see it. Recording is not a packaged module on Apple yet (its code is
 /// in `apple/Persona/Recording`), so it is not in `Modules.builtIn`; it has the module's id, and so its flag.
 enum RecordingModule {
@@ -37,6 +67,10 @@ enum RecordingModule {
     /// are: a view that reads it draws again when a hello changes the hub's answer (at most once per hello; a set lookup,
     /// cheap in `body`: docs/apple/performance.md P4, P5).
     @MainActor static var allowance: RecordingAllowance { RecordingAllowance(hub: ModuleState.shared.registry.hub) }
+
+    /// Whether what the phone already holds may be transcribed and uploaded (`RecordingBacklog`), from the same
+    /// registry: the live grant, or before this launch's hello the one this hub last gave.
+    @MainActor static var backlog: RecordingBacklog { RecordingBacklog(hub: ModuleState.shared.registry.hub) }
 }
 
 extension RecordingAllowance {
@@ -63,6 +97,10 @@ extension RecordingModule {
             let capture = RecordingCapture.shared
             if capture.state != .idle { capture.stop(reason: .user) }
         }
+        // Held audio stops only when no grant is left at all, checked on every call: before this launch's hello it goes
+        // on with the grant remembered for this hub and the hub's HTTP answer decides (`RecordingBacklog`), and a hello
+        // that leaves the module out stops it even when the allowance was already off before that hello.
+        if !backlog.offersCatchUp { RecordingDayAudioSync.shared.suspendUploads() }
         guard now != toldSurfaces else { return }
         toldSurfaces = now
         QuickAction.publish()
@@ -71,8 +109,6 @@ extension RecordingModule {
             RecordingTranscription.shared.resumePending()
             RecordingDayTranscriber.shared.foreground()
             RecordingSync.shared.kick(reconcile: true)
-        } else {
-            RecordingDayAudioSync.shared.suspendUploads()
         }
         Task {
             // After the snapshot is on disk: the control reads it.

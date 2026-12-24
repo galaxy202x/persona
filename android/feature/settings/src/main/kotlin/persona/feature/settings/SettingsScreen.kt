@@ -665,29 +665,8 @@ private fun SettingsPageContent(
                     deviceFeedback()
                 })
         }
-        "agent-settings" -> {
-            val styleStore = LocalAppStyleStore.current
-            val homeTerminalAvailable by (services.homeTerminalAvailable
-                ?: remember { kotlinx.coroutines.flow.flowOf(true) }).collectAsState(initial = services.homeTerminalAvailable == null)
-            JListPage(title = stringResource(R.string.settings_home_agents), onBack = back) {
-                val entries = listOf(SettingsPage.ClaudeCode to R.string.settings_row_claude, SettingsPage.Codex to R.string.settings_row_codex,
-                    SettingsPage.Agy to R.string.settings_row_agy, SettingsPage.Triage to R.string.settings_triage_title)
-                itemsIndexed(entries) { index, (destination, title) -> JGroupItem(GroupPosition.of(index, entries.size)) {
-                    JRow(stringResource(title), onClick = { open(destination) })
-                } }
-                val displaySettings = services.agentsDisplay.takeUnless { services.demo }
-                if (displaySettings != null) item("herdr-tab-name") {
-                    AgentHerdrTabNameSetting(displaySettings)
-                }
-                if (displaySettings != null) item("hide-agent-introduced-unread") {
-                    AgentQuietIntroducedUnreadSetting(displaySettings)
-                }
-                if (styleStore != null && !services.demo && homeTerminalAvailable) item("put-in-terminal") {
-                    PutInTerminalSetting(styleStore)
-                }
-                services.readSettings?.takeUnless { services.demo }?.let { preferences -> item("manual-read") { ManualReadSection(preferences) } }
-            }
-        }
+        "agent-settings" -> AgentSettingsPage(services, ::open, back)
+        "templates" -> NativeTemplatesScreen(onBack = back)
         "desktops" -> DesktopsPage(deviceController, services.desktops.takeUnless { services.demo }, paired && services.deviceSettings != null, back)
         "storage" -> StoragePage(back, services.clearCacheFiles, footer = deviceFeedback)
         "providers" -> {

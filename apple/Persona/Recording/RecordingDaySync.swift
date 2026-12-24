@@ -526,7 +526,9 @@ nonisolated enum RecordingDayUpload {
 /// `appendInterval` while the day records, at once once it ended. The hub's word on a day comes from `RecordingSync`'s
 /// reconciliation (`reconciled`), the flag from each `hello` (`helloReceived`).
 @MainActor @Observable final class RecordingDaySync {
-    static let shared = RecordingDaySync(allowsRecording: { RecordingModule.allowance.offersWrites })
+    /// Works through what the phone already holds: with the live grant, or before this launch's hello with the one this
+    /// hub last gave (`RecordingBacklog`); the hub's HTTP answer decides from there.
+    static let shared = RecordingDaySync(allowsRecording: { RecordingModule.backlog.offersCatchUp })
     @ObservationIgnored private let allowsRecording: () -> Bool
 
     /// How a day's visit ended.

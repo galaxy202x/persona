@@ -149,7 +149,7 @@ class SidebarConversationTreesTest {
         compose.onNodeWithText("Pinned delivery").assertExists()
     }
 
-    @Test fun ordinaryConversationRowShowsAttentionCountsWithoutDoubleCountingTaskAgentsOrPins() {
+    @Test fun ordinaryConversationRowShowsAttentionCountsConsistentWithWebAndApple() {
         val regular = chat("regular", "Weekend planning")
         val pinnedAgent = DirectionAgent("workstation", "pinned-chat", title = "Pinned chat", state = "needs_you", assistant = true)
         val looseWaiting = DirectionAgent("workstation", "loose-agent", title = "Loose agent", state = "needs_you")
@@ -185,11 +185,12 @@ class SidebarConversationTreesTest {
                 )
             }
         }
-        // counts.needsYou (1) + looseWaiting (1) = 2 need you (taskWaiting and pinnedAgent excluded) + 1 to verify
-        compose.onNodeWithText("2 need you · 1 to verify", useUnmergedTree = true).assertExists()
+        // Matches Web conversationDirectionCounts & Apple countsWithLooseRequests:
+        // counts.needsYou (1) + looseWaiting (1) + pinnedAgent (1) = 3 need you (taskWaiting deduplicated) + 1 to verify.
+        compose.onNodeWithText("3 need you · 1 to verify", useUnmergedTree = true).assertExists()
 
         compose.runOnIdle { enabled = false }
-        compose.onNodeWithText("2 need you · 1 to verify", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("3 need you · 1 to verify", useUnmergedTree = true).assertDoesNotExist()
     }
 
     private fun capture(theme: String) {

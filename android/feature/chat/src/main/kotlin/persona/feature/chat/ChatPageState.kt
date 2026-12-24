@@ -446,10 +446,12 @@ internal fun rememberChatPageLines(key: SessionKey, renderStyle: ChatRenderStyle
     val earliest = remember(snapshot.hasOlder, snapshot.olderBoundaryKnown, snapshot.loading, snapshot.items) {
         loadedEarliest(snapshot.items, snapshot.hasOlder, snapshot.olderBoundaryKnown, snapshot.loading)
     }
+    val plainMainChat = LocalNativeTemplateStore.current?.state?.collectAsStateWithLifecycle()?.value?.plainMainChat == true &&
+        renderStyle == ChatRenderStyle.Assistant
     val replyModelProjection = remember(assistantPresentation, search.selected, resolvedJumpItem, feed, tasks, taskPlans, taskTodos,
         taskCardProjection, renderStyle, inlineRecords, nestedSubagents, viewedStrips, modelChanges, places, snapshot.hasOlder,
         earliest, openWork, collaborationRoles, session?.requestedModel, session?.modelPick, session?.agent, session?.launcher,
-        session?.model, session?.modelFallback, snapshot.loading, snapshot.error) {
+        session?.model, session?.modelFallback, snapshot.loading, snapshot.error, plainMainChat) {
         val base = searchVisibleLines(assistantPresentation.foreground, search.selected?.itemId ?: resolvedJumpItem)
             .let {
                 when {
@@ -459,7 +461,8 @@ internal fun rememberChatPageLines(key: SessionKey, renderStyle: ChatRenderStyle
                     else -> persona.core.domain.tasks.AssistantLines.lines(it,
                         persona.core.domain.tasks.SentToAgents.shown(feed), earliest = earliest)
                 }
-            }.let { persona.core.domain.lines.Subagents.withNested(it, nestedSubagents) }
+            }.let { if (plainMainChat) filterPlainMainChatLines(it) else it }
+            .let { persona.core.domain.lines.Subagents.withNested(it, nestedSubagents) }
             .let { persona.core.domain.lines.ChildSessionCards.lines(it, places, !snapshot.hasOlder, openWork) }
             // The strip of what a turn's work looked at is Glass's, as iOS draws it (#4339 C9); Brief and Board keep their lines.
             .let { if (viewedStrips) it else it.filterNot { line -> line is ChatLine.Viewed } }

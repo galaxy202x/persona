@@ -404,8 +404,9 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		// every call still waits for a turn of the shared limiter, reruns behind the scheduled passes.
 		Workers: model.LimitConcurrent}
 	if hub != nil {
-		// The daily pass gives way to the hub's foreground; a hub without host.pressure reads as no pressure.
-		a.c.Pressure = pressure.NewClient(hub.Call, func(f string, args ...any) { log.Printf("enkeep-memory: "+f, args...) })
+		// The daily pass gives way to the hub's foreground through the typed Hub.HostPressure; a hub without
+		// host.pressure reads as no pressure (fail-open L0).
+		a.c.Pressure = pressure.NewClient(hub.HostPressure, func(f string, args ...any) { log.Printf("enkeep-memory: "+f, args...) })
 	}
 	overview.SetExitApplicabilityMerge(a.applicabilityMergeMode())
 	a.c.SetPauseBackground(cfg.PauseBackground)

@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "template.schema.json",
+  "title": "Persona template",
+  "description": "A named, versioned set of configuration applied in one step (#16772, docs/web/web.md \"Templates\", docs/protocol/protocol.md \"Templates\"). Each part is applied where it belongs: browser looks by the app, navigation through PUT /api/v1/navigation, extensions through their own routes, settings through POST /api/v1/templates/settings. A template never carries secrets. The web app's parser (web/src/lib/templates.ts parseTemplate) reads the same fields.",
+  "$ref": "#/$defs/Template",
+  "$defs": {
+    "ID": {"description": "Lower-case letters, digits and dashes.", "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"},
+    "LocalizedName": {
+      "description": "One short string, or one per language, at most 80 characters.",
+      "oneOf": [
+        {"type": "string", "minLength": 1, "maxLength": 80},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "en": {"type": "string", "minLength": 1, "maxLength": 80},
+            "zh-Hans": {"type": "string", "minLength": 1, "maxLength": 80},
+            "ja": {"type": "string", "minLength": 1, "maxLength": 80}
+          }
+        }
+      ]
+    },
+    "Localized": {
+      "description": "One string, or one per language, at most 400 characters.",
+      "oneOf": [
+        {"type": "string", "minLength": 1, "maxLength": 400},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "en": {"type": "string", "minLength": 1, "maxLength": 400},
+            "zh-Hans": {"type": "string", "minLength": 1, "maxLength": 400},
+            "ja": {"type": "string", "minLength": 1, "maxLength": 400}
+          }
+        }
+      ]
+    },
+    "Browser": {
+      "description": "This browser's or device's looks. modules_off is the whole list of optional web modules switched off: every other one is switched on. Native iOS templates (#17129) also read main_chat, agents_view, settings_view and sidebar_view.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "phone_nav": {"type": "string", "enum": ["switch", "tabs"]},
+        "sidebar_icons": {"type": "string", "enum": ["monochrome", "colored"]},
+        "modules_off": {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/ID"}},
+        "main_chat": {"type": "string", "enum": ["full", "plain"]},
+        "agents_view": {"type": "string", "enum": ["full", "active"]},
+        "settings_view": {"type": "string", "enum": ["full", "short"]},
+        "sidebar_view": {"type": "string", "enum": ["full", "agents"]}
+      }
+    },
+    "Pages": {
+      "description": "The sidebar's page arrangement as the navigation record keeps it (docs/protocol/protocol.md \"Navigation\").",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "order": {"type": "array", "items": {"type": "string"}},
+        "shown": {"type": "array", "items": {"type": "string"}},
+        "hidden": {"type": "array", "items": {"type": "string"}},
+        "more": {"type": "boolean"}
+      }
+    },
+    "Navigation": {
+      "description": "The hub's navigation: every device follows it. pages: null puts the sidebar back to its default.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "start": {"type": "string", "pattern": "^(?:[a-z][a-z0-9-]{0,63}|p:[^/\\s]{1,128}/[^/\\s]{1,128})?$"},
+        "pages": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/Pages"}]}
+      }
+    },
+    "Extension": {
+      "description": "An installed extension: whether it is on, and configuration fields merged over its current configuration. An extension that is not installed is skipped.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "config": {"type": "object"}
+      }
+    },
+    "Setting": {
+      "description": "A persona_settings key with the action its setting takes. Settings that grant permissions or speak for the owner are refused.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "value"],
+      "properties": {
+        "key": {"type": "string", "minLength": 1, "maxLength": 128},
+        "action": {"type": "string", "enum": ["set", "add", "remove"]},
+        "value": {}
+      }
+    },
+    "Template": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["persona_template", "id", "name"],
+      "properties": {
+        "persona_template": {"description": "The format's version.", "const": 1},
+        "id": {"$ref": "#/$defs/ID"},
+        "name": {"$ref": "#/$defs/LocalizedName"},
+        "description": {"$ref": "#/$defs/Localized"},
+        "browser": {"$ref": "#/$defs/Browser"},
+        "navigation": {"$ref": "#/$defs/Navigation"},
+        "extensions": {"type": "object", "maxProperties": 64, "additionalProperties": {"$ref": "#/$defs/Extension"}},
+        "settings": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/Setting"}}
+      }
+    }
+  }
+}

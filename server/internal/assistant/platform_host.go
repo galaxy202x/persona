@@ -228,6 +228,26 @@ func (h settingsHost) TierPermissionModes(ctx context.Context, launcher string) 
 	return h.s.models().PermissionModesForLauncher(ctx, "", launcher, nil)
 }
 
+func (h settingsHost) PrepareTemplateSetting(ctx context.Context, key, action string, value json.RawMessage, l i18n.Lang) (settings.TemplateAction, bool, bool, error) {
+	o, found, err := h.s.lookupManagedOwnSetting(ctx, key)
+	if err != nil || !found || action == "" {
+		return settings.TemplateAction{}, found, false, err
+	}
+	title := settingCardTitle(o, l)
+	ch, err := h.s.prepareOwnSettingAction(ctx, o, action, value)
+	if err != nil {
+		return settings.NewTemplateAction(title, "", nil, nil), true, true, err
+	}
+	if ch == nil || ch.apply == nil {
+		var summary string
+		if ch != nil {
+			summary = ch.summary
+		}
+		return settings.NewTemplateAction(title, summary, nil, nil), true, false, nil
+	}
+	return settings.NewTemplateAction(title, "", ch.card, ch.apply), true, false, nil
+}
+
 func (s *Service) turnResumeHost() turnresume.Host {
 	return turnresume.NewHost(s,
 		turnresume.WithReadOnlyPhysical(func(ctx context.Context, m, method string, p any) (json.RawMessage, error) {

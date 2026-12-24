@@ -16,7 +16,7 @@
   "Appearance.Title": "外观",
   "Appearance.IconsNavigation": "图标与导航",
   "Appearance.ConversationTree": "侧栏展开对话任务与 Agent",
-  "Appearance.ConversationTreeNote": "主对话和未置顶对话工作时会显示进度环，也可直接在侧栏展开它们的任务和 Agent。默认关闭，仅保存在此设备上。",
+  "Appearance.ConversationTreeNote": "主对话和未置顶对话工作时会显示进度环，也可直接在侧栏展开它们的任务和 Agent。默认开启，可随时关闭，仅保存在此设备上。",
   "Appearance.Off": "关闭",
   "Appearance.On": "开启",
   "Appearance.Selected": "已选择",

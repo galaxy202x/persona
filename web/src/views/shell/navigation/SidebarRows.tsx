@@ -85,8 +85,9 @@ import { spaceLabel } from "../../../lib/space-name";
 import { useAgentSelection } from "../../../lib/agent-selection-context";
 import { directionHint, type LeaderCounts } from "../../../lib/direction-names";
 import type { ConversationSubtaskStatus } from "../../../lib/conversation-subtask-status";
-import { conversationMachineProps, renderConversationRowDecorations, useConversationRowDisplay } from "./ConversationRowDecorations";
+import { conversationMachineProps, renderConversationRowDecorations, renderConversationTodoTag, useConversationRowDisplay } from "./ConversationRowDecorations";
 import {
+  NAV_CONVERSATION_ROW_DIRECTION_BADGE,
   NAV_CONVERSATION_ROW_MACHINE,
   NAV_CONVERSATION_ROW_ORIGIN,
   NAV_CONVERSATION_ROW_SECONDARY_HINTS,
@@ -814,6 +815,13 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
   const timeGiveWay = "@max-[250px]:hidden";
   // Conversation origin icons (fork / Feishu / task) sit right after the title text so short timestamps never leave a gap.
   const hasInlineOrigin = Boolean((isConvRow ? rowDisplay.originMark : movedLark) && origin);
+  // The direction target icon joins the same inline title group on conversation rows (#40373): it must hug the title and
+  // origin mark instead of drifting beside the variable-width timestamp / subtask column.
+  const hasInlineDirection = Boolean(isConvRow && rowDisplay.directionBadge && isDirection);
+  const hasInlineTitleMark = hasInlineOrigin || hasInlineDirection;
+  // With an inline mark the title stays content-sized (`min-w-0`); below the 264px give-way the marks hide and the title
+  // grows to fill the row so the right-hand timestamp / count column stays pinned to R0.
+  const inlineTitleClass = hasInlineTitleMark ? "min-w-0 @max-[264px]:flex-1" : "flex-1";
   // a tab's name or a pane's code (#2, perf) after the title, not before it: the title is what a row is read by. A long
   // title no longer squeezes the name away (the owner, 2026-12-02): the name keeps its width up to 40% of the line,
   // truncated past that, and the title gives way
@@ -1069,7 +1077,7 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
           workflow's start and end, so the mark does not fade in again */}
       {holdSides && <HoldSides mid={row.machine_id} sid={row.session_id} />}
       {ultra || detail.length > 0 || stall || undelivered || style !== "list" || (thin && subline) || !thin && (workflow || line || sideLine || childLine || plan) ? (
-        <span className={cx("flex flex-col", hasInlineOrigin ? "min-w-0" : "flex-1", titleMin, titleFirst)}>
+        <span className={cx("flex flex-col", inlineTitleClass, titleMin, titleFirst)}>
           {ultra ? (
             <span className="flex min-w-0 items-center gap-1">
               {named(cx("min-w-0 truncate text-[13px]", active ? "font-medium text-ink" : "text-ink-2", st === "unread" && !active && !usageLimitLabel(s) && "font-medium text-ink"))}
@@ -1155,14 +1163,14 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
       ) : keepTrailing ? (
         // a lead's name reads as a row, even with nothing second to say. Drawn here, in place of the plain title,
         // so the name shows once (it was drawn twice, "Per… Per…"). An unread reply takes the Agent rows' unread weight (#13425)
-        named(cx(hasInlineOrigin ? "min-w-0" : "flex-1", "truncate text-meta", titleMin, titleFirst, active || unread ? "font-medium text-ink" : "text-ink-2"))
+        named(cx(inlineTitleClass, "truncate text-meta", titleMin, titleFirst, active || unread ? "font-medium text-ink" : "text-ink-2"))
       ) : after ? (
-        <span className={cx("flex items-baseline gap-1.5", hasInlineOrigin ? "min-w-0" : "flex-1", titleMin, titleFirst)}>
+        <span className={cx("flex items-baseline gap-1.5", inlineTitleClass, titleMin, titleFirst)}>
           {named(cx("min-w-0 truncate text-meta", active ? "font-medium text-ink" : st === "offline" ? "text-ink-3" : "text-ink", ((st === "unread" && !usageLimitLabel(s)) || st === "needs_you") && !active && "font-medium text-ink"))}
           {after}
         </span>
       ) : (
-        named(cx(hasInlineOrigin ? "min-w-0" : "flex-1", "truncate text-meta", titleMin, titleFirst, active ? "font-medium text-ink" : st === "offline" ? "text-ink-3" : "text-ink", ((st === "unread" && !usageLimitLabel(s)) || st === "needs_you") && !active && "font-medium text-ink"))
+        named(cx(inlineTitleClass, "truncate text-meta", titleMin, titleFirst, active ? "font-medium text-ink" : st === "offline" ? "text-ink-3" : "text-ink", ((st === "unread" && !usageLimitLabel(s)) || st === "needs_you") && !active && "font-medium text-ink"))
       )}
       {/* while the title is a field (#36309) it has the row's room up to the ⋯: what follows the title steps aside until it is done */}
       {!editing && (
@@ -1172,14 +1180,34 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
               origin={origin}
               size={isConvRow ? 14 : 16}
               placementId={NAV_CONVERSATION_ROW_ORIGIN}
-              className={cx(isConvRow ? "-ml-1 mr-auto" : aside, asideItemsGiveWay)}
+              className={cx(
+                isConvRow ? "-ml-1" : aside,
+                // Only the last inline title mark owns the auto right margin; with the direction mark present it takes over.
+                isConvRow && !hasInlineDirection && "mr-auto",
+                asideItemsGiveWay,
+              )}
               session={s}
             />
           )}
+          {hasInlineDirection && (
+            <span
+              data-direction-indicator=""
+              data-ui-placement={NAV_CONVERSATION_ROW_DIRECTION_BADGE}
+              title={t("sidebar.direction_badge")}
+              aria-label={t("sidebar.direction_badge")}
+              className={cx("inline-flex shrink-0 items-center text-ink-3", "-ml-1 mr-auto", asideItemsGiveWay)}
+            >
+              <Icon name="target" size={11} stroke={1.9} />
+            </span>
+          )}
           {host && <span className={cx("shrink-0 rounded bg-hover px-1 text-[10px] leading-4 text-ink-3", aside, asideItemsGiveWay)}>{host}</span>}
-          {renderConversationRowDecorations({
-            rowDisplay, isDirection, todo: showTodoTag && !thin ? s.todo : undefined, className: cx(aside, asideItemsGiveWay),
-          })}
+          {isConvRow
+            ? renderConversationTodoTag({
+                rowDisplay, todo: showTodoTag && !thin ? s.todo : undefined, className: cx(aside, asideItemsGiveWay),
+              })
+            : renderConversationRowDecorations({
+                rowDisplay, isDirection, todo: showTodoTag && !thin ? s.todo : undefined, className: cx(aside, asideItemsGiveWay),
+              })}
           {(!isConvRow || rowDisplay.secondaryHints) && pinned && <Icon name="pin" size={10} stroke={2} className={cx("shrink-0 text-ink-3", aside, asideItemsGiveWay)} />}
           {(!isConvRow || rowDisplay.machineBadge) && execMachine && (
             <span

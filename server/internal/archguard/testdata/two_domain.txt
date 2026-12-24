@@ -21,3 +21,4 @@ sdk/go/ext/records.go sdk:ext.Hub.RecordsScan extensions/health/internal/intake/
 sdk/go/ext/records.go sdk:ext.Hub.RecordsCommit extensions/health/internal/intake/record_store.go extensions/captures/record_store.go
 schema/extension/manifest.schema.json StoragePermission.records extensions/health/persona-extension.json extensions/captures/persona-extension.json
 schema/extension/protocol.schema.json HubCapability.storage_records extensions/health/program.go extensions/captures/program.go
+sdk/go/ext/host_pressure.go sdk:ext.Hub.HostPressure extensions/enkeep-memory/internal/pressure/client.go extensions/search-as-code/pressure.go

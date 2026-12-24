@@ -128,8 +128,13 @@ before the tree is read) the rows are plain. No leaders means no Directions head
   closes the drawer and opens the session (`openTodoAgentChat`). An Agent with sub-Agents has its own chevron too.
   These chevrons say what they fold ("Agents of <to-do>", "Subagents of <Agent>"), not the bare title the row's own
   button says, with Expanded / Collapsed.
-- **Secretary** (书记官): no row in the sidebar (the main conversation's row stands for it, #4331); its to-dos are in the
-  To-dos and Agents pages' Pinned grouping.
+- **Secretary and ordinary conversation task trees** (书记官 & unpinned/pinned chats): the main conversation's row stands for
+  the secretary group (#4331), and when **Expand tasks & agents in sidebar** (`sidebar.conversationTree`, **on by default** on iOS
+  and standalone macOS; reversible anytime in Settings › Appearance › Icons & Navigation and saved only on this device) is enabled,
+  the client requests `GET /api/v1/assistant/directions/tree?conversation_homes=1` so Main Chat and ordinary conversations show
+  working progress rings and fold open inline to their open tasks and Agents (`AppModel.sidebarConversationTree`,
+  `ConversationSidebar.project`). Turning the switch off persists `false` locally and immediately restores the compact classic
+  sidebar without changing hub state; secretary to-dos remain in the To-dos and Agents pages' Pinned grouping.
 - **Filed sessions and All ›** (#11516): while the hub lists `direction_sessions` and the app holds the default manager's
   tree (`DirectionFilings.shows`), the open row lists after its to-dos the tree's `sessions`, the live sessions the owner
   filed there or its leader opened (`working` or `needs_you`), what needs you first, then the newest added (the hub

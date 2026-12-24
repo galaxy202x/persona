@@ -43,8 +43,9 @@ type replyMarkRound struct {
 }
 
 // take adds a push's items to the conversation's last round and returns the replies to send marked with it, in order:
-// those of settled rounds not marked before, and those the push itself carries again. to is the push's to_seq.
-func (b *replyMarkBook) take(key [2]string, history string, floor json.RawMessage, to int, items []proto.Item) []proto.Item {
+// those of settled rounds not marked before, and those the push itself carries again. The model requests
+// also apply to streaming replies when background folding is off. to is the push's to_seq.
+func (b *replyMarkBook) take(key [2]string, history string, floor json.RawMessage, to int, items []proto.Item) ([]proto.Item, map[string]string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	r := b.rounds[key]
@@ -80,7 +81,8 @@ func (b *replyMarkBook) take(key [2]string, history string, floor json.RawMessag
 	if start < len(r.items) && fresh[r.items[start].ID] {
 		r.idle = false // the row still tells of the turn before this round's
 	}
-	out := r.settled(pushed)
+	models := transcript.ReplyTurnModels(r.items)
+	out := r.settled(pushed, models)
 	r.items = slices.Clone(r.items[start:])
 	if len(r.items) > replyMarkItems {
 		r.items = nil
@@ -88,7 +90,7 @@ func (b *replyMarkBook) take(key [2]string, history string, floor json.RawMessag
 	maps.DeleteFunc(r.sent, func(id string, _ bool) bool {
 		return !slices.ContainsFunc(r.items, func(it proto.Item) bool { return it.ID == id })
 	})
-	return out
+	return out, models
 }
 
 // advance notes a push that brought nothing to show but still moved the apps' cursor.
@@ -114,7 +116,7 @@ func (b *replyMarkBook) rest(key [2]string, idle bool) map[string]any {
 	if !idle {
 		return nil
 	}
-	replies := r.settled(nil)
+	replies := r.settled(nil, transcript.ReplyTurnModels(r.items))
 	if len(replies) == 0 {
 		return nil
 	}
@@ -125,7 +127,7 @@ func (b *replyMarkBook) rest(key [2]string, idle bool) map[string]any {
 	return push
 }
 
-func (r *replyMarkRound) settled(pushed map[string]bool) []proto.Item {
+func (r *replyMarkRound) settled(pushed map[string]bool, models map[string]string) []proto.Item {
 	var out []proto.Item
 	for _, i := range transcript.FormalReplies(r.items, r.idle) {
 		it := r.items[i]
@@ -136,6 +138,9 @@ func (r *replyMarkRound) settled(pushed map[string]bool) []proto.Item {
 			r.sent = map[string]bool{}
 		}
 		r.sent[it.ID] = true
+		if model := models[it.ID]; model != "" {
+			it.TurnModel = model
+		}
 		it.SupervisionUser = true
 		out = append(out, it)
 	}
@@ -178,11 +183,19 @@ func (s *Component) markLiveReplies(machine, session, history string, fields map
 		s.replyMarks.advance(key, history, to)
 		return params
 	}
-	marked := s.replyMarks.take(key, history, fields["clear_floor_seq"], to, items)
-	if len(marked) == 0 || !s.marksReplies(session) {
+	marked, models := s.replyMarks.take(key, history, fields["clear_floor_seq"], to, items)
+	if len(marked) > 0 && !s.marksReplies(session) {
+		marked = nil
+	}
+	if len(marked) == 0 && len(models) == 0 {
 		return params
 	}
 	out := slices.Clone(items)
+	for i := range out {
+		if model := models[out[i].ID]; model != "" {
+			out[i].TurnModel = model
+		}
+	}
 	for _, reply := range marked {
 		if i := slices.IndexFunc(out, func(it proto.Item) bool { return it.ID == reply.ID }); i >= 0 {
 			out[i].SupervisionUser = true

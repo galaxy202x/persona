@@ -5,17 +5,18 @@ import PersonaWire
 
 /// How wide each column of a Markdown table is drawn. MarkdownUI lays a table out as a Grid, every column as wide as
 /// its widest cell; in a reply that ran a long Chinese column off the screen with nothing saying it scrolls. A table that
-/// fits draws each column between a narrowest and its widest cell on one line, and the Grid shares the width it gets
-/// between them in the same layout, the way a stack shares it: the long columns share what is left and wrap. Where there
+/// fits draws each column at a width between its narrowest and its widest cell on one line, shared out so they fill the
+/// width the table was drawn at (`shared`): the long columns share what is left and wrap. Where there
 /// is room, a column's narrowest keeps its figures (`6,120 / 14,800`) and short lines (`about 0.8 h`) whole and leaves a
 /// column of sentences a few words' width, so the sentences wrap and the numbers do not; where there is not, only its
-/// longest word stays whole. Only when even that does not fit does the table scroll, each column then fixed at its
-/// one-line width, capped.
+/// longest word stays whole, or a few characters of a column of words (`readableLine`). Only when even that does not fit
+/// does the table scroll, each column then fixed at its one-line width, capped.
 ///
-/// Nothing here depends on the width a table had in an earlier layout (#21184): the columns are worked out from the
-/// table's words alone, and the width they share is the one the Grid is offered. When the columns waited for the width
-/// to come back from a first layout, the table inside its sideways scroll view kept the size it measured then: on a
-/// phone, a table drawn at the wrong widths ran off the right edge and was cut under a row.
+/// A table that scrolls has its columns from its words alone (#21184): when they waited for the width to come back from
+/// a first layout, the table inside its sideways scroll view kept the size it measured then, and on a phone it ran off
+/// the right edge and was cut under a row. A table that fits is planned at the width it was last drawn at
+/// (`FittedTable`), each column exactly its share: given a range, the Grid did not share it (#39801). When that width
+/// moves (a rotation, the iPad sidebar), one layout is drawn at the old widths and the next is planned at the new one.
 nonisolated struct TablePlan: Equatable {
     /// The text width of each column, at least and at most (equal when the table scrolls).
     var minimum: [CGFloat]
@@ -26,26 +27,71 @@ nonisolated struct TablePlan: Equatable {
     static let scrollCap: CGFloat = 220
     static let cellInset = Theme.Space.s
     static let border = Theme.Size.hairline
+    /// The space between the Grid's columns and around them. MarkdownUI spaces and pads the Grid by the border width it
+    /// reads above the table (`TableView`), where no reply sets one: its default `TableBorderStyle`, 1 pt. The rule set on
+    /// the table's label (`FittedTable.drawn`, `border`) only draws. Counted as `border`, every table that fits was drawn
+    /// one `border` per column and one more past the width it was planned in, its right edge out of line with the reply's
+    /// text and into a box's padding (#39801).
+    static let gridGap: CGFloat = 1
 
-    /// MarkdownUI's Grid uses the rule width for column spacing and for padding around the grid.
+    /// Each cell's padding, and the Grid's spacing between the columns and around them.
     static func chrome(columns: Int) -> CGFloat {
-        CGFloat(columns) * 2 * cellInset + CGFloat(columns + 1) * border
+        CGFloat(columns) * 2 * cellInset + CGFloat(columns + 1) * gridGap
+    }
+
+    /// The plan for a table measured at `width` (all of it, cells' padding and the Grid's spacing too; nil when not known
+    /// yet). The chat's table (`FittedTable`) and the picture of it in a message being selected (`ReplyTable`) are planned
+    /// alike.
+    static func fit(_ measure: MarkdownTableText.Measure, width: CGFloat?) -> TablePlan {
+        fit(natural: measure.natural, minimum: measure.minimum, whole: measure.whole, readable: measure.readable,
+            available: width.map { $0 - chrome(columns: measure.natural.count) })
     }
 
     /// natural: each column's widest cell on one line; minimum: its longest piece that cannot wrap; whole: its widest
     /// piece kept on one line where there is room (`MarkdownTableText.Measure.whole`; empty: the minimum). available: the
     /// width for the columns' text (the cells' padding and borders already taken off), nil when not known yet (the table
     /// fits until it is, its figures whole).
-    static func fit(natural: [CGFloat], minimum: [CGFloat], whole: [CGFloat] = [], available: CGFloat?) -> TablePlan {
+    /// readable: each column's narrowest when the table is short of room (`MarkdownTableText.Measure.readable`; empty:
+    /// its longest piece): a column of Chinese one or two characters a line reads worse than a table that scrolls.
+    static func fit(natural: [CGFloat], minimum: [CGFloat], whole: [CGFloat] = [], readable: [CGFloat] = [],
+                    available: CGFloat?) -> TablePlan {
         let n = natural.count
-        let mins = (0..<n).map { min(minimum[$0], natural[$0]) }
+        let mins = (0..<n).map { min(max(readable.indices.contains($0) ? readable[$0] : 0, minimum[$0]), natural[$0]) }
         let kept = (0..<n).map { min(max(whole.indices.contains($0) ? whole[$0] : 0, mins[$0]), natural[$0]) }
         let widest = (0..<n).map { natural[$0] }
         guard let available else { return TablePlan(minimum: kept, maximum: widest, scrolls: false) }
-        if kept.reduce(0, +) <= available { return TablePlan(minimum: kept, maximum: widest, scrolls: false) }
-        if mins.reduce(0, +) <= available { return TablePlan(minimum: mins, maximum: widest, scrolls: false) }
+        // Each column exactly its share: given a range, the Grid drew a column near its widest whatever the others needed.
+        if kept.reduce(0, +) <= available {
+            let w = shared(kept, upTo: widest, in: available)
+            return TablePlan(minimum: w, maximum: w, scrolls: false)
+        }
+        if mins.reduce(0, +) <= available {
+            let w = shared(mins, upTo: widest, in: available)
+            return TablePlan(minimum: w, maximum: w, scrolls: false)
+        }
         let fixed = (0..<n).map { max(mins[$0], min(natural[$0], scrollCap)) }
         return TablePlan(minimum: fixed, maximum: fixed, scrolls: true)
+    }
+
+    /// Each column's width for a table that fits: from `floor`, the width left shared out equally (a column stops at its
+    /// widest, what it does not take going to the others), so they add up to `available` unless every column is at its
+    /// widest. Left a range between its narrowest and its widest, the Grid drew a short column near its widest (a label
+    /// column 111 pt wide where 28 pt was its share) and the table ran past the reply (#39801): a column is drawn at its
+    /// share exactly.
+    static func shared(_ floor: [CGFloat], upTo widest: [CGFloat], in available: CGFloat) -> [CGFloat] {
+        var w = floor
+        var left = available - floor.reduce(0, +)
+        var open = w.indices.filter { w[$0] < widest[$0] }
+        while left > 0.01, !open.isEmpty {
+            let share = left / CGFloat(open.count)
+            for i in open {
+                let add = min(share, widest[i] - w[i])
+                w[i] += add
+                left -= add
+            }
+            open = open.filter { w[$0] < widest[$0] - 0.01 }
+        }
+        return w
     }
 }
 
@@ -58,6 +104,9 @@ nonisolated enum MarkdownTableText {
         /// lines no wider than `shortLine` ems (`about 0.8 h`) whole, and a column of sentences at least `sentenceLine`
         /// ems (or its widest cell), so it wraps into lines and not into single characters.
         var whole: [CGFloat] = []
+        /// Each column's narrowest where the table is short of room: `readableLine` ems (or its widest cell, or its longest
+        /// piece if that is wider), so a column of words keeps a few characters a line or the table scrolls (#39801).
+        var readable: [CGFloat] = []
         /// Each column's alignment (`alignments`).
         var alignments: [TextAlignment] = []
     }
@@ -67,6 +116,8 @@ nonisolated enum MarkdownTableText {
     /// The narrowest a column of sentences is drawn where there is room, in ems: a label wraps between its words, not after
     /// its first character.
     static let sentenceLine: CGFloat = 5
+    /// The narrowest a column of words is drawn when the table is short of room, in ems: about four Chinese characters.
+    static let readableLine: CGFloat = 4
 
     private static let memo = TextMemo<Measure>(limit: 200)
 
@@ -131,62 +182,109 @@ nonisolated enum MarkdownTableText {
         text.replacingOccurrences(of: #"<br\s*/?>"#, with: "\n", options: [.regularExpression, .caseInsensitive])
     }
 
-    /// The reply theme draws strong inline text and headers semibold. Use the same weight on their measured glyphs.
-    private static func styledCell(_ source: String, font: UIFont, strong: UIFont) -> NSAttributedString {
-        // Most cells need only the plain-text conversion. Parse possible strong runs with Markdown's escape and
+    /// The faces a cell's runs are drawn in, as the reply theme draws them: its words (semibold in the header), strong
+    /// words semibold, inline code monospaced (the theme's `.code`), semibold where its words are.
+    struct CellFonts {
+        var body: UIFont
+        var strong: UIFont
+        var code: UIFont
+        var strongCode: UIFont
+
+        init(size: CGFloat, codeSize: CGFloat, header: Bool) {
+            body = UIFont.monospacedDigitSystemFont(ofSize: size, weight: header ? .semibold : .regular)
+            strong = UIFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold)
+            code = UIFont.monospacedSystemFont(ofSize: codeSize, weight: header ? .semibold : .regular)
+            strongCode = UIFont.monospacedSystemFont(ofSize: codeSize, weight: .semibold)
+        }
+    }
+
+    /// A cell's words styled as the cell draws them (`CellFonts`), so they are measured as wide as they are drawn: inline
+    /// code measured in the body font made a column of code narrower than drawn, and a table planned to fit ran past
+    /// the reply's right edge (#39801).
+    private static func styledCell(_ source: String, fonts: CellFonts) -> NSAttributedString {
+        // Most cells need only the plain-text conversion. Parse possible strong and code runs with Markdown's escape and
         // nesting rules, including strong text inside links and literal asterisks inside code spans.
-        if source.contains("**") || source.contains("__") || source.contains("\\"),
+        if source.contains("**") || source.contains("__") || source.contains("`") || source.contains("\\"),
            let inline = try? AttributedString(
                markdown: replacingLineBreaks(in: source),
                options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
            ) {
             let text = NSMutableAttributedString(string: "")
             for run in inline.runs {
-                let weight = run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true ? strong : font
-                text.append(NSAttributedString(string: String(inline[run.range].characters), attributes: [.font: weight]))
+                let intent = run.inlinePresentationIntent ?? []
+                let strong = intent.contains(.stronglyEmphasized)
+                let font = intent.contains(.code) ? (strong ? fonts.strongCode : fonts.code) : (strong ? fonts.strong : fonts.body)
+                text.append(NSAttributedString(string: String(inline[run.range].characters), attributes: [.font: font]))
             }
             return text
         }
-        return NSAttributedString(string: plain(source), attributes: [.font: font])
+        return NSAttributedString(string: plain(source), attributes: [.font: fonts.body])
     }
 
     /// Natural and minimum widths per column at the cell font (`fontSize`, the header semibold, digits tabular as the
     /// cells draw them), and the columns' alignments. A cell broken by `<br>` is as wide as its widest line.
     static func measure(_ markdown: String, fontSize scaledSize: CGFloat) -> Measure {
-        let fontSize = scaledSize.rounded() // MarkdownUI rounds the scaled point size of each run.
-        return memo("\(fontSize)\n" + markdown) { _ in
+        // MarkdownUI multiplies a run's ems through and rounds the product once: the cells' words at the scaled size,
+        // rounded, their inline code at `ReplyMetrics.inlineCode` of the scaled size, rounded (of the rounded size it was
+        // 1 pt small at some text sizes).
+        let fontSize = scaledSize.rounded()
+        let codeSize = (scaledSize * ReplyMetrics.inlineCode).rounded()
+        let sizes = "\(fontSize) \(codeSize)"
+        return memo(sizes + "\n" + markdown) { _ in
             let rows = rows(markdown, preservingInline: true)
-            let n = rows.map(\.count).max() ?? 0
-            let body = UIFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .regular)
-            let strong = UIFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .semibold)
-            func width(_ text: NSAttributedString) -> CGFloat { ceil(text.size().width) + 2 }
+            // The header's cells are the table's columns: cmark drops a row's cells past them (GFM), so the chat's table
+            // has no more, and neither does the picture of it measured from the reply's own text (`ReplyTable`).
+            let n = rows.first?.count ?? 0
+            let cells = CellFonts(size: fontSize, codeSize: codeSize, header: false)
+            let headers = CellFonts(size: fontSize, codeSize: codeSize, header: true)
             var natural = Array(repeating: CGFloat(0), count: n), minimum = natural, whole = natural
             for (r, row) in rows.enumerated() {
-                for (c, source) in row.enumerated() {
-                    let styled = styledCell(source, font: r == 0 ? strong : body, strong: strong)
-                    let cell = styled.string
-                    func rangeWidth(_ range: Range<String.Index>) -> CGFloat {
-                        width(styled.attributedSubstring(from: NSRange(range, in: cell)))
+                for (c, source) in row.prefix(n).enumerated() {
+                    let w = cellMemo((r == 0 ? "h " : "b ") + sizes + "\n" + source) { _ in
+                        cellWidths(source, fonts: r == 0 ? headers : cells, header: r == 0, fontSize: fontSize)
                     }
-                    let cellWidth = width(styled)
-                    natural[c] = max(natural[c], cellWidth)
-                    // A short header stays whole. Else use the widest word or single CJK character.
-                    let header = r == 0 && cell.count <= 8
-                    let piece = min(header ? cellWidth : widestWord(in: cell, width: rangeWidth), 160)
-                    minimum[c] = max(minimum[c], piece)
-                    // What stays on one line where there is room: each of its lines that is figures or short.
-                    for line in cell.split(separator: "\n") {
-                        let fullLine = line.startIndex == cell.startIndex && line.endIndex == cell.endIndex
-                        let w = fullLine ? cellWidth : rangeWidth(line.startIndex..<line.endIndex)
-                        let kept = header || figures(String(line)) || w <= shortLine * fontSize + 2 ? min(w, 160) : piece
-                        whole[c] = max(whole[c], kept)
-                    }
-                    whole[c] = max(whole[c], piece)
+                    natural[c] = max(natural[c], w.natural)
+                    minimum[c] = max(minimum[c], w.piece)
+                    whole[c] = max(whole[c], w.whole)
                 }
             }
             for c in 0..<n { whole[c] = max(whole[c], min(natural[c], sentenceLine * fontSize)) }
-            return Measure(natural: natural, minimum: minimum, whole: whole, alignments: alignments(markdown))
+            let readable = (0..<n).map { max(minimum[$0], min(natural[$0], readableLine * fontSize)) }
+            return Measure(natural: natural, minimum: minimum, whole: whole, readable: readable, alignments: alignments(markdown))
         }
+    }
+
+    /// One cell's widths in its faces: on one line; its widest piece that cannot wrap (a short header whole), capped; and
+    /// what stays on one line where there is room (its lines of figures or short ones, else that piece).
+    private struct CellWidths: Sendable {
+        var natural: CGFloat
+        var piece: CGFloat
+        var whole: CGFloat
+    }
+
+    /// Per cell, by its row's kind, the sizes and its words: a streamed table changes every few characters, mostly in its
+    /// last cell, and the others are not parsed and measured again.
+    private static let cellMemo = TextMemo<CellWidths>(limit: 4000)
+
+    private static func cellWidths(_ source: String, fonts: CellFonts, header isHeader: Bool, fontSize: CGFloat) -> CellWidths {
+        func width(_ text: NSAttributedString) -> CGFloat { ceil(text.size().width) + 2 }
+        let styled = styledCell(source, fonts: fonts)
+        let cell = styled.string
+        func rangeWidth(_ range: Range<String.Index>) -> CGFloat {
+            width(styled.attributedSubstring(from: NSRange(range, in: cell)))
+        }
+        let cellWidth = width(styled)
+        // A short header stays whole. Else use the widest word or single CJK character.
+        let header = isHeader && cell.count <= 8
+        let piece = min(header ? cellWidth : widestWord(in: cell, width: rangeWidth), 160)
+        var kept = piece
+        // What stays on one line where there is room: each of its lines that is figures or short.
+        for line in cell.split(separator: "\n") {
+            let fullLine = line.startIndex == cell.startIndex && line.endIndex == cell.endIndex
+            let w = fullLine ? cellWidth : rangeWidth(line.startIndex..<line.endIndex)
+            kept = max(kept, header || figures(String(line)) || w <= shortLine * fontSize + 2 ? min(w, 160) : piece)
+        }
+        return CellWidths(natural: cellWidth, piece: piece, whole: kept)
     }
 
     /// A line of figures: digits with the signs and units that go with them (`6,120 / 14,800`, `0.5–1.5`, `-3.2%`,
@@ -256,14 +354,14 @@ extension EnvironmentValues {
     @Entry var tableColumnAlignments: [TextAlignment] = []
 }
 
-/// The reply theme's table, fitted to the width it gets (`TablePlan`). One that fits is drawn as it is, the Grid sharing
-/// the width between its columns in the same layout, as tall as its rows; one that cannot fit scrolls sideways, its
-/// columns fixed, and its right edge fades while there is more to see (accessibility id `table-more`).
+/// The reply theme's table, fitted to the width it gets (`TablePlan`). One that fits has each column at its share of the
+/// width it was last drawn at, as tall as its rows; one that cannot fit scrolls sideways, its columns fixed, and its
+/// right edge fades while there is more to see (accessibility id `table-more`).
 struct FittedTable: View {
     let config: BlockConfiguration
     @ScaledMetric(relativeTo: .body) private var fontSize: CGFloat = Theme.Level.body.size * ReplyMetrics.table * Theme.Font.scale
-    /// The width it was last drawn at, which picks its columns' narrowest (`TablePlan`); nil before it has been drawn.
-    /// Wrong for a layout (a width that moved), the Grid still fits the columns to the width it is offered.
+    /// The width it was last drawn at, which its columns share (`TablePlan`); nil before it has been drawn. Wrong for one
+    /// layout when the width moves: the columns are their shares of the old width until it is measured again.
     @State private var width: CGFloat?
     @State private var atEnd = false
     @State private var preparation = MarkdownTablePreparation()
@@ -292,8 +390,7 @@ struct FittedTable: View {
         #endif
         let measure = preparation.measure(config.content, fontSize: fontSize)
         let chrome = TablePlan.chrome(columns: measure.natural.count)
-        let plan = TablePlan.fit(natural: measure.natural, minimum: measure.minimum, whole: measure.whole,
-                                 available: (width ?? Self.recentWidth).map { $0 - chrome })
+        let plan = TablePlan.fit(measure, width: width ?? Self.recentWidth)
         let table = Self.drawn(config.label)
             .environment(\.tableColumns, plan)
             .environment(\.tableColumnAlignments, measure.alignments)

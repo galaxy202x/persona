@@ -16,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	w "github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -30,6 +31,7 @@ type permTestHub struct {
 	failStart      error
 	nextSeq        int
 	decisionReply  string
+	workerSends    int
 	loseRetryReply bool
 }
 
@@ -50,6 +52,12 @@ func newPermTestHub(launchers ...proto.Launcher) *permTestHub {
 
 func (h *permTestHub) DeviceCall(ctx context.Context, p assistant.DeviceCall) (json.RawMessage, error) {
 	switch p.Method {
+	case w.DeviceSessionSend, w.DeviceSessionSendOnce:
+		if p.Device == "box" {
+			h.mu.Lock()
+			h.workerSends++
+			h.mu.Unlock()
+		}
 	case w.DeviceSessionGet:
 		var in struct {
 			SessionID string `json:"session_id"`
@@ -551,8 +559,10 @@ func TestTaskPermissionPreviewNativeOnlyWithoutIntent(t *testing.T) {
 	}
 }
 
-func TestExecutionPermissionDecision(t *testing.T) {
+func executionDecisionFixture(t *testing.T) (*permTestHub, *assistant.Service, *db.DB, string, string, *w.TodoExecutionPermission) {
+	t.Helper()
 	hub := newPermTestHub()
+	hub.devices[1].Home = "/code"
 	svc, database := setupPermService(t, hub)
 	if err := database.PutSetting(t.Context(), models.ModelRecordKey("agent.new"), models.ModelRecord{
 		Revision: 1,
@@ -621,14 +631,131 @@ func TestExecutionPermissionDecision(t *testing.T) {
 		t.Fatalf("unexpected offer: %+v", offer)
 	}
 
+	return hub, svc, database, todoID, ask.AskedAt, offer
+}
+
+func TestExecutionPermissionDecision(t *testing.T) {
+	_, svc, _, todoID, askedAt, offer := executionDecisionFixture(t)
 	// Missing mode/revision -> 409.
-	permHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+todoID+"/accept", map[string]string{"asked_at": ask.AskedAt, "option": "Repair"}, "", http.StatusConflict)
+	permHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+todoID+"/accept", map[string]string{"asked_at": askedAt, "option": "Repair"}, "", http.StatusConflict)
 	// Bogus mode -> 409.
-	permHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+todoID+"/accept", map[string]string{"asked_at": ask.AskedAt, "option": "Repair", "execution_mode": "bogus", "execution_revision": offer.Revision}, "", http.StatusConflict)
+	permHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+todoID+"/accept", map[string]string{"asked_at": askedAt, "option": "Repair", "execution_mode": "bogus", "execution_revision": offer.Revision}, "", http.StatusConflict)
 	// Valid accept -> 200 + idempotent replay 200 + different mode replay 409.
-	permHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+todoID+"/accept", map[string]string{"asked_at": ask.AskedAt, "option": "Repair", "execution_mode": proto.ModeDefault, "execution_revision": offer.Revision}, "", http.StatusOK)
-	permHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+todoID+"/accept", map[string]string{"asked_at": ask.AskedAt, "option": "Repair", "execution_mode": proto.ModeDefault, "execution_revision": offer.Revision}, "", http.StatusOK)
-	permHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+todoID+"/accept", map[string]string{"asked_at": ask.AskedAt, "option": "Repair", "execution_mode": proto.ModeBypass, "execution_revision": offer.Revision}, "", http.StatusConflict)
+	permHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+todoID+"/accept", map[string]string{"asked_at": askedAt, "option": "Repair", "execution_mode": proto.ModeDefault, "execution_revision": offer.Revision}, "", http.StatusOK)
+	permHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+todoID+"/accept", map[string]string{"asked_at": askedAt, "option": "Repair", "execution_mode": proto.ModeDefault, "execution_revision": offer.Revision}, "", http.StatusOK)
+	permHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+todoID+"/accept", map[string]string{"asked_at": askedAt, "option": "Repair", "execution_mode": proto.ModeBypass, "execution_revision": offer.Revision}, "", http.StatusConflict)
+}
+
+func TestReadonlyGrantContinuation(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("existing=%t", existing), func(t *testing.T) {
+			hub, svc, database, todoID, askedAt, offer := executionDecisionFixture(t)
+			hub.mu.Lock()
+			before := hub.workerSends
+			hub.mu.Unlock()
+			answer := map[string]string{"asked_at": askedAt, "option": "Repair", "execution_mode": proto.ModeBypass, "execution_revision": offer.Revision}
+			for range 2 {
+				permHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+todoID+"/accept", answer, "", http.StatusOK)
+			}
+			hub.mu.Lock()
+			sent := hub.workerSends - before
+			hub.mu.Unlock()
+			rows, err := database.ListTodoDecisions(t.Context(), todoID, false)
+			if err != nil || len(rows) != 1 || sent != 0 {
+				t.Fatalf("decisions=%+v sends=%d err=%v", rows, sent, err)
+			}
+			var asks map[string]struct {
+				Receipt struct{ Delivery string } `json:"answer_receipt"`
+			}
+			if ok, err := database.Setting(t.Context(), "assistant.acceptance", &asks); !ok || err != nil || asks[todoID].Receipt.Delivery != "none" {
+				t.Fatalf("receipt: %+v (%v)", asks[todoID], err)
+			}
+			var relay json.RawMessage
+			if ok, err := database.Setting(t.Context(), "assistant.relay", &relay); !ok || err != nil || !strings.Contains(string(relay), "decision_id="+rows[0].ID) || !strings.Contains(string(relay), proto.ModeBypass) {
+				t.Fatalf("handoff: %s (%v)", relay, err)
+			}
+			scope, err := runToolOn(t, svc, "server", "conv1", "task_scope", map[string]any{"todo_id": todoID, "work_mode": "execute", "decision_id": rows[0].ID, "change": "Apply the approved fix.", "why": "Owner authorized the repair."})
+			if err != nil || !strings.Contains(scope, proto.ModeBypass) || !strings.Contains(scope, offer.Workspace) || !strings.Contains(scope, "Omit permission") {
+				t.Fatalf("scope %q: %v", scope, err)
+			}
+			task := map[string]any{"title": "Repair", "prompt": "Apply the approved repair and verify it.", "role": "worker", "cwd": "~/app", "continues": todoID, "continues_why": "Apply approved fix.", "user_requested": true, "runtime": "claude", "channel": proto.NativeChannel("claude")}
+			if existing {
+				task["workspace"] = map[string]string{"mode": "existing", "existing": "~/app"}
+				task["machine"] = "box"
+			}
+			plan := func() (string, error) {
+				return runToolOn(t, svc, "server", "conv1", "task_plan", map[string]any{"tasks": []any{task}})
+			}
+			for field, invalid := range map[string]string{"channel": "other-channel", "runtime": "codex", "permission": "default", "cwd": "~/other", "machine": "server"} {
+				saved, present := task[field]
+				task[field] = invalid
+				text, err := plan()
+				if err == nil || !strings.Contains(text, permconfirm.ErrExecutionPermissionChanged.Error()) || len(hub.startedList()) != 0 {
+					t.Fatalf("%s: %s; %v", field, text, err)
+				}
+				if present {
+					task[field] = saved
+				} else {
+					delete(task, field)
+				}
+			}
+			if existing {
+				delete(task, "cwd")
+			}
+			planID := createPlanID(t, svc, []map[string]any{task})
+			endpoint := "/api/v1/task-plans/" + planID
+			preview := permHTTP(t, svc, http.MethodPost, endpoint+"/permission-preview", map[string]any{}, "", http.StatusOK)
+			var review w.PlanPermissionReview
+			if err := json.Unmarshal(preview, &review); err != nil || review.ReadyCount != 1 || review.Permissions[0].Effective != proto.ModeBypass {
+				t.Fatalf("preview: %s (%v)", preview, err)
+			}
+			permHTTP(t, svc, http.MethodPost, endpoint+"/permission-start", map[string]any{"permissions": review.Permissions}, "", http.StatusOK)
+			waitWorkspaceCond(t, "approved continuation", func() bool { return len(hub.startedList()) > 0 })
+			starts := hub.startedList()
+			if len(starts) != 1 || starts[0]["permission_mode"] != proto.ModeBypass || starts[0]["cwd"] != offer.Workspace || starts[0]["launcher"] != offer.Launcher {
+				t.Fatalf("starts=%+v; offer=%+v", starts, offer)
+			}
+		})
+	}
+}
+
+func TestKeepFindingHandoff(t *testing.T) {
+	const todoID = "todo_keep"
+	svc, database := setupPermService(t, newPermTestHub())
+	now := time.Now().UTC()
+	if err := database.CreateTodo(t.Context(), db.TodoRow{ID: todoID, Title: "Review logs", Origin: "conv1", ItemType: db.ItemTypeTask, CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	report := json.RawMessage(fmt.Sprintf(`{"version":1,"round":0,"reported_at":%q,"worker":{"machine_id":"box","session_id":"rev00001"},"items":[{"id":"logs","summary":"Missing log","next":"Check logs","source":"report#logs"}]}`, now.Format(time.RFC3339Nano)))
+	if err := database.PutTodoSupervision(t.Context(), db.TodoSupervisionRow{TodoID: todoID, Supervisor: "conv1", State: "pending_review", Reviews: json.RawMessage(`[]`), InvestigationFindings: report, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runToolOn(t, svc, "server", "conv1", "task_review", map[string]any{
+		"todo_id": todoID, "verdict": "needs_user", "why_owner": "priority", "prior_decision": "none", "new_context": "The log is missing.", "headline": "Keep investigating?", "recommend": "Keep", "cost_of_waiting": "Investigation paused.",
+		"options": []map[string]any{{"label": "Keep", "leads_to": "Continue investigating"}, {"label": "Stop", "leads_to": "Discard this finding", "drops_findings": []string{"logs"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var asks map[string]struct {
+		AskedAt string `json:"asked_at"`
+	}
+	if ok, err := database.Setting(t.Context(), "assistant.acceptance", &asks); !ok || err != nil {
+		t.Fatal(err)
+	}
+	permHTTP(t, svc, http.MethodPost, "/api/v1/todos/"+todoID+"/accept", map[string]string{"asked_at": asks[todoID].AskedAt, "option": "Keep"}, "", http.StatusOK)
+	rows, err := database.ListTodoDecisions(t.Context(), todoID, false)
+	if err != nil || len(rows) != 1 || len(rows[0].DropsFindings) != 0 || rows[0].SourceMessage != "" {
+		t.Fatalf("keep decision: %+v %v", rows, err)
+	}
+	var relay json.RawMessage
+	if ok, err := database.Setting(t.Context(), "assistant.relay", &relay); !ok || err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{"logs", "Keep", rows[0].ID, "cannot be used as owner_drop_decision_id", "task_review verdict=findings"} {
+		if !strings.Contains(string(relay), part) {
+			t.Fatalf("missing %q: %s", part, relay)
+		}
+	}
 }
 
 func TestAgentStartConfirmedPlanRetry(t *testing.T) {

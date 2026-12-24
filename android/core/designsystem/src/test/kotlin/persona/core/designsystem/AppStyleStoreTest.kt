@@ -22,10 +22,12 @@ class AppStyleStoreTest {
 
     @Before fun clearPreferences() {
         preferences.edit().clear().commit()
+        context.getSharedPreferences("pairing", Context.MODE_PRIVATE).edit().clear().commit()
     }
 
     @After fun resetThrottle() {
         preferences.edit().clear().commit()
+        context.getSharedPreferences("pairing", Context.MODE_PRIVATE).edit().clear().commit()
         reopen()
     }
 
@@ -198,6 +200,50 @@ class AppStyleStoreTest {
         assertEquals(false, isScreenshotBannerSupported(Build.VERSION_CODES.TIRAMISU))
         assertEquals(true, isScreenshotBannerSupported(Build.VERSION_CODES.UPSIDE_DOWN_CAKE))
         assertEquals(true, isScreenshotBannerSupported(Build.VERSION_CODES.VANILLA_ICE_CREAM))
+    }
+
+    @Test fun sidebarConversationTreeDefaultsOnForFreshInstallsAndPersistsBothChoices() {
+        val fresh = reopen()
+        assertEquals(true, fresh.sidebarConversationTreeEnabled.value)
+
+        fresh.setSidebarConversationTreeEnabled(false)
+        assertEquals(false, fresh.sidebarConversationTreeEnabled.value)
+        assertEquals(false, reopen().sidebarConversationTreeEnabled.value)
+
+        val restored = reopen()
+        restored.setSidebarConversationTreeEnabled(true)
+        assertEquals(true, restored.sidebarConversationTreeEnabled.value)
+        assertEquals(true, reopen().sidebarConversationTreeEnabled.value)
+    }
+
+    @Test fun sidebarConversationTreePreservesLegacyOffOnUpgradeWhenAppearanceExists() {
+        // Legacy build: user had another appearance preference saved and explicitly turned off the tree (which removed the key).
+        preferences.edit().putString("style", AppStyle.Brief.key).commit()
+
+        val upgraded = reopen()
+        assertEquals(false, upgraded.sidebarConversationTreeEnabled.value)
+        assertEquals(false, preferences.all["sidebar_conversation_tree"])
+        assertEquals(true, preferences.all["sidebar_conversation_tree_v2"])
+
+        // User can opt back in after upgrade and the choice sticks across restarts.
+        upgraded.setSidebarConversationTreeEnabled(true)
+        assertEquals(true, reopen().sidebarConversationTreeEnabled.value)
+    }
+
+    @Test fun sidebarConversationTreePreservesLegacyOffOnUpgradeWhenPairedDeviceExists() {
+        context.getSharedPreferences("pairing", Context.MODE_PRIVATE).edit().putString("hub", "https://hub.example").commit()
+
+        val upgraded = reopen()
+        assertEquals(false, upgraded.sidebarConversationTreeEnabled.value)
+        assertEquals(false, reopen().sidebarConversationTreeEnabled.value)
+    }
+
+    @Test fun sidebarConversationTreeKeepsLegacyOptInOnUpgrade() {
+        preferences.edit().putString("style", AppStyle.Brief.key).putBoolean("sidebar_conversation_tree", true).commit()
+
+        val upgraded = reopen()
+        assertEquals(true, upgraded.sidebarConversationTreeEnabled.value)
+        assertEquals(true, reopen().sidebarConversationTreeEnabled.value)
     }
 
     private fun reopen() = AppStyleStore(context).apply { restoreGlassThrottle() }

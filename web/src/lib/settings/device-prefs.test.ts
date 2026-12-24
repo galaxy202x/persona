@@ -183,6 +183,19 @@ it("round-trips representative local labs and settings with exact storage format
   expect(localStorage.getItem("persona.agent-engine-badge")).toBeNull();
 });
 
+it("preserves pre-upgrade sidebar conversation tree opt-out through device_pref_request", () => {
+  const { receive, send } = client();
+  localStorage.setItem("persona.theme", "dark");
+  receive(command("device.sidebar_conversation_tree"));
+  expect(send.mock.lastCall?.[0].result).toEqual({ status: "ok", value: "off", default: "on" });
+  expect(localStorage.getItem("persona.sidebar-conversation-tree")).toBe("0");
+
+  receive(command("device.sidebar_conversation_tree", { before: "off", after: "on" }));
+  expect(send.mock.lastCall?.[0].result).toEqual({ status: "ok", value: "on" });
+  expect(localStorage.getItem("persona.sidebar-conversation-tree")).toBeNull();
+  expect(localStorage.getItem("persona.sidebar-conversation-tree.v2")).toBe("1");
+});
+
 it("preserves custom shortcut overrides when toggling device.shortcuts_enabled", () => {
   const { receive, send } = client();
   localStorage.setItem("persona.shortcuts", JSON.stringify({ overrides: { "nav.settings": "mod+," }, disabled: ["nav.search"], off: false }));

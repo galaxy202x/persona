@@ -166,6 +166,7 @@ class MainActivity : ComponentActivity() {
                 persona.core.designsystem.LocalManagerGroup provides managerGroup,
                 persona.feature.inbox.LocalTranslator provides translator,
                 LocalAppStyleStore provides app.appearance,
+                persona.core.designsystem.LocalNativeTemplateStore provides app.nativeTemplates,
                 persona.core.designsystem.LocalStarPrompt provides app.starPrompt,
                 LocalGlassLevel provides glassLevel,
                 LocalPersonaDesign provides face,
@@ -303,6 +304,12 @@ class MainActivity : ComponentActivity() {
             return
         }
         val link = uri.toString()
+        persona.core.designsystem.NativeTemplateLink.parameter(link)?.let { payload ->
+            // Open the native Templates preview without applying automatically (#40371).
+            persona.core.designsystem.NativeTemplateRequests.offer(payload)
+            openNavigation.value = focusing { router -> router.parse(RouteInput.Internal(SettingsPageRoute(SettingsPage.Templates))) }
+            return
+        }
         val notification = notificationRoute(uri)
         val terminal = terminalLink(link)
         openNavigation.value = focusing { router ->

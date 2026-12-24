@@ -1991,6 +1991,7 @@ func (s *Service) profileRoutes() {
 	admissionapi.RegisterRoutes(s.handle, admissionAPIHost{s})
 	settings.CopyRoutes(s.handle, settingsHost{s, s})
 	settings.ModelLedBundleRoutes(s.handle)
+	settings.TemplateRoutes(s.handle, settingsHost{s, s})
 	s.autonomyRoutes()
 	s.approvalExplanationRoute()
 	// warm: the app opened the chat tab; get a process ready so the first message skips claude's startup, and say what

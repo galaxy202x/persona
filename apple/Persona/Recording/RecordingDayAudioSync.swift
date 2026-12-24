@@ -292,6 +292,35 @@ nonisolated enum RecordingDayAudioPlan {
 
 private nonisolated struct RecordingDayAudioPutAnswer: Decodable, Sendable {
     var held: [[Double]]?
+    /// The part's staging deadline (RFC 3339, nanoseconds on newer hubs); absent on older hubs, and a value of another
+    /// shape reads as absent, so `held` still counts.
+    var audioUntil: String?
+
+    private nonisolated enum CodingKeys: String, CodingKey {
+        case held
+        case audioUntil = "audio_until"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        held = try? c.decodeIfPresent([[Double]].self, forKey: .held)
+        audioUntil = try? c.decodeIfPresent(String.self, forKey: .audioUntil)
+    }
+}
+
+/// The hub's `audio_until`: RFC 3339 with any number of fractional digits (Go's `RFC3339Nano` writes up to nine and
+/// drops trailing zeros), read to the millisecond. Nil for anything else.
+nonisolated enum RecordingDayAudioDeadline {
+    static func parse(_ text: String) -> Date? {
+        if let date = RecordingDayWire.date(text) { return date }
+        // Cut the fraction to milliseconds and read it again; a text with no fraction was already read above.
+        guard let dot = text.firstIndex(of: "."),
+              let end = text[text.index(after: dot)...].firstIndex(where: { !$0.isNumber }) else { return nil }
+        let digits = text[text.index(after: dot)..<end]
+        guard !digits.isEmpty, digits.allSatisfy(\.isASCII) else { return nil }
+        let millis = String(digits.prefix(3)).padding(toLength: 3, withPad: "0", startingAt: 0)
+        return RecordingDayWire.date(String(text[..<dot]) + "." + millis + String(text[end...]))
+    }
 }
 
 private nonisolated struct RecordingDayAudioCompleteAnswer: Decodable, Sendable {
@@ -377,8 +406,13 @@ nonisolated enum RecordingDayAudioReaction: Equatable, Sendable {
 
 @MainActor @Observable
 final class RecordingDayAudioSync {
-    static let shared = RecordingDayAudioSync(allowsRecording: { RecordingModule.allowance.offersWrites })
+    /// Uploads what the phone already holds with the live grant, or before this launch's hello with the one this hub
+    /// last gave (`RecordingBacklog`; the hub's HTTP answer decides from there). Turning the upload on or off is a
+    /// change, so it keeps the live grant (`RecordingAllowance`).
+    static let shared = RecordingDayAudioSync(allowsRecording: { RecordingModule.backlog.offersCatchUp },
+                                              allowsChanges: { RecordingModule.allowance.offersWrites })
     @ObservationIgnored private let allowsRecording: () -> Bool
+    @ObservationIgnored private let allowsChanges: () -> Bool
 
     nonisolated enum Outcome: Equatable, Sendable {
         case done
@@ -447,6 +481,7 @@ final class RecordingDayAudioSync {
         library: RecordingLibrary = .shared,
         defaults: UserDefaults = .standard,
         allowsRecording: @escaping () -> Bool = { true },
+        allowsChanges: @escaping () -> Bool = { true },
         api: @escaping () -> APIClient? = { AppModel.shared.api },
         now: @escaping () -> Date = { .now },
         audioDays: @escaping () -> Int = { RecordingSync.shared.audioRetentionDays },
@@ -487,6 +522,7 @@ final class RecordingDayAudioSync {
         self.library = library
         self.defaults = defaults
         self.allowsRecording = allowsRecording
+        self.allowsChanges = allowsChanges
         self.api = api
         self.now = now
         self.audioDays = audioDays
@@ -572,7 +608,7 @@ final class RecordingDayAudioSync {
     /// Falls back cleanly when the hub supports staging without the remote toggle route (`404`).
     @discardableResult
     func setUploadEnabled(_ enabled: Bool) async -> Bool {
-        guard allowsRecording(), !savingUploadSetting else { return false }
+        guard allowsChanges(), !savingUploadSetting else { return false }
         let previous = uploadEnabled
         settingFailure = nil
         uploadEnabled = enabled
@@ -1068,6 +1104,9 @@ final class RecordingDayAudioSync {
         let uploadPath = Self.audioPath(part.hubID)
         var latestHeldSpans: [RecordingDayAudioDecoder.SampleSpan]?
         var sentWithoutHeldSeqs: Set<Int> = []
+        // The part's staging deadline from the latest answer that carried one (newer hubs), kept with the confirmed
+        // chunks so the parts closest to it go first (`RecordingDayAudioPlan.partPlans`).
+        var latestUntil: Date?
 
         for batch in batches {
             guard !Task.isCancelled, mayWork else { return .stop(.cancelled) }
@@ -1106,8 +1145,9 @@ final class RecordingDayAudioSync {
                 return await handleUploadError(error, id: id, partNumber: part.part, hubID: part.hubID, seqs: batch.seqs)
             }
 
-            if let answer = try? JSONDecoder().decode(RecordingDayAudioPutAnswer.self, from: data),
-               let held = answer.held {
+            let answer = try? JSONDecoder().decode(RecordingDayAudioPutAnswer.self, from: data)
+            if let until = answer?.audioUntil.flatMap({ RecordingDayAudioDeadline.parse($0) }) { latestUntil = until }
+            if let held = answer?.held {
                 latestHeldSpans = RecordingDayAudioDecoder.sampleSpans(fromHeldSeconds: held)
             } else {
                 sentWithoutHeldSeqs.formUnion(batch.seqs)
@@ -1134,7 +1174,8 @@ final class RecordingDayAudioSync {
         }
 
         let uploadedAt = now()
-        await markUploaded(id: id, partNumber: part.part, hubID: part.hubID, seqs: Array(confirmedSeqs), startedAt: uploadedAt)
+        await markUploaded(id: id, partNumber: part.part, hubID: part.hubID, seqs: Array(confirmedSeqs), startedAt: uploadedAt,
+                           until: latestUntil)
         return .progressed
     }
 
@@ -1147,7 +1188,7 @@ final class RecordingDayAudioSync {
                 try await api.post(completePath, timeout: 60)
             }
             let answer = try? JSONDecoder().decode(RecordingDayAudioCompleteAnswer.self, from: data)
-            let until = answer?.audioUntil.flatMap { RecordingDayWire.date($0) }
+            let until = answer?.audioUntil.flatMap { RecordingDayAudioDeadline.parse($0) }
             await store.update(id) { record in
                 guard let i = record.parts.firstIndex(where: { $0.part == part.part && $0.hubID == part.hubID }) else { return }
                 record.parts[i].audioSealed = true
@@ -1229,8 +1270,9 @@ final class RecordingDayAudioSync {
         }
     }
 
-    private func markUploaded(id: UUID, partNumber: Int, hubID: UUID, seqs: [Int], startedAt: Date?) async {
-        guard !seqs.isEmpty || startedAt != nil else { return }
+    private func markUploaded(id: UUID, partNumber: Int, hubID: UUID, seqs: [Int], startedAt: Date?,
+                              until: Date? = nil) async {
+        guard !seqs.isEmpty || startedAt != nil || until != nil else { return }
         await store.update(id) { record in
             for seq in seqs {
                 guard var chunk = record.chunks[seq] else { continue }
@@ -1246,6 +1288,9 @@ final class RecordingDayAudioSync {
                 if record.parts[i].audioStartedAt == nil {
                     record.parts[i].audioStartedAt = startedAt
                 }
+            }
+            if let until, let i = record.parts.firstIndex(where: { $0.part == partNumber && $0.hubID == hubID }) {
+                record.parts[i].audioUntil = until
             }
         }
     }

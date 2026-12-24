@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_templates_title">模板</string>
+    <string name="settings_templates_entry_subtitle">导入共享模板、预览改动，并切换为原生 Agent 控制台</string>
+    <string name="settings_templates_search_aliases">模板 导入 链接 json 控制台 外观 默认</string>
+    <string name="settings_templates_input_placeholder">链接或 JSON</string>
+    <string name="settings_templates_preview">预览</string>
+    <string name="settings_templates_import_footer">模板只有在你预览并应用后才会修改这台设备。外部对话会放在 Agents 里，不单独占标签页。</string>
+    <string name="settings_templates_builtin">内置</string>
+    <string name="settings_templates_default_title">默认</string>
+    <string name="settings_templates_default_detail">恢复 Persona 默认界面，还原所有原生 Agent 控制台选项。</string>
+    <string name="settings_templates_in_use">当前使用</string>
+    <string name="settings_templates_import_review_notice">该模板来自外部导入。应用前请逐项确认改动。</string>
+    <string name="settings_templates_will_change">将会更改</string>
+    <string name="settings_templates_not_applied">不会应用</string>
+    <plurals name="settings_templates_already_set">
+        <item quantity="other">%1$d 项已是当前设置。</item>
+    </plurals>
+    <string name="settings_templates_changes_nothing">这个模板在这里没有需要改动的内容。</string>
+    <string name="settings_templates_cancel">取消</string>
+    <string name="settings_templates_apply">应用</string>
+    <string name="settings_templates_done">完成</string>
+    <string name="settings_templates_applied">已应用模板</string>
+    <string name="settings_templates_error_empty">请粘贴模板链接或 JSON。</string>
+    <string name="settings_templates_error_invalid_json">模板不是有效的 JSON。</string>
+    <string name="settings_templates_error_invalid_link">链接里没有可读取的模板。</string>
+    <string name="settings_templates_error_not_object">模板必须是 JSON 对象。</string>
+    <string name="settings_templates_error_version">不支持这个模板版本。</string>
+    <string name="settings_templates_error_id">模板 ID 只能包含小写字母、数字和短横线。</string>
+    <string name="settings_templates_error_name">模板需要填写名称。</string>
+    <string name="settings_templates_error_unknown_part">未知的模板字段：%1$s</string>
+    <string name="settings_templates_error_browser_setting">无效的界面设置：%1$s</string>
+    <string name="settings_templates_error_too_large">模板内容过大。</string>
+    <string name="settings_templates_error_apply_unsupported">这台设备目前仅支持应用包含精简主对话、活跃 Agents 和精简设置的 Agent 控制台模板。需要还原请使用“默认”。</string>
+    <string name="settings_templates_item_console">Agent 控制台</string>
+    <string name="settings_templates_state_on">开启</string>
+    <string name="settings_templates_state_off">关闭</string>
+    <string name="settings_templates_item_console_note">主对话、Agents 与设置。运行中与外部对话都放在 Agents 中。</string>
+    <string name="settings_templates_item_main_chat">主对话</string>
+    <string name="settings_templates_before_everything">全部内容</string>
+    <string name="settings_templates_after_plain_chat">提问、回复和需要你处理的工作</string>
+    <string name="settings_templates_item_agents">Agents</string>
+    <string name="settings_templates_after_active_agents">按电脑分组的运行中 Agent</string>
+    <string name="settings_templates_item_settings">设置</string>
+    <string name="settings_templates_before_every_category">全部分类</string>
+    <string name="settings_templates_after_short_settings">常用分类与更多设置</string>
+    <string name="settings_templates_item_hub_navigation">Hub 导航</string>
+    <string name="settings_templates_item_hub_navigation_note">Android 不会应用 Hub 侧边栏排列，改为使用三个原生标签页。</string>
+    <string name="settings_templates_item_extensions">扩展</string>
+    <string name="settings_templates_item_extensions_note">请在网页端或这台设备的「设置 › 集成与扩展」中调整扩展。</string>
+    <string name="settings_templates_item_server_settings">助手设置</string>
+    <string name="settings_templates_item_server_settings_note">这台设备的模板预览不会修改服务端设置。</string>
+    <string name="settings_templates_more_settings">更多设置</string>
+    <string name="settings_templates_more_settings_detail">其余设置分类都在这里，也可以继续通过设置搜索找到。</string>
+</resources>

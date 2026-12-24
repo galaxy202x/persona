@@ -96,17 +96,24 @@ internal fun ShellLinkHost(
     }
     val hubLinks: (String) -> Boolean = remember(session, navigator, onOpenInboxHistory) {
         { link: String ->
-            val groups = session.groups.groups.value
-            val selected = groups.selectedGroup()
-            val route = resolveHubRoute(link, session.hubAddresses(), selected?.namespace,
-                session.sessions.sessions.value.map { it.key }, session.assistant.assistant.value, groups)
-            when {
-                route == null -> false
-                route.hubGroupId != null && route.hubGroupId != selected?.id -> {
-                    persona.android.MainActivity.pendingHubLink.value = link
-                    true
+            val templateParam = persona.core.designsystem.NativeTemplateLink.parameter(link)
+            if (templateParam != null) {
+                persona.core.designsystem.NativeTemplateRequests.offer(templateParam)
+                navigator.navigate(persona.core.navigation.SettingsPageRoute(persona.core.navigation.SettingsPage.Templates))
+                true
+            } else {
+                val groups = session.groups.groups.value
+                val selected = groups.selectedGroup()
+                val route = resolveHubRoute(link, session.hubAddresses(), selected?.namespace,
+                    session.sessions.sessions.value.map { it.key }, session.assistant.assistant.value, groups)
+                when {
+                    route == null -> false
+                    route.hubGroupId != null && route.hubGroupId != selected?.id -> {
+                        persona.android.MainActivity.pendingHubLink.value = link
+                        true
+                    }
+                    else -> openResolvedHubPage(route, navigator, onOpenInboxHistory)
                 }
-                else -> openResolvedHubPage(route, navigator, onOpenInboxHistory)
             }
         }
     }

@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_templates_title">Templates</string>
+    <string name="settings_templates_entry_subtitle">Import a shared template, preview its changes, and switch to the native Agent console</string>
+    <string name="settings_templates_search_aliases">template templates import link json console look default</string>
+    <string name="settings_templates_input_placeholder">Link or JSON</string>
+    <string name="settings_templates_preview">Preview</string>
+    <string name="settings_templates_import_footer">A template changes this device only after you preview and apply it. External conversations are included in Agents, not a separate tab.</string>
+    <string name="settings_templates_builtin">Built-in</string>
+    <string name="settings_templates_default_title">Default</string>
+    <string name="settings_templates_default_detail">Persona as it comes. Restores every native Agent console choice.</string>
+    <string name="settings_templates_in_use">In use</string>
+    <string name="settings_templates_import_review_notice">This template came from an import. Review every change before applying it.</string>
+    <string name="settings_templates_will_change">Will change</string>
+    <string name="settings_templates_not_applied">Not applied</string>
+    <plurals name="settings_templates_already_set">
+        <item quantity="one">%1$d item is already set.</item>
+        <item quantity="other">%1$d items are already set.</item>
+    </plurals>
+    <string name="settings_templates_changes_nothing">This template changes nothing here.</string>
+    <string name="settings_templates_cancel">Cancel</string>
+    <string name="settings_templates_apply">Apply</string>
+    <string name="settings_templates_done">Done</string>
+    <string name="settings_templates_applied">Template applied</string>
+    <string name="settings_templates_error_empty">Paste a template link or its JSON.</string>
+    <string name="settings_templates_error_invalid_json">The template is not valid JSON.</string>
+    <string name="settings_templates_error_invalid_link">The link does not contain a readable template.</string>
+    <string name="settings_templates_error_not_object">A template must be a JSON object.</string>
+    <string name="settings_templates_error_version">This template version is not supported.</string>
+    <string name="settings_templates_error_id">The template id must use lowercase letters, digits and dashes.</string>
+    <string name="settings_templates_error_name">The template needs a name.</string>
+    <string name="settings_templates_error_unknown_part">Unknown template part: %1$s</string>
+    <string name="settings_templates_error_browser_setting">Invalid browser setting: %1$s</string>
+    <string name="settings_templates_error_too_large">The template is too large.</string>
+    <string name="settings_templates_error_apply_unsupported">This device can apply the Agent console template with plain main chat, active Agents and short Settings. Use Default to restore Persona.</string>
+    <string name="settings_templates_item_console">Agent console</string>
+    <string name="settings_templates_state_on">On</string>
+    <string name="settings_templates_state_off">Off</string>
+    <string name="settings_templates_item_console_note">Main chat, Agents and Settings. Running and external conversations are together in Agents.</string>
+    <string name="settings_templates_item_main_chat">Main Chat</string>
+    <string name="settings_templates_before_everything">Everything</string>
+    <string name="settings_templates_after_plain_chat">Questions, replies and work needing you</string>
+    <string name="settings_templates_item_agents">Agents</string>
+    <string name="settings_templates_after_active_agents">Running agents by computer</string>
+    <string name="settings_templates_item_settings">Settings</string>
+    <string name="settings_templates_before_every_category">Every category</string>
+    <string name="settings_templates_after_short_settings">Common categories and More settings</string>
+    <string name="settings_templates_item_hub_navigation">Hub navigation</string>
+    <string name="settings_templates_item_hub_navigation_note">Android does not apply the hub sidebar arrangement. The three native tabs are applied instead.</string>
+    <string name="settings_templates_item_extensions">Extensions</string>
+    <string name="settings_templates_item_extensions_note">Apply extension changes from web or Settings › Integrations &amp; Extensions on this device.</string>
+    <string name="settings_templates_item_server_settings">Assistant settings</string>
+    <string name="settings_templates_item_server_settings_note">Server settings are not changed by this device preview.</string>
+    <string name="settings_templates_more_settings">More Settings</string>
+    <string name="settings_templates_more_settings_detail">All other categories remain available here and through Settings search.</string>
+</resources>

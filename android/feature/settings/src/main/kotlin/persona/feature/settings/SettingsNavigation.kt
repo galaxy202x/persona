@@ -39,6 +39,7 @@ fun SettingsPage.toInitialPage(): String = when (this) {
     SettingsPage.Sent -> "connectors/sent"
     SettingsPage.Connectors -> "connectors"
     SettingsPage.AgentSettings -> "agent-settings"
+    SettingsPage.Templates -> "templates"
     SettingsPage.NotificationBackground -> "notification-background"
     SettingsPage.KnowledgeSelection -> "knowledge-selection"
     SettingsPage.StandingAuthorizations -> "standing-authorizations"

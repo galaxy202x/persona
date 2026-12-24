@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -72,6 +73,49 @@ func TestIncompatibleSupervisionModelPausesAndResumes(t *testing.T) {
 		synctest.Wait()
 		if sent := hub.deliveredTo(conv); len(sent) != 2 || sent[1].OnceID != once || len(savedQueueHeads(st, conv)) != 0 || len(notices()) != 0 {
 			t.Fatalf("recovery: sends=%v queue=%v notices=%v", sent, savedQueueHeads(st, conv), notices())
+		}
+	})
+}
+
+func TestSupervisionRequestLeavesNextOwnerSendOnMainPick(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const main, review = "gemini-4-neon-high", "gemini-helium-medium"
+		st := newSetupTestStore()
+		st.seedSetting(models.ModelPicksKey, map[string]models.ModelPick{"main": {MachineID: "server", Launcher: "agy", Model: main}})
+		st.seedSetting(models.ModelRecordKey(models.PurposeSupervise), models.ModelRecord{
+			Binding: assistantwire.ModelBinding{Provider: "launcher.agy", Model: review},
+		})
+		st.seedSetting(relaySettingKey, map[string]any{"queue": map[string][]map[string]any{"main": {
+			{"from": "supervise", "tool": "supervise", "text": "Review progress", "at": time.Now(), "once_id": "review"},
+		}}})
+		hub := newSetupTestHub(newFakeClock(time.Now()))
+		hub.launchers = []proto.Launcher{{Name: "agy", Agent: "agy", Source: "agy", Assistant: true, BuiltinCompanion: true}}
+		hub.sessions = []proto.Session{{
+			SessionID: "main", MachineID: "server", Assistant: true, Status: proto.StatusIdle,
+			SourceKind: proto.SourceRuntime, Agent: "agy", Launcher: "agy", Model: main,
+			Capabilities: &proto.SessionCapabilities{Read: true, Send: true, SupervisionPolicy: true},
+		}}
+		svc := assistant.New(assistant.Options{Hub: hub, Store: func() assistant.Store { return st }, Logf: t.Logf})
+		defer svc.Close()
+		svc.SessionsChanged(t.Context(), assistant.DeviceSessions{MachineID: "server", Sessions: hub.sessions})
+		synctest.Wait()
+		sent := hub.deliveredTo("main")
+		if len(sent) != 1 {
+			t.Fatalf("expected one review, got %v", sent)
+		}
+		src := prompts.ItemSource(proto.Item{Role: "user", Kind: proto.KindText, Text: sent[0].Text})
+		if src == nil || src.TurnModel != review {
+			t.Fatalf("supervision request in transcript: %+v", src)
+		}
+		// The companion still reports the last model until the next explicit send.
+		hub.sessions[0].Model = review
+		svc.SessionsChanged(t.Context(), assistant.DeviceSessions{MachineID: "server", Sessions: hub.sessions})
+		synctest.Wait()
+		next, err := svc.SendParams(t.Context(), assistant.SendParams{
+			MachineID: "server", SessionID: "main", Lang: "en", Params: map[string]any{"text": "Continue"},
+		})
+		if err != nil || next["model"] != main || next["message_source"] != nil {
+			t.Fatalf("next owner send: %v %v", next, err)
 		}
 	})
 }

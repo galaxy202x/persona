@@ -1340,6 +1340,7 @@ data class Item(
      * Folded onto the following reply's model label rather than drawn as a standalone row. Absent on older hubs.
      */
     @SerialName("model_switch") val modelSwitch: String? = null,
+    @SerialName("turn_model") val turnModel: String? = null,
     /** What the model requests this item stands for used (#5426). Older hubs omit it. */
     val usage: List<TokenUsage> = emptyList(),
     /**

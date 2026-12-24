@@ -2799,7 +2799,7 @@ internal fun AssistantDrawer(
                         resolvedGroupActions?.onMoveChat?.invoke(session, "", null)
                     }) else null,
                     counts = if (isLeader) leaderCountsLabel(groups.counts[session.sessionId], resources)
-                        else if (!builtIn) conversationCountsLabel(node, resources, pinnedKeys)
+                        else if (!builtIn) conversationCountsLabel(node, resources)
                         else null,
                     named = if (builtIn) stringResource(R.string.assistant_background_supervisor)
                         else if (isLeader) groups.names[session.sessionId]

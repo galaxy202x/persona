@@ -102,6 +102,7 @@ object HubLinks {
             "settings" -> when (parts) {
                 listOf("sent") -> HubPage.Screen(SettingsPageRoute(SettingsPage.Sent))
                 listOf("labs") -> HubPage.Screen(SettingsPageRoute(SettingsPage.Labs))
+                listOf("templates") -> HubPage.Screen(SettingsPageRoute(SettingsPage.Templates))
                 else -> if (parts.size == 2 && parts[0] == "extensions")
                     HubPage.Screen(ExtensionRoute(parts[1])) else null
             }
@@ -383,8 +384,12 @@ object HubLinks {
     }
 
     private fun settings(query: Query): HubPage {
+        if (!query.value("template").isNullOrEmpty()) {
+            return HubPage.Screen(SettingsPageRoute(SettingsPage.Templates))
+        }
         val manager = query.value("manager")
         return when (query.value("tab")) {
+            "templates" -> HubPage.Screen(SettingsPageRoute(SettingsPage.Templates))
             "sent" -> HubPage.Screen(SettingsPageRoute(SettingsPage.Sent))
             "models" -> HubPage.Screen(query.value("purpose")?.let { ModelPurposeRoute(it, manager) }
                 ?: SettingsPageRoute(SettingsPage.ModelConfig))

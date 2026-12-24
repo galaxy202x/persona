@@ -1548,6 +1548,9 @@ func (s *Service) resolvePlanTask(ctx context.Context, t *PlanTask, draftFn func
 	}
 	var agent models.StartAgent
 	req := s.planTaskLaunchReq(ctx, t)
+	if t.ExecutionDecisionID != "" {
+		req.Draft.Runtime, req.Draft.Channel = "", ""
+	}
 	if placementrank.IsFixed(t.MachinePolicy) {
 		req = req.WithPlacementHealth()
 	}
@@ -1571,6 +1574,9 @@ func (s *Service) resolvePlanTask(ctx context.Context, t *PlanTask, draftFn func
 	}
 	if err != nil {
 		return assistantwire.ResolvedLaunchWire{}, pick, models.StartAgent{}, nil, err
+	}
+	if t.ExecutionDecisionID != "" && permconfirm.CheckSelection(t.Runtime, t.Channel, resolved) != nil {
+		return assistantwire.ResolvedLaunchWire{}, pick, models.StartAgent{}, nil, permconfirm.ErrExecutionPermissionChanged
 	}
 	if t.Resolved != nil && !t.Resolved.SameExplicitChoices(resolved) {
 		return assistantwire.ResolvedLaunchWire{}, pick, models.StartAgent{}, nil, errors.New("resolved launch drifted from explicit preflight choices")

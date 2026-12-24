@@ -129,11 +129,14 @@ conversation tree off. `AppController` refreshes the assistant profile on `assis
 `directions`. Without the capability, the Mac omits the Pinned section.
 
 One tree from the hub drives the sidebar, the To-dos page and the Agents page: `GET /api/v1/assistant/directions/tree`
-(`DirectionTree` in `apple/Shared/DirectionTree.swift`, `APIClient.directionsTree`, 404 → nil). It is the app's only copy:
+(`DirectionTree` in `apple/Shared/DirectionTree.swift`, `APIClient.directionsTree`, 404 → nil; with `?conversation_homes=1`
+while **Expand tasks & agents in sidebar** is on). It is the app's only copy:
 the sidebar's lead rows (#4331: their "N need you" and, #6626, their spinner from `running`), the directions' names and order come from it too. Each current leader
 conversation, or outside reporting direction with no Persona conversation (#8236), is a direction with the open to-dos it supervises, each with its one
 state (`needs_you` / `review` / `stuck` / `working`), its Agents and their sub-Agents; the secretary group (书记官, the main
-conversation's id) last. The app neither groups to-dos by supervisor nor works out their state: it draws the tree.
+conversation's id) last; with `?conversation_homes=1`, `conversations` carries open to-dos and Agents owned by ordinary (non-direction) chats.
+**Expand tasks & agents in sidebar** (`SidebarConversationTreePrefs`, key `sidebar.conversationTree` on iOS and `MacSettings.conversationTree` on standalone macOS)
+is **on by default** on both iOS and macOS and can be turned off anytime in Settings › Appearance › Icons & Navigation (persisted locally on this device only, restoring the compact classic sidebar immediately). The app neither groups to-dos by supervisor nor works out their state: it draws the tree.
 
 - **Reading it**: `AppModel.refreshDirectionTree` into `AppModel.directionTree`, read on every hello of the hub and on the `{"type":"directions"}` event (`ServerEvent.directions`); an answer older than the last
   one taken is dropped (a newer read that fails does not count, so it never throws away a good answer); a 404 leaves it

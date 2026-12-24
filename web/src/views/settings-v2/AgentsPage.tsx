@@ -8,14 +8,15 @@
 import { useEffect, useState } from "react";
 import { t } from "../../i18n";
 import { AGENT_TEXT } from "../../lib/agent-settings";
+import { agentOpenMode } from "../../lib/agent-open";
 import { ApiError, errorText } from "../../lib/api";
 import { setAgentDetails, useAgentDetails } from "../../lib/context-usage";
-import { useScopedMachines } from "../../lib/current-assistant";
 import { showTurnedOnPage } from "../../lib/sidebar-page-more";
 import { setSidebarTerminals, useSidebarTerminals } from "../../lib/sidebar-terminals";
 import { setShellEntry, useHomeShells, useShellEntrySetting } from "../../lib/shell-entry";
 import { setPutInTerminal, usePutInTerminalSetting } from "../../lib/put-in-terminal-pref";
 import { useStore } from "../../lib/store";
+import { parsePreference, PREFERENCE_KEY as TERMINAL_MODE_KEY } from "../../lib/terminal-mode";
 import { setWorkspaceBoardEnabled, useWorkspaceBoardSetting } from "../../lib/workspace-board-setting";
 import { Spinner, toast } from "../../ui/atoms";
 import { Tabs } from "../../ui/Tabs";
@@ -41,8 +42,6 @@ function isAgentTab(section: SettingsSection | null): section is AgentTab {
 }
 
 export function AgentsPage({ section, manager }: AgentsPageProps) {
-  const machines = useScopedMachines();
-
   return (
     <div className="sv2-agents-page" data-sv2-agents-page="">
       <DefaultLauncherHealthBanner />
@@ -57,13 +56,8 @@ export function AgentsPage({ section, manager }: AgentsPageProps) {
 
       <HiddenAgentDirs />
 
-      {machines.length > 0 && (
-        <Group title={t("settings-v2.section_named_sessions")} anchor="herdr-sessions">
-          <div className="sv2-flat-groups sv2-herdr-card" data-sv2-flat-groups="" data-sv2-herdr-card="">
-            <HerdrSessions />
-          </div>
-        </Group>
-      )}
+      {/* Named Sessions owns its single fold and reveals itself when a session or block is active. */}
+      <HerdrSessions />
     </div>
   );
 }
@@ -75,9 +69,35 @@ function AgentPreferencesCard() {
   const shellEntry = useShellEntrySetting();
   const putInTerminal = usePutInTerminalSetting();
   const agentDetails = useAgentDetails();
+  const board = useWorkspaceBoardSetting();
+  // Agent open mode and terminal mode are local-only rows that own their live state and do not
+  // notify this card. Read them once at mount: a returning user with a non-default choice gets
+  // the group open, while an in-session change cannot make the reveal signal rise again after
+  // the user manually folds the group.
+  const [opensAsPage] = useState(() => agentOpenMode() === "page");
+  const [terminalModeNonDefault] = useState(
+    () => parsePreference(typeof window === "undefined" ? null : window.localStorage.getItem(TERMINAL_MODE_KEY)) !== "full",
+  );
+
+  // The group is folded for novices by default, but any choice that differs from the shipped
+  // default (or a failure) stays visible: the same Rule 7 visibility the other expert folds use.
+  const hasNonDefaultPreference =
+    opensAsPage ||
+    terminalModeNonDefault ||
+    (!workBrowserReady && sidebarTerminals) ||
+    (homeShells && shellEntry === false) ||
+    (homeShells && putInTerminal === false) ||
+    agentDetails === true ||
+    board.enabled === true ||
+    Boolean(board.error);
 
   return (
-    <Group title={t("settings.agent_preferences")} anchor="agent-preferences">
+    <Group
+      title={t("settings.agent_preferences")}
+      anchor="agent-preferences"
+      collapsible
+      reveal={hasNonDefaultPreference}
+    >
       <AgentOpenRow />
       <TerminalModeRow />
       <CompactRowHints.Provider value={false}>
@@ -105,13 +125,12 @@ function AgentPreferencesCard() {
           <AgentDetailsPreview shown={agentDetails} />
         </div>
       </CompactRowHints.Provider>
-      <WorkflowBoardRow />
+      <WorkflowBoardRow board={board} />
     </Group>
   );
 }
 
-function WorkflowBoardRow() {
-  const board = useWorkspaceBoardSetting();
+function WorkflowBoardRow({ board }: { board: ReturnType<typeof useWorkspaceBoardSetting> }) {
   const toggle = (on: boolean) => {
     if (on) showTurnedOnPage("workspace-board");
     void setWorkspaceBoardEnabled(on).catch((e) => toast(errorText(e), "error"));

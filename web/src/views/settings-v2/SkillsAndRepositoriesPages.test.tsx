@@ -760,11 +760,24 @@ describe("Settings v2 SkillsPage", () => {
     );
     expect(anchors).toEqual(["context-budget", "tools-mcp", "skills", "saved-prompts", "cli-skills"]);
 
-    for (const anchor of ["context-budget", "tools-mcp", "skills", "saved-prompts"]) {
+    // tools/MCP and shared skills keep their plain Group headings; the context budget and saved prompts are the
+    // single-layer subtraction folds with a disclosure toggle in the heading.
+    for (const anchor of ["tools-mcp", "skills"]) {
       const group = host.querySelector<HTMLElement>(`[data-settings-group="${anchor}"]`)!;
       expect(group.querySelector('[data-group-title] button[aria-expanded]'), anchor).toBeNull();
-      expect(group.querySelector(".rounded-card")?.closest("[inert]"), anchor).toBeNull();
     }
+    const budgetGroup = host.querySelector<HTMLElement>('[data-settings-group="context-budget"]')!;
+    const budgetToggle = budgetGroup.querySelector<HTMLButtonElement>('[data-group-title] button[aria-expanded]')!;
+    expect(budgetToggle).not.toBeNull();
+    // The fixture pins manual_pinned_tool, a non-default override, so the budget reveals rather than staying folded.
+    expect(budgetToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(budgetGroup.querySelector(".rounded-card")?.closest("[inert]"), "context-budget").toBeNull();
+    const promptsGroup = host.querySelector<HTMLElement>('[data-settings-group="saved-prompts"]')!;
+    const promptsToggle = promptsGroup.querySelector<HTMLButtonElement>('[data-group-title] button[aria-expanded]')!;
+    expect(promptsToggle).not.toBeNull();
+    // The fixture stores one template, so saved prompts reveal by default instead of hiding the list.
+    expect(promptsToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(promptsGroup.querySelector(".rounded-card")?.closest("[inert]"), "saved-prompts").toBeNull();
     expectCliCapabilitiesOpen(false);
     await expandCliCapabilities();
 

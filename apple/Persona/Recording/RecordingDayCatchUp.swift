@@ -43,28 +43,88 @@ enum RecordingDayCatchUp {
 
     /// Going to the background: submitted while a day recording from the last week is on the phone (its audio, text or
     /// upload may still need the task); nothing for anyone who never used all-day recording.
+    /// Not gated on this launch's hello: what the phone holds keeps its run whatever the connection is doing (`catchUp`
+    /// decides what goes).
     static func scheduleIfNeeded(library: RecordingLibrary = .shared) {
-        guard RecordingModule.allowance.offersWrites else { return }
-        let since = Date.now.addingTimeInterval(-(RecordingDayContract.audioMaxDays + 1) * RecordingDayRetention.day)
-        guard library.entries.contains(where: { $0.isDay && $0.createdAt >= since }) else { return }
+        guard holdsRecentDay(library.entries) else { return }
         schedule()
+    }
+
+    /// A day recording from the last week is on the phone: its audio, text or upload may still need the task.
+    nonisolated static func holdsRecentDay(_ entries: [RecordingEntry], now: Date = .now) -> Bool {
+        let since = now.addingTimeInterval(-(RecordingDayContract.audioMaxDays + 1) * RecordingDayRetention.day)
+        return entries.contains { $0.isDay && $0.createdAt >= since }
     }
 
     /// The task's work: transcription first (the upload sends its text), then text upload, then reconcile remote
     /// staging/upload flags and drain opt-in audio upload, then retention. True when work is left for another run.
     /// Also the DEBUG `-openDayCatchUp YES` launch, where the simulator never runs the task.
+    ///
+    /// A background launch has no live hello: the held work goes on with the grant this hub last gave
+    /// (`RecordingBacklog`), and the hub's HTTP answers decide. Without any grant nothing goes, but a day still on the
+    /// phone keeps the task asked for (`Run.asksAgain`), so a later grant finds it before its audio expires.
     static func catchUp() async -> Bool {
-        guard RecordingModule.allowance.offersWrites else { return false }
-        await RecordingDayTranscriber.shared.drain()
-        guard !Task.isCancelled else { return true }
-        let unsentText = await RecordingDaySync.shared.drain()
-        guard !Task.isCancelled else { return true }
-        await RecordingSync.shared.reconcileNow()
-        guard !Task.isCancelled else { return true }
-        let unsentAudio = await RecordingDayAudioSync.shared.drain()
-        guard !Task.isCancelled else { return true }
+        var run = Run(grant: RecordingModule.backlog)
+        defer { report(run) }
+        if run.grant.offersCatchUp {
+            await RecordingDayTranscriber.shared.drain()
+            guard !Task.isCancelled else { return run.cancel() }
+            run.textLeft = await RecordingDaySync.shared.drain()
+            guard !Task.isCancelled else { return run.cancel() }
+            await RecordingSync.shared.reconcileNow()
+            guard !Task.isCancelled else { return run.cancel() }
+            run.audioLeft = await RecordingDayAudioSync.shared.drain()
+            guard !Task.isCancelled else { return run.cancel() }
+        }
+        // Retention needs no grant: audio past its deadline goes either way.
         await RecordingDayKeeper.shared.run(force: true)
-        return unsentText || unsentAudio || RecordingDayTranscriber.shared.hasWork
+        run.transcriptionLeft = RecordingDayTranscriber.shared.hasWork
+        run.holdsRecentDay = holdsRecentDay(RecordingLibrary.shared.entries)
+        return run.asksAgain
+    }
+
+    /// One run's outcome, in numbers and fixed words only: no recording, name, text or audio ever goes in.
+    nonisolated struct Run: Equatable, Sendable {
+        var grant: RecordingBacklog
+        var textLeft = false
+        var audioLeft = false
+        var transcriptionLeft = false
+        var holdsRecentDay = false
+        var cancelled = false
+
+        /// Whether another run is asked for: work left, a run cut short, or (without a live grant, which a background
+        /// launch never has) a day from the last week still on the phone. A pass that the hub refused, or that could
+        /// not start before a hello, must not end the chain while the phone holds the day: the task runs only on power
+        /// and does nothing more than ask the hub again, and the window ends once retention removes the day.
+        var asksAgain: Bool {
+            cancelled || textLeft || audioLeft || transcriptionLeft || (grant != .live && holdsRecentDay)
+        }
+
+        /// Marks the run cut short and answers `asksAgain` (always true then).
+        mutating func cancel() -> Bool {
+            cancelled = true
+            return asksAgain
+        }
+
+        /// The fields the log line carries, `key=value` with values 0, 1 or the grant's fixed word.
+        var diagnostics: String {
+            let grantWord = switch grant {
+            case .live: "live"
+            case .remembered: "remembered"
+            case .off: "off"
+            }
+            let flags: [(String, Bool)] = [("text_left", textLeft), ("audio_left", audioLeft),
+                                           ("transcription_left", transcriptionLeft), ("recent_day", holdsRecentDay),
+                                           ("cancelled", cancelled), ("again", asksAgain)]
+            return (["grant=\(grantWord)"] + flags.map { "\($0.0)=\($0.1 ? 1 : 0)" }).joined(separator: " ")
+        }
+    }
+
+    private nonisolated static let logger = Logger(subsystem: "persona", category: "recording-day-catchup")
+
+    /// One line per run, for diagnosing a stalled upload from the device log.
+    private static func report(_ run: Run) {
+        logger.info("catch-up \(run.diagnostics, privacy: .public)")
     }
 
     private static func run(_ task: BGTask) {

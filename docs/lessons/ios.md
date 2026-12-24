@@ -805,7 +805,21 @@ from colliding with its buttons.
   `shouldBreakLineByWordBeforeCharacterAt` holds TextKit to those places (`WordBreaks`, `LiftLayout.follow`).
 - **MarkdownUI draws every font at a whole point.** It sizes a run as `round(size × scale)`, so inline code at 0.88 em of 17 is 15, not
   14.96, and the first heading at 1.3 em is 22. A text view laid out to match it at the unrounded size ended a line of code most of a
-  point short. Size em values with `ReplyMetrics.points`.
+  point short. Size em values with `ReplyMetrics.points`. Nested ems multiply first and round once: code at 0.94 em in a cell at
+  0.88 em is `round(size × 0.88 × 0.94)`, not 0.94 of the rounded cell size (1 pt apart at the smallest text size).
+- **A table that fits gets exact column widths, measured as drawn** (#39801). `FittedTable` planned "fits" when the
+  columns' narrowest added up to the width and gave each column a range, its narrowest to its widest, for the Grid to share.
+  It does not share it: with a column of one long code word, the Grid drew a short label column near its widest (111 pt
+  where its share was 28 pt), and the table ran past the reply's right edge, clipped, with no fade and nothing to scroll
+  (400 pt drawn in a 330 pt reply). Narrowest widths shared out by the plan alone did not help while a range was left. Now a
+  table that fits has each column's width fixed at its share of the width (`TablePlan.shared`), and short of room no column of
+  words goes under about four characters (`readableLine`; a label column two characters a line read worse than scrolling):
+  the table scrolls instead. Inline code was also measured
+  in the body font while drawn monospaced at 0.94 em; cells are measured run by run in their drawn faces (`CellFonts`).
+  MarkdownUI spaces and pads the Grid by the border width it reads above the table, not the one the theme's table sets on
+  its label: 1 pt (its default) where the plan counted the 0.5 pt rule, so every fitting table ran 2 pt past (`gridGap`).
+  Never add a margin instead. `TableWidthTests` checks a table's drawn bounds (a lifted copy reports them, `LiftTables`)
+  against the reply's width in a plain reply, a quote, a list and Persona's box.
 - **A `Markdown` inside another's block loses the em around it and in its theme's `text`.** Its root reads the size its text style
   arrives at, scales that with the text size, and sets it in points (scale back to 1), after its theme's `text`. A reply's
   translation under each block (#20951) set `FontSize(.em(0.94))` in `text` and drew at the reply's full size, a table cell's

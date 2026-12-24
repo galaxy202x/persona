@@ -333,3 +333,34 @@ func TestWithPendingInteractionsResolvesLiveCardIDs(t *testing.T) {
 		t.Fatalf("without injection ids=%v want nil", ids)
 	}
 }
+
+func TestDedicatedReplyRequestSurvivesHistoryFolding(t *testing.T) {
+	input := bgSourceUser(1, "Review", proto.SourceSupervision)
+	input.Source.TurnModel = "reviewer"
+	reply := bgText(2, "The review is ready.")
+	reply.Model = "other"
+	next := bgText(4, "A normal answer.")
+	next.Model = "other"
+	items := []proto.Item{input, reply, {ID: "u3", Seq: 3, Role: "user", Kind: proto.KindText, Text: "Next"}, next}
+	for _, params := range []Params{{}, {FoldBackground: true, FoldWork: true}} {
+		got := FinalizeItems(items, params)
+		if len(got) != 4 || got[1].TurnModel != "reviewer" || got[1].Model != "other" || got[3].TurnModel != "" || items[1].TurnModel != "" {
+			t.Fatalf("request crossed a turn or mutated the page: %+v", got)
+		}
+	}
+}
+
+func TestSteeredSupervisionDoesNotRelabelOwnerWork(t *testing.T) {
+	input := bgSourceUser(3, "Review", proto.SourceSupervision)
+	input.Source.TurnModel = "reviewer"
+	reply := bgText(4, "The result is ready.")
+	reply.Model = "main"
+	got := FinalizeItems([]proto.Item{
+		{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "Check"},
+		{ID: "t2", Seq: 2, Role: "assistant", Kind: proto.KindToolUse, ToolName: "Read"},
+		input, reply,
+	}, Params{})
+	if got[3].TurnModel != "" {
+		t.Fatalf("owner work labeled as %q", got[3].TurnModel)
+	}
+}

@@ -1,6 +1,7 @@
 package ext
 
 import (
+	"context"
 	"errors"
 
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -8,7 +9,8 @@ import (
 
 // Host pressure (docs/extensions/extensions.md, "Host pressure: host.pressure"): how busy the foreground of the
 // machine running the hub's manager is, graded and debounced, for background work that wants to step aside. Every
-// extension may ask; it needs no scope. Call it with Hub.Call and MethodHostPressure, then ReadPressure.
+// extension may ask; it needs no scope. Call it with Hub.HostPressure, which fails open to L0, or raw with Hub.Call
+// and MethodHostPressure and ReadPressure.
 
 // MethodHostPressure is the host RPC that answers a Pressure; it takes {}.
 const MethodHostPressure = "host.pressure"
@@ -54,6 +56,17 @@ type Pressure struct {
 	ManagerMemBytes          uint64  `json:"manager_mem_bytes"`
 	ManagerMemSoftLimitBytes uint64  `json:"manager_mem_soft_limit_bytes"`
 	ManagerMemRatio          float64 `json:"manager_mem_ratio"`
+}
+
+// HostPressure asks the hub for the current host pressure and returns the grade to act on, failing open like
+// ReadPressure: a hub from before host.pressure (unknown_method or method_not_found), an empty tier and a tier from
+// a newer hub this SDK does not know all read as PressureL0, the last with reason "unknown_tier" and no
+// RetryAfterMS. Any other failure returns PressureL0 and the error; L0 is still safe to act on. Reasons are never
+// nil.
+func (h *Hub) HostPressure(ctx context.Context) (Pressure, error) {
+	var p Pressure
+	err := h.Call(ctx, MethodHostPressure, struct{}{}, &p)
+	return ReadPressure(p, err)
 }
 
 // ReadPressure turns the outcome of a raw host.pressure call into a grade to act on, failing open:

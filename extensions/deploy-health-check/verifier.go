@@ -1,6 +1,9 @@
 // Command deploy-health-check is a reference deployment_verifiers extension that verifies live
 // deployments by reading a configured HTTPS health/version JSON endpoint.
 //
+// Probes never follow HTTP redirects: a 3xx response fails the check instead of
+// moving the request to another host, a plain-HTTP URL or an internal address.
+//
 //persona:layer application
 package main
 
@@ -98,10 +101,24 @@ func isFullCommitSHA(s string) bool {
 	return true
 }
 
+// rejectRedirect tells net/http to hand the 3xx response back to the caller
+// instead of following it. Health probes must stay on the registered endpoint:
+// following a redirect could move the probe to another host, a plain-HTTP URL
+// or an internal address and bypass the HTTPS/target-host constraints.
+func rejectRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
 // NewVerifier creates a Verifier with optional initial targets and HTTP client.
 func NewVerifier(targets map[string]target, client *http.Client) *Verifier {
 	if client == nil {
-		client = &http.Client{Timeout: 8 * time.Second}
+		client = &http.Client{Timeout: 8 * time.Second, CheckRedirect: rejectRedirect}
+	} else if client.CheckRedirect == nil {
+		// Copy the caller's client rather than mutating it, and only install
+		// the safe policy when the caller has not configured one of its own.
+		hardened := *client
+		hardened.CheckRedirect = rejectRedirect
+		client = &hardened
 	}
 	copied := make(map[string]target, len(targets))
 	for k, v := range targets {

@@ -27,6 +27,20 @@ class ReplyModelsTest {
         Item("${++seq}#0", seq, role = "system", kind = "notice", text = text),
     )
 
+    @Test fun supervisionRequestAppliesToOneReplyOnly() {
+        val helium = "gemini-helium-medium"
+        val neon = "gemini-4-neon-high"
+        val first = user()
+        val review = answer(helium).let { it.copy(item = it.item.copy(turnModel = helium)) }
+        val next = user()
+        val fallback = answer(helium)
+        val lines = chatLines(listOf(first, review, next, fallback)).lines
+        val replies = ModelChanges.markReplyModels(lines, asked = neon).byId
+        assertEquals(helium, replies.getValue(review.id).picked)
+        assertFalse(replies.getValue(review.id).off)
+        assertTrue(replies.getValue(fallback.id).off)
+    }
+
     @Test fun modelSwitchEndsExchangeBeforeItAndFoldsOntoNextReply() {
         val u1 = user("first")
         val a1 = answer("claude-opus-5-5", "first answer")

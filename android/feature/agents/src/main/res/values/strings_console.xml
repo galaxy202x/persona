@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_console_running">Running</string>
+    <string name="agents_console_external">External</string>
+    <string name="agents_console_external_empty_title">No external conversations</string>
+    <string name="agents_console_external_empty_hint">External and non-terminal Agent conversations appear here.</string>
+</resources>

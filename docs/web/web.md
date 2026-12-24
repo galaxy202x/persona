@@ -2823,6 +2823,39 @@ edited fields, and keep the entry-preserving mode for immediate machine switches
 `settings_moved` refusal keep the draft for review. If the save response is lost, the editor reads the same resource and
 compares the submitted fields with the confirmed values before showing a receipt. Pairing again clears these drafts.
 
+## Templates (#16772)
+
+Settings › General › **Templates** (`web/src/views/settings/Templates.tsx`, `web/src/lib/templates.ts`) applies a named
+set of configuration in one step. A template (`schema/template.schema.json`, `persona_template: 1`) has an `id`, a name
+(at most 80 characters) and description (one string or one per language) and up to four parts, each applied where it
+belongs:
+
+- `browser`: this browser's looks: `phone_nav` (`switch` / `tabs`), `sidebar_icons`, and `modules_off`, the whole list
+  of optional web modules switched off (every other one is switched on); native iOS console templates (#17129) also
+  read `main_chat`, `agents_view`, `settings_view`, and `sidebar_view`;
+- `navigation`: the hub's start page (`start`) and sidebar arrangement (`pages`, only `order`, `shown`, `hidden`, and
+  `more`; `null` puts the default back), sent with the start page's and the sidebar's own writers, so every device
+  follows;
+- `extensions`: per installed extension, `enabled` and `config`, merged over its current configuration and saved with
+  `PUT /api/v1/extensions/{id}/-/config?preserve_entries=1`; an extension that is not installed is skipped;
+- `settings`: persona_settings keys (`{key, action?, value}`), sent to `POST /api/v1/templates/settings`, where each
+  goes through its own setter (`docs/protocol/protocol.md` "Templates"); a hub without the route skips them.
+
+A template never carries secrets. The group lists the one built-in, **Default** (Persona as it comes: the top switch,
+every optional feature on, the sidebar's default pages); any other setup is a template of one's own, imported or opened
+from a link. For example, a lean Agent console on phones:
+`{"persona_template":1,"id":"my-console","name":"My console","browser":{"phone_nav":"tabs","modules_off":["health"]},"navigation":{"pages":{"order":[],"shown":[],"hidden":["home","todos","routines","kb","machines"]}}}`.
+**Use** opens a preview: every item with its current and new value, what is already set, and what is skipped or
+refused and why (the settings part is a dry run on the manager); **Apply** writes them in order, each item on its own,
+and the dialog then shows what happened to each. **Share** copies a link, `/settings?tab=general&template=<id>` for a
+built-in, else the template's JSON in base64url; opening it on any Persona (including Desktop via
+`persona://template?template=...` or `persona://open/settings?tab=general&template=...`) shows the same preview (marked
+as coming from a link), drops the parameter, and never applies settings automatically. **Import** takes such a link or
+the JSON. The last template applied in this browser is remembered (`persona.template`) so its row says **In use**.
+Nothing is applied without the preview, and Default or another template is the way back. Checks:
+`web/src/lib/templates.test.ts`, `web/src/views/settings-v2/GeneralPage.test.tsx`, `scripts/test/test_template_schema.py`,
+`desktop/test/urls.test.ts`.
+
 ## Labs
 
 Settings › Labs (#9877, #14468, `web/src/views/settings/Labs.tsx`) holds temporary experiments. It has its own untitled
@@ -2880,9 +2913,10 @@ once and nothing is lost.
 
 **Expand main chat tasks in the sidebar** (#22401) is no longer in Labs: #29760 replaced it with **Expand tasks & agents
 in sidebar** under Settings › Appearance › Icons & Navigation (`web/src/lib/sidebar-conversation-tree.ts`), on by default
-(#40317) and stored in this browser (`"0"` when explicitly turned off). When on, Main and ordinary chats, including pinned ones,
-expand inline to their open tasks and Agents with progress rings, attention counts, and hover summaries. Turning it off
-immediately restores the compact classic sidebar.
+for fresh browser profiles (#40317) and stored in this browser (`"0"` when explicitly turned off; pre-upgrade profiles with
+existing Persona browser state and no saved opt-in are migrated once via `persona.sidebar-conversation-tree.v2` so legacy
+off choices stay off). When on, Main and ordinary chats, including pinned ones, expand inline to their open tasks and Agents
+with progress rings, attention counts, and hover summaries. Turning it off immediately restores the compact classic sidebar.
 
 **Right-hand workspace** (#30419, `web/src/lib/labs-workspace.ts`) is off by default.
 Turning it on puts the panel beside an Agent or Persona chat under a row of tabs (see "Side

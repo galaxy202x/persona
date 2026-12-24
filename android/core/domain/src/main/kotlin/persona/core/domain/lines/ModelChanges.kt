@@ -119,7 +119,7 @@ object ModelChanges {
         val inserts = HashMap<Int, ChatLine.ModelChange>()
         var previous: Pair<String, Identity>? = null
         for (exchange in exchanges) {
-            val model = replyModel(lines.subList(exchange.start, exchange.end)) ?: continue
+            val model = replyItem(lines.subList(exchange.start, exchange.end))?.item?.model?.trim() ?: continue
             val identity = identity(model)
             val from = previous
             previous = model to identity
@@ -142,6 +142,7 @@ object ModelChanges {
     private class Mark(
         val anchorId: String,
         val answered: String,
+        val turnModel: String?,
         val switched: String? = null,
         val era: Int,
         var fallback: Boolean = false,
@@ -217,7 +218,8 @@ object ModelChanges {
                         previous = null
                         fallbackTo = null
                     }
-                    val answered = replyModel(slice)
+                    val item = replyItem(slice)?.item
+                    val answered = item?.model?.trim()
                     latestAnswered = answered != null
                     if (answered != null) {
                         var to: String? = null
@@ -248,6 +250,7 @@ object ModelChanges {
                             marks += Mark(
                                 anchorId = anchorId,
                                 answered = answered,
+                                turnModel = item.turnModel,
                                 switched = to,
                                 era = eras.lastIndex,
                                 fallback = fallbackTo != null,
@@ -302,7 +305,7 @@ object ModelChanges {
         val byId = LinkedHashMap<String, ReplyModel>(marks.size)
         for (m in marks) {
             val era = eras[m.era]
-            val pick = era.pick ?: if (!era.marked && m === latest) (fallbackAsk ?: orchestratorAsk) else null
+            val pick = m.turnModel ?: era.pick ?: if (!era.marked && m === latest) (fallbackAsk ?: orchestratorAsk) else null
             val orchestrated = isOrchestratorPick(era.agent, pick)
             val off = pick != null &&
                 !ModelNames.same(pick, m.answered) &&
@@ -434,7 +437,7 @@ object ModelChanges {
     }
 
     /** The model that wrote an exchange's reply: that of its latest assistant item naming one. */
-    private fun replyModel(lines: List<ChatLine>): String? {
+    private fun replyItem(lines: List<ChatLine>): LineItem? {
         var latest: LineItem? = null
         fun see(item: LineItem?) {
             if (item == null || item.item.role != "assistant" || item.item.model.isNullOrBlank()) return
@@ -454,7 +457,7 @@ object ModelChanges {
             is ChatLine.Collaboration -> see(line.call.use)
             else -> Unit
         }
-        return latest?.item?.model?.trim()
+        return latest
     }
 
     private fun splitAgyEffortVariant(id: String?): Pair<String, String>? =

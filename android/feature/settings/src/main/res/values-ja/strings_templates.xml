@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_templates_title">テンプレート</string>
+    <string name="settings_templates_entry_subtitle">共有テンプレートを読み込み、変更をプレビューしてネイティブ Agent コンソールに切り替えます</string>
+    <string name="settings_templates_search_aliases">テンプレート 読み込み リンク json コンソール 外観 デフォルト</string>
+    <string name="settings_templates_input_placeholder">リンクまたは JSON</string>
+    <string name="settings_templates_preview">プレビュー</string>
+    <string name="settings_templates_import_footer">テンプレートはプレビューして適用するまでこの端末を変更しません。外部会話は別タブではなく Agents 内に含まれます。</string>
+    <string name="settings_templates_builtin">組み込み</string>
+    <string name="settings_templates_default_title">デフォルト</string>
+    <string name="settings_templates_default_detail">標準の Persona に戻します。ネイティブ Agent コンソールの選択をすべて元に戻します。</string>
+    <string name="settings_templates_in_use">使用中</string>
+    <string name="settings_templates_import_review_notice">このテンプレートは外部から読み込まれました。適用前にすべての変更を確認してください。</string>
+    <string name="settings_templates_will_change">変更されます</string>
+    <string name="settings_templates_not_applied">適用されません</string>
+    <plurals name="settings_templates_already_set">
+        <item quantity="other">%1$d 件はすでに設定済みです。</item>
+    </plurals>
+    <string name="settings_templates_changes_nothing">このテンプレートによる変更はありません。</string>
+    <string name="settings_templates_cancel">キャンセル</string>
+    <string name="settings_templates_apply">適用</string>
+    <string name="settings_templates_done">完了</string>
+    <string name="settings_templates_applied">テンプレートを適用しました</string>
+    <string name="settings_templates_error_empty">テンプレートのリンクまたは JSON を貼り付けてください。</string>
+    <string name="settings_templates_error_invalid_json">テンプレートは有効な JSON ではありません。</string>
+    <string name="settings_templates_error_invalid_link">リンクに読み取れるテンプレートが含まれていません。</string>
+    <string name="settings_templates_error_not_object">テンプレートは JSON オブジェクトである必要があります。</string>
+    <string name="settings_templates_error_version">このテンプレートのバージョンには対応していません。</string>
+    <string name="settings_templates_error_id">テンプレート ID は小文字の英字、数字、ハイフンのみ使用できます。</string>
+    <string name="settings_templates_error_name">テンプレートには名前が必要です。</string>
+    <string name="settings_templates_error_unknown_part">不明なテンプレート項目：%1$s</string>
+    <string name="settings_templates_error_browser_setting">無効な表示設定：%1$s</string>
+    <string name="settings_templates_error_too_large">テンプレートが大きすぎます。</string>
+    <string name="settings_templates_error_apply_unsupported">この端末では、シンプルなメインチャット、アクティブな Agents、短縮設定を含む Agent コンソールテンプレートのみ適用できます。元に戻すには「デフォルト」を使用してください。</string>
+    <string name="settings_templates_item_console">Agent コンソール</string>
+    <string name="settings_templates_state_on">オン</string>
+    <string name="settings_templates_state_off">オフ</string>
+    <string name="settings_templates_item_console_note">メインチャット、Agents、設定。実行中の会話と外部会話は Agents にまとまります。</string>
+    <string name="settings_templates_item_main_chat">メインチャット</string>
+    <string name="settings_templates_before_everything">すべて</string>
+    <string name="settings_templates_after_plain_chat">質問、返信、対応が必要な作業</string>
+    <string name="settings_templates_item_agents">Agents</string>
+    <string name="settings_templates_after_active_agents">コンピューターごとの実行中エージェント</string>
+    <string name="settings_templates_item_settings">設定</string>
+    <string name="settings_templates_before_every_category">すべてのカテゴリ</string>
+    <string name="settings_templates_after_short_settings">よく使うカテゴリとその他の設定</string>
+    <string name="settings_templates_item_hub_navigation">Hub ナビゲーション</string>
+    <string name="settings_templates_item_hub_navigation_note">Android では Hub のサイドバー配置を適用せず、代わりに 3 つのネイティブタブを使用します。</string>
+    <string name="settings_templates_item_extensions">拡張機能</string>
+    <string name="settings_templates_item_extensions_note">拡張機能の変更は Web またはこの端末の「設定 › 連携と拡張機能」から行ってください。</string>
+    <string name="settings_templates_item_server_settings">アシスタント設定</string>
+    <string name="settings_templates_item_server_settings_note">この端末のプレビューではサーバー設定を変更しません。</string>
+    <string name="settings_templates_more_settings">その他の設定</string>
+    <string name="settings_templates_more_settings_detail">他のカテゴリはすべてここにあるほか、設定検索からも引き続き見つかります。</string>
+</resources>

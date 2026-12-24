@@ -218708,25 +218708,25 @@
         }
       }
     },
-    "Show a progress ring while Main chat and unpinned chats are working, and expand their tasks and agents in the sidebar. Off by default. Saved on this device only.": {
+    "Show a progress ring while Main chat and unpinned chats are working, and expand their tasks and agents in the sidebar. On by default; turn off anytime. Saved on this device only.": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Show a progress ring while Main chat and unpinned chats are working, and expand their tasks and agents in the sidebar. Off by default. Saved on this device only."
+            "value": "Show a progress ring while Main chat and unpinned chats are working, and expand their tasks and agents in the sidebar. On by default; turn off anytime. Saved on this device only."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "メインチャットや固定していないチャットの処理中に進捗リングを表示し、サイドバーでタスクやエージェントを展開できます。既定はオフで、このデバイスにのみ保存されます。"
+            "value": "メインチャットや固定していないチャットの処理中に進捗リングを表示し、サイドバーでタスクやエージェントを展開できます。既定はオンで、いつでもオフにできます。このデバイスにのみ保存されます。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "主对话和未置顶对话工作时会显示进度环，也可直接在侧栏展开它们的任务和 Agent。默认关闭，仅保存在此设备上。"
+            "value": "主对话和未置顶对话工作时会显示进度环，也可直接在侧栏展开它们的任务和 Agent。默认开启，可随时关闭，仅保存在此设备上。"
           }
         }
       }

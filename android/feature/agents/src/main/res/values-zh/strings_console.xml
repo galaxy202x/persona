@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_console_running">运行中</string>
+    <string name="agents_console_external">外部</string>
+    <string name="agents_console_external_empty_title">暂无外部对话</string>
+    <string name="agents_console_external_empty_hint">外部和非终端 Agent 对话会显示在这里。</string>
+</resources>

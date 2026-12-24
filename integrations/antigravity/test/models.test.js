@@ -1620,3 +1620,13 @@ test('different-value current_mode_update during set_mode keeps the native state
   assert.equal(readFileSync(modeFile, 'utf8').trim(), 'bypassPermissions')
   assert.equal(f.n.asked.length, 0)
 })
+
+test('the next explicit main pick replaces a supervision model on the same session', async (t) => {
+  const { n, calls } = await fixture(t, { noStart: true })
+  const picks = [entries[1].modelId, entries[0].modelId, entries[1].modelId]
+  for (const [i, model] of picks.entries()) {
+    await n.peer.call('session.send', { session_id: resumedSession, text: 'Turn ' + i, model })
+    await until('prompt sent', () => calls().filter(call => call.method === 'session/prompt').length === i + 1)
+  }
+  assert.deepEqual(calls().filter(call => call.method === 'session/set_model').map(call => call.params.modelId), picks)
+})

@@ -623,6 +623,14 @@ func FinalizeItems(items []proto.Item, p Params) []proto.Item {
 }
 
 func finalizeItems(items []proto.Item, p Params, tailTruncated bool) []proto.Item {
+	if models := transcript.ReplyTurnModels(items); len(models) > 0 {
+		items = slices.Clone(items)
+		for i := range items {
+			if model := models[items[i].ID]; model != "" {
+				items[i].TurnModel = model
+			}
+		}
+	}
 	latest := p.Before == nil || *p.Before <= 0
 	if (p.FoldBackground || p.FoldClasses != "") && p.After == nil && p.Through == nil && !p.Strict {
 		opts := backgroundFoldOptions(items, p).WithPageTailTruncated(tailTruncated)

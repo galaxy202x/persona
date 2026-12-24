@@ -16,7 +16,7 @@
   "Appearance.Title": "外観",
   "Appearance.IconsNavigation": "アイコンとナビゲーション",
   "Appearance.ConversationTree": "サイドバーでタスクとエージェントを展開",
-  "Appearance.ConversationTreeNote": "メインチャットや固定していないチャットの処理中に進捗リングを表示し、サイドバーでタスクやエージェントを展開できます。既定はオフで、このデバイスにのみ保存されます。",
+  "Appearance.ConversationTreeNote": "メインチャットや固定していないチャットの処理中に進捗リングを表示し、サイドバーでタスクやエージェントを展開できます。既定はオンで、いつでもオフにできます。このデバイスにのみ保存されます。",
   "Appearance.Off": "オフ",
   "Appearance.On": "オン",
   "Appearance.Selected": "選択済み",

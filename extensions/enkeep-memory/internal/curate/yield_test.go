@@ -187,9 +187,10 @@ func TestDailyPressure_HubWithoutTheMethodRunsAsUsual(t *testing.T) {
 	mdl := newCkptStepModel(ckptClock())
 	c := openPressureCurator(t, dir, mdl, true)
 	var asked atomic.Int64
-	c.Pressure = pressure.NewClient(func(context.Context, string, any, any) error {
+	c.Pressure = pressure.NewClient(func(context.Context) (ext.Pressure, error) {
 		asked.Add(1)
-		return &ext.Error{Code: "unknown_method", Message: "unknown method " + pressure.Method}
+		// The typed Hub.HostPressure reads an older hub as L0 with reason "unsupported" and no error.
+		return ext.Pressure{Tier: ext.PressureL0, Reasons: []string{ext.PressureReasonUnsupported}}, nil
 	}, nil)
 	run, err := c.RunDaily(context.Background(), ckptDay, false)
 	if err != nil {

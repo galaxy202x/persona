@@ -27,6 +27,39 @@ func (f *failingDeleteTodoStore) DeleteTodo(ctx context.Context, id string) erro
 	return f.Store.DeleteTodo(ctx, id)
 }
 
+type failingListDecisionsStore struct {
+	*repositorystore.Store
+	targetID    string
+	failOnCall  int
+	calls       int
+	deleteCalls int
+	putCounts   map[string]int
+}
+
+func (f *failingListDecisionsStore) ListTodoDecisions(ctx context.Context, todoID string, includeSuperseded bool) ([]db.TodoDecisionRow, error) {
+	if todoID == f.targetID {
+		f.calls++
+		if f.failOnCall > 0 && f.calls == f.failOnCall {
+			return nil, errors.New("injected transient ListTodoDecisions failure")
+		}
+	}
+	return f.Store.ListTodoDecisions(ctx, todoID, includeSuperseded)
+}
+
+func (f *failingListDecisionsStore) DeleteTodo(ctx context.Context, id string) error {
+	if id == f.targetID {
+		f.deleteCalls++
+	}
+	return f.Store.DeleteTodo(ctx, id)
+}
+
+func (f *failingListDecisionsStore) PutTodoSupervision(ctx context.Context, row db.TodoSupervisionRow) error {
+	if f.putCounts != nil {
+		f.putCounts[row.TodoID]++
+	}
+	return f.Store.PutTodoSupervision(ctx, row)
+}
+
 type testFindingRecord struct {
 	ID                  string                        `json:"id"`
 	Summary             string                        `json:"summary"`
@@ -503,6 +536,143 @@ func TestOwnerAbandonedFollowUpMultiSplitAndMultiParentAndRollback(t *testing.T)
 		}
 		if _, err := database.GetTodo(t.Context(), "todo_child"); err != nil {
 			t.Fatalf("child missing after failed delete: %v", err)
+		}
+	})
+}
+
+// TestOwnerAbandonedFollowUpArchiveVerifyFailureRollback verifies that a transient
+// ListTodoDecisions error during abandonment archival (after the deletion guard succeeds)
+// fails closed, aborts DeleteTodo, rolls back any earlier parent archival markers, and
+// succeeds cleanly once decision reads recover.
+func TestOwnerAbandonedFollowUpArchiveVerifyFailureRollback(t *testing.T) {
+	t.Run("single_parent_transient_second_read_aborts_delete_then_recovers", func(t *testing.T) {
+		database, store := openTerminalTestDB(t)
+		now := time.Now().UTC().Truncate(time.Second)
+		seedInvestigationParentAndFollowUps(t, database, store, "todo_parent", "logs", []string{"todo_child"}, false, now)
+		d := insertOwnerCancelDecision(t, database, "todo_child", "dec_stop", now.Add(time.Second))
+
+		wrapped := &failingListDecisionsStore{Store: store, targetID: "todo_child", putCounts: map[string]int{}}
+		s := newService(assistant.Options{Hub: inboxHub{}, Store: func() assistant.Store { return wrapped }})
+		if res := reviewTaskTool(t, s, map[string]any{
+			"todo_id": "todo_child", "verdict": "cancelled", "owner_cancel_decision_id": d.ID, "note": "Stop work",
+		}); res.IsError {
+			t.Fatalf("cancel failed: %+v", res)
+		}
+
+		// Call #1 succeeds in receivedFindingsTransitionError; call #2 fails during archival.
+		wrapped.calls = 0
+		wrapped.failOnCall = 2
+		if rec := deleteTodoHTTP(s, "todo_child"); rec.Code == http.StatusOK {
+			t.Fatalf("DELETE child unexpectedly succeeded on transient archival read failure: %d %s", rec.Code, rec.Body.String())
+		}
+		if wrapped.deleteCalls != 0 {
+			t.Fatalf("DeleteTodo was called %d times despite archival verification failure", wrapped.deleteCalls)
+		}
+		if _, err := database.GetTodo(t.Context(), "todo_child"); err != nil {
+			t.Fatalf("child was deleted despite archival verification failure: %v", err)
+		}
+		if rows, err := database.ListTodoDecisions(t.Context(), "todo_child", false); err != nil || len(rows) == 0 {
+			t.Fatalf("child decisions missing after aborted delete: %+v %v", rows, err)
+		}
+		if inv := readPersistedInvestigation(t, database, "todo_parent"); len(inv.Items[0].DeletedAbandonments) != 0 {
+			t.Fatalf("parent acquired DeletedAbandonments on failed archival: %+v", inv)
+		}
+
+		// Once decision reads recover, retrying DELETE archives and removes the child cleanly.
+		wrapped.failOnCall = 0
+		if rec := deleteTodoHTTP(s, "todo_child"); rec.Code != http.StatusOK {
+			t.Fatalf("retry DELETE child = %d %s, want 200", rec.Code, rec.Body.String())
+		}
+		if wrapped.deleteCalls != 1 {
+			t.Fatalf("DeleteTodo call count after retry = %d, want 1", wrapped.deleteCalls)
+		}
+		if inv := readPersistedInvestigation(t, database, "todo_parent"); inv.Items[0].DeletedAbandonments["todo_child"] != d.ID {
+			t.Fatalf("parent missing archived abandonment after retry: %+v", inv)
+		}
+		if rec := deleteTodoHTTP(s, "todo_parent"); rec.Code != http.StatusOK {
+			t.Fatalf("DELETE parent after retry = %d %s, want 200", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("multi_parent_transient_read_error_rolls_back_prior_parent_then_recovers", func(t *testing.T) {
+		database, store := openTerminalTestDB(t)
+		now := time.Now().UTC().Truncate(time.Second)
+		seedInvestigationParentAndFollowUps(t, database, store, "todo_p1", "f1", []string{"todo_shared"}, false, now)
+		seedInvestigationParentAndFollowUps(t, database, store, "todo_p2", "f2", []string{"todo_shared"}, false, now)
+		d := insertOwnerCancelDecision(t, database, "todo_shared", "dec_shared", now.Add(time.Second))
+
+		wrapped := &failingListDecisionsStore{Store: store, targetID: "todo_shared", putCounts: map[string]int{}}
+		s := newService(assistant.Options{Hub: inboxHub{}, Store: func() assistant.Store { return wrapped }})
+		if res := reviewTaskTool(t, s, map[string]any{
+			"todo_id": "todo_shared", "verdict": "cancelled", "owner_cancel_decision_id": d.ID, "note": "Stop shared",
+		}); res.IsError {
+			t.Fatalf("cancel shared child failed: %+v", res)
+		}
+
+		// Calls #1 and #2 pass the guard for both parents; call #3 archives todo_p1;
+		// call #4 fails transiently while verifying todo_p2, forcing rollback of todo_p1.
+		wrapped.calls = 0
+		wrapped.putCounts = map[string]int{}
+		wrapped.failOnCall = 4
+		if rec := deleteTodoHTTP(s, "todo_shared"); rec.Code == http.StatusOK {
+			t.Fatalf("DELETE shared child unexpectedly succeeded on second-parent archival failure: %d %s", rec.Code, rec.Body.String())
+		}
+		if wrapped.deleteCalls != 0 {
+			t.Fatalf("DeleteTodo was called %d times despite multi-parent archival failure", wrapped.deleteCalls)
+		}
+		if wrapped.putCounts["todo_p1"] < 2 {
+			t.Fatalf("expected todo_p1 archive write + rollback write, got %d PutTodoSupervision calls", wrapped.putCounts["todo_p1"])
+		}
+		if _, err := database.GetTodo(t.Context(), "todo_shared"); err != nil {
+			t.Fatalf("shared child missing after aborted delete: %v", err)
+		}
+		for _, pid := range []string{"todo_p1", "todo_p2"} {
+			if inv := readPersistedInvestigation(t, database, pid); len(inv.Items[0].DeletedAbandonments) != 0 {
+				t.Fatalf("%s retained DeletedAbandonments after rollback: %+v", pid, inv)
+			}
+		}
+
+		// Recover decision reads and retry DELETE: both parents archive and child deletes cleanly.
+		wrapped.failOnCall = 0
+		if rec := deleteTodoHTTP(s, "todo_shared"); rec.Code != http.StatusOK {
+			t.Fatalf("retry DELETE shared child = %d %s, want 200", rec.Code, rec.Body.String())
+		}
+		if wrapped.deleteCalls != 1 {
+			t.Fatalf("DeleteTodo call count after retry = %d, want 1", wrapped.deleteCalls)
+		}
+		for _, pid := range []string{"todo_p1", "todo_p2"} {
+			if inv := readPersistedInvestigation(t, database, pid); inv.Items[0].DeletedAbandonments["todo_shared"] != d.ID {
+				t.Fatalf("%s missing archived abandonment after retry: %+v", pid, inv)
+			}
+			if rec := deleteTodoHTTP(s, pid); rec.Code != http.StatusOK {
+				t.Fatalf("DELETE %s after retry = %d %s, want 200", pid, rec.Code, rec.Body.String())
+			}
+		}
+	})
+
+	t.Run("met_finding_parent_without_abandonment_not_blocked_during_cancelled_delete", func(t *testing.T) {
+		database, store := openTerminalTestDB(t)
+		now := time.Now().UTC().Truncate(time.Second)
+		seedInvestigationParentAndFollowUps(t, database, store, "todo_parent", "logs", []string{"todo_child"}, false, now)
+		const nextAction = "Inspect the failing webhook retry logs"
+		// Mark the finding's criterion supervisor-met on the child, then cancel without OwnerAbandonments.
+		if err := database.PutTodoSupervision(t.Context(), db.TodoSupervisionRow{
+			TodoID: "todo_child", Supervisor: "owner", State: "pending_review",
+			DoneWhen: []string{nextAction},
+			Criteria: []db.TodoCriterion{{Criterion: nextAction, State: "met", Evidence: "checked", By: "supervisor:owner"}},
+			Reviews:  json.RawMessage(`[]`), UpdatedAt: now.Add(time.Second),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.CancelTodo(t.Context(), "todo_child", "Already verified", nil, now.Add(2*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		s := newService(assistant.Options{Hub: inboxHub{}, Store: func() assistant.Store { return store }})
+		if rec := deleteTodoHTTP(s, "todo_child"); rec.Code != http.StatusOK {
+			t.Fatalf("DELETE cancelled child already covered by met criterion = %d %s, want 200", rec.Code, rec.Body.String())
+		}
+		if inv := readPersistedInvestigation(t, database, "todo_parent"); len(inv.Items[0].DeletedAbandonments) != 0 {
+			t.Fatalf("covered parent unexpectedly gained DeletedAbandonments: %+v", inv)
 		}
 	})
 }

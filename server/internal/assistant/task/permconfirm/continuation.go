@@ -1,0 +1,84 @@
+package permconfirm
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+func BindWorkspace(grant db.TodoDecisionRow, home, launcher, host, tier, runDir, machine, permission, capability string, sameMachine func(string, string) bool, cwd *string, workspace **assistantwire.TaskWorkspace) error {
+	selection := assistantwire.TaskWorkspace{Mode: assistantwire.WorkspaceModeNone}
+	if *workspace != nil {
+		selection = **workspace
+	}
+	expanded := proto.ExpandHome(*cwd, home)
+	selection.Existing = proto.ExpandHome(selection.Existing, home)
+	if err := ValidateExecutionGrant(grant, launcher, host, tier, expanded, proto.ExpandHome(runDir, home),
+		machine != "" && sameMachine(machine, grant.SourceMachine), machine != "", permission, capability,
+		selection.Mode != assistantwire.WorkspaceModeNone, selection.Mode == assistantwire.WorkspaceModeExisting, selection.Existing); err != nil {
+		return err
+	}
+	*cwd, *workspace = expanded, &selection
+	return nil
+}
+
+func CheckSelection(runtime, channel string, resolved assistantwire.ResolvedLaunchWire) error {
+	if runtime != "" && runtime != resolved.Runtime || channel != "" && channel != resolved.Channel {
+		return ErrExecutionPermissionChanged
+	}
+	return nil
+}
+
+func ExecutionSummary(grant db.TodoDecisionRow) string {
+	if grant.ExecutionMode == "" {
+		return ""
+	}
+	summary := fmt.Sprintf("Approved execution target: decision_id=%s machine=%q workspace=%q permission=%q", grant.ID, grant.SourceMachine, grant.ExecutionWorkspace, grant.ExecutionMode)
+	if grant.ExecutionRole != "" {
+		summary += fmt.Sprintf(" tier=%q", grant.ExecutionRole)
+	}
+	if grant.ExecutionLauncher != "" {
+		summary += fmt.Sprintf(" launcher=%q", grant.ExecutionLauncher)
+	}
+	return summary + ". Omit permission in task_plan to reuse the approved mode."
+}
+
+type decisionReader interface {
+	ListTodoDecisions(context.Context, string, bool) ([]db.TodoDecisionRow, error)
+}
+
+func EscalationMessage(ctx context.Context, store decisionReader, todoID, decisionID string, needsApproval bool, linkedAt, scopeAt time.Time) string {
+	const generic = "permission_escalation: decision_id must name a current owner card decision granting execution after this to-do's read-only predecessor started"
+	if !needsApproval || linkedAt.IsZero() || store == nil {
+		return generic
+	}
+	rows, err := store.ListTodoDecisions(ctx, todoID, false)
+	if err != nil {
+		return generic
+	}
+	decision, ok := FindContinuationDecisionCard(rows, todoID, decisionID, linkedAt, scopeAt)
+	if !ok || decision.GrantsExecute {
+		return generic
+	}
+	return "permission_escalation: the owner card option referenced by decision_id is not marked grants_execute: true; call task_review(verdict=\"needs_user\") to send a new confirmation card with a grants_execute: true option, or close the original read-only to-do first and start a new task with distinct_from naming it"
+}
+
+func ExecutionHandoff(ctx context.Context, store decisionReader, todoID, askID, mode, machine, session string) (string, error) {
+	if store == nil {
+		return "", ErrExecutionPermissionChanged
+	}
+	rows, err := store.ListTodoDecisions(ctx, todoID, false)
+	if err != nil {
+		return "", err
+	}
+	for _, row := range rows {
+		if row.TodoID == todoID && row.AskID == askID && row.GrantsExecute && row.ExecutionMode == mode && row.SourceMachine == machine && row.SourceSession == session {
+			return ExecutionSummary(row) + " The worker remains read-only. Use task_scope(work_mode=execute, decision_id=...) then task_plan(continues=...) to replace it.", nil
+		}
+	}
+	return "", ErrExecutionPermissionChanged
+}

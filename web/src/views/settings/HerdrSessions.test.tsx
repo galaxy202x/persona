@@ -35,20 +35,21 @@ const initial: HerdrSessionsState = {
   live: true,
 };
 
-const header = () => host.querySelector<HTMLButtonElement>("#settings-herdr-sessions > button[aria-expanded]")!;
-/** Renders the section with its first answer, and opens its fold (whose rows mount when it opens) unless `open` is false. */
-async function show(state: HerdrSessionsState = initial, open = true) {
+const toggle = () => host.querySelector<HTMLButtonElement>('[data-settings-group="herdr-sessions"] [data-group-title] button[aria-expanded]')!;
+/** Renders the section with its first answer; active state auto-reveals, otherwise open the single group fold by hand. */
+async function show(state: HerdrSessionsState = initial) {
   await act(async () => root.render(<HerdrSessions />));
   await act(async () => calls[0].resolve(state));
-  if (open) await act(async () => header().click());
+  if (toggle().getAttribute("aria-expanded") === "false") {
+    await act(async () => toggle().click());
+  }
 }
 
 describe("HerdrSessions", () => {
   it("loads detected named sessions and blocks or unblocks one", async () => {
-    await show(initial, false);
-    expect(header().getAttribute("aria-expanded")).toBe("false");
-    expect(header().textContent).toBe(t("herdr-sessions.title"));
-    await act(async () => header().click());
+    await show();
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    expect(toggle().textContent).toContain(t("settings-v2.section_named_sessions"));
     expect(calls[0].path).toBe("/machines/computer/herdr/sessions");
     expect(host.textContent).toContain("agent");
     expect(host.textContent).toContain(t("herdr-sessions.running_visible"));
@@ -164,7 +165,7 @@ describe("HerdrSessions", () => {
     await act(async () => stalePut.reject(new Error("stale-herdr-err")));
     scope.machines = [bothMachines[1]];
     await act(async () => root.render(<HerdrSessions />));
-    await act(async () => header().click());
+    if (toggle().getAttribute("aria-expanded") === "false") await act(async () => toggle().click());
     expect(host.textContent).not.toContain("stale-herdr-err");
     await act(async () => calls.at(-1)!.resolve({ sessions: [], blocked: ["worker-1"], live: true }));
     expect(removeBtn().disabled).toBe(false);

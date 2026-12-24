@@ -77,8 +77,15 @@ const PREFILL_PAGE = /^\/persona(?:\/[^/]+)?$/;
 /** A ceiling on what is handed on at all; the web app's own limit (LINK_TEXT_MAX) is lower and says when it is passed. */
 export const LINK_TEXT_CARRY_MAX = 8192;
 
+/** A ceiling on a shared template parameter handed to Settings for preview (never applied automatically). */
+export const TEMPLATE_CARRY_MAX = 32768;
+
 function linkText(path: string, value: string): boolean {
   return PREFILL_PAGE.test(path) && value.length <= LINK_TEXT_CARRY_MAX;
+}
+
+function linkTemplate(path: string, value: string): boolean {
+  return (path === "/settings" || path === "/settings/") && value.length <= TEMPLATE_CARRY_MAX;
 }
 
 /** The path with only the query keys a page reads, or undefined when it is no route to hand on. */
@@ -86,7 +93,11 @@ function pageRoute(path: string, query: URLSearchParams): string | undefined {
   const kept = new URLSearchParams();
   for (const [key, value] of query) {
     if (!value) continue;
-    if (ROUTE_KEYS.has(key) || (key === "text" && !kept.has("text") && linkText(path, value))) kept.append(key, value);
+    if (
+      ROUTE_KEYS.has(key)
+      || (key === "text" && !kept.has("text") && linkText(path, value))
+      || (key === "template" && !kept.has("template") && linkTemplate(path, value))
+    ) kept.append(key, value);
   }
   const route = path + (kept.size ? `?${kept}` : "");
   return safeRoute(route) ? route : undefined;
@@ -107,6 +118,13 @@ export function parseDeepLink(raw: string): DesktopDeepLink | undefined {
   if (url.username || url.password || url.port || url.hash) return undefined;
   if (url.host === "link") return (!url.pathname || url.pathname === "/") && url.search ? { kind: "pair-link", url: raw } : undefined;
   if (url.host === "pair") return (!url.pathname || url.pathname === "/") && url.search ? { kind: "pair-app", url: raw } : undefined;
+  if (url.host === "template") {
+    if (url.pathname && url.pathname !== "/") return undefined;
+    const tpl = url.searchParams.get("template");
+    if (!tpl || tpl.length > TEMPLATE_CARRY_MAX) return undefined;
+    const route = pageRoute("/settings", new URLSearchParams({ tab: "general", template: tpl }));
+    return route ? { kind: "open", url: raw, route } : undefined;
+  }
   if (url.host !== "open") return undefined;
   if (url.pathname && url.pathname !== "/") {
     const route = pageRoute(url.pathname, url.searchParams);

@@ -154,13 +154,10 @@ func (c *ownChange) effectiveDigest(key, action, cardText string) string {
 	if c == nil {
 		return ""
 	}
-	if c.proposalDigest != "" {
-		return c.proposalDigest
-	}
 	if c.preview != nil {
-		return settingProposalDigest(key, action, c.preview.before, c.preview.after)
+		return settings.EffectiveProposalDigest(key, action, c.proposalDigest, true, c.preview.before, c.preview.after, cardText)
 	}
-	return settingProposalDigest(key, action, cardText, "")
+	return settings.EffectiveProposalDigest(key, action, c.proposalDigest, false, "", "", cardText)
 }
 
 func isSensitiveSettingKey(key string) bool { return settings.SensitiveKey(key) }
@@ -169,21 +166,16 @@ func (c *ownChange) approvalPreview(l i18n.Lang, title, footer string, sensitive
 	if sensitive {
 		return nil
 	}
-	var p *settings.Preview
-	if c.preview != nil && c.preview.details != nil {
-		p = settings.NewDetailsPreview(c.preview.details)
-	} else if c.preview != nil {
-		p = settings.NewPreview(c.preview.before, c.preview.after, c.preview.note)
-	}
-	// The groups already name the setting. Keep the title in the plain summary for older clients.
-	_, context, _ := strings.Cut(strings.TrimSpace(footer), "\n")
-	if c.cardDiff != nil {
-		return settings.WithCardDiff(p, c.cardDiff(l), context)
-	}
+	var before, after, note string
+	var details json.RawMessage
 	if c.preview != nil {
-		return settings.WithCardDiff(p, settings.CompactCardDiff(l, title, c.preview.before, c.preview.after, c.preview.note), context)
+		before, after, note, details = c.preview.before, c.preview.after, c.preview.note, c.preview.details
 	}
-	return p
+	var diff *settings.CardDiff
+	if c.cardDiff != nil {
+		diff = c.cardDiff(l)
+	}
+	return settings.BuildApprovalPreview(l, title, footer, false, c.preview != nil, before, after, note, details, diff)
 }
 
 const autoApproveReversibleSettingsKey = settings.AutoApproveReversibleSettingsKey
@@ -936,13 +928,7 @@ func (s *Service) toolPersonaSettings(ctx context.Context, call ToolCall, args j
 }
 
 func settingCardTitle(o ownSetting, l i18n.Lang) string {
-	if o.cardTitle != nil {
-		return o.cardTitle(l)
-	}
-	if k, ok := settingTitles[o.Key]; ok {
-		return i18n.T(l, "assistant-settings_tool."+k)
-	}
-	return o.Title
+	return settings.OwnSettingCardTitle(o.Key, o.Title, o.cardTitle, l)
 }
 
 func (s *Service) batchSettingsHooks(call ToolCall) settings.BatchHooks {
@@ -1005,19 +991,7 @@ func (s *Service) guardBatchWrite(values map[string]any, write func() error) err
 }
 
 func missingManagedSettingErr(key string) error {
-	if key == settings.UIPlacementsKey {
-		return uiplacementshttp.ErrUnavailable
-	}
-	if key == settings.RetiredModelLedBundleKey {
-		return settings.ErrModelLedBundleRetired
-	}
-	if _, ok := settings.DirectionPromptID(key); ok {
-		return errNoDirection
-	}
-	if _, ok := directionAutoReviewPolicySettingID(key); ok {
-		return errNoDirection
-	}
-	return settings.MissingModuleSetting(key)
+	return settings.MissingManagedSettingError(key, uiplacementshttp.ErrUnavailable, errNoDirection)
 }
 
 func (s *Service) prepareManagedSettingForBatch(ctx context.Context, action, key string, value json.RawMessage, l i18n.Lang) (settings.PreparedSetting, error) {

@@ -5,6 +5,14 @@ import PersonaMacKit
 /// The small projection the Loom sidebar draws. The hub assigns work to its single home. Only the
 /// Recent window, presentation details and navigation are resolved here.
 public enum ConversationSidebar {
+    public static let conversationTreeKey = "sidebar.conversationTree"
+
+    /// Reads the device-local conversation tree flag with launch-argument / string coercion (`"NO"` → `false`),
+    /// matching `StoredValue<Bool>` and defaulting to `true` when the key has never been written.
+    public static func readConversationTreeEnabled(defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: conversationTreeKey) == nil ? true : defaults.bool(forKey: conversationTreeKey)
+    }
+
     public static func treePath(expandingConversations: Bool) -> String {
         let path = "/api/v1/assistant/directions/tree"
         return expandingConversations ? path + "?conversation_homes=1" : path

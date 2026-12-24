@@ -1280,3 +1280,86 @@ func TestMachineToolchainOutOfOrderRefreshesKeepFresherCache(t *testing.T) {
 		t.Fatalf("cached git version = %q, want 2.46.0 (older refresh overwrote newer refresh)", got)
 	}
 }
+
+func TestProbeGHAuthTimeoutAndStatusPreservation(t *testing.T) {
+	t.Parallel()
+
+	var authDeadline time.Duration
+	baseDeps := toolchainDeps{
+		goos:   "linux",
+		goarch: "amd64",
+		home:   "/home/dev",
+		getenv: func(k string) string {
+			if k == "PATH" {
+				return "/usr/bin"
+			}
+			return ""
+		},
+		now:          func() time.Time { return time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC) },
+		stat:         func(string) (os.FileInfo, error) { return nil, os.ErrNotExist },
+		readDir:      func(string) ([]os.DirEntry, error) { return nil, os.ErrNotExist },
+		readFile:     func(string) ([]byte, error) { return nil, os.ErrNotExist },
+		evalSymlinks: func(p string) (string, error) { return p, nil },
+		lookPathIn: func(name string, _ []string) string {
+			if name == "gh" {
+				return "/usr/bin/gh"
+			}
+			return ""
+		},
+		run: func(ctx context.Context, _ []string, name string, args ...string) ([]byte, error) {
+			if filepath.Base(name) == "gh" && len(args) >= 1 && args[0] == "--version" {
+				return []byte("gh version 2.60.0 (2026-01-01)\n"), nil
+			}
+			if filepath.Base(name) == "gh" && len(args) >= 2 && args[0] == "auth" && args[1] == "status" {
+				if dl, ok := ctx.Deadline(); ok {
+					authDeadline = time.Until(dl)
+				}
+				return []byte("Logged in to github.com account testuser\n"), nil
+			}
+			return nil, errors.New("not found")
+		},
+	}
+
+	report, _ := probeMachineToolchain(context.Background(), baseDeps)
+	if authDeadline <= toolchainCmdTimeout {
+		t.Fatalf("gh auth status deadline = %v, want > %v", authDeadline, toolchainCmdTimeout)
+	}
+	if report.GitHubCLI == nil || !report.GitHubCLI.Authenticated {
+		t.Fatalf("expected authenticated GitHubCLI info, got %+v", report.GitHubCLI)
+	}
+
+	d2 := baseDeps
+	d2.run = func(ctx context.Context, _ []string, name string, args ...string) ([]byte, error) {
+		if filepath.Base(name) == "gh" && len(args) >= 1 && args[0] == "--version" {
+			return []byte("gh version 2.60.0 (2026-01-01)\n"), nil
+		}
+		if filepath.Base(name) == "gh" && len(args) >= 2 && args[0] == "auth" && args[1] == "status" {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return nil, errors.New("not found")
+	}
+
+	shortCtx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	timeoutReport, _ := probeMachineToolchain(shortCtx, d2)
+	if timeoutReport.GitHubCLI == nil {
+		t.Fatal("expected GitHubCLI info on timeout report")
+	}
+	if timeoutReport.GitHubCLI.Status != "error" {
+		t.Fatalf("timeoutReport.GitHubCLI.Status = %q, want %q", timeoutReport.GitHubCLI.Status, "error")
+	}
+	if timeoutReport.GitHubCLI.Note != "auth check timed out" {
+		t.Fatalf("timeoutReport.GitHubCLI.Note = %q, want %q", timeoutReport.GitHubCLI.Note, "auth check timed out")
+	}
+	ghEntry := findEntryByID(timeoutReport.Tools, "gh")
+	if ghEntry == nil {
+		t.Fatal("expected core gh entry in timeout report")
+	}
+	if ghEntry.Status != "error" {
+		t.Fatalf("core gh entry Status = %q, want %q", ghEntry.Status, "error")
+	}
+	if ghEntry.Note != "auth check timed out" {
+		t.Fatalf("core gh entry Note = %q, want %q", ghEntry.Note, "auth check timed out")
+	}
+}

@@ -414,6 +414,8 @@ type Item struct {
 	// (never its "<synthetic>" placeholder), a Codex turn's turn_context model. Absent when the transcript does not
 	// say, on other roles, and from older nodes. Clients draw a divider where the model of the replies changes.
 	Model string `json:"model,omitempty"`
+	// TurnModel is the request for this reply alone, when it overrides the conversation choice.
+	TurnModel string `json:"turn_model,omitempty"`
 	// ModelSwitch is the model a switch of the model went to, on the notice Claude Code writes when it confirms one
 	// ("Set model to …"): the id the switch passed (Persona's own live switch, a /model typed into the terminal), else
 	// the name the confirmation gives. The apps draw it as a marker on the next reply, never as a message the owner
@@ -659,6 +661,8 @@ type TaskResultTurnID string
 // MessageSource preserves an input's provenance without changing the model's role.
 // ConversationID is a stable session id, never a peer's display name (Item.From).
 type MessageSource struct {
+	// TurnModel records the resolved request of a dedicated supervision turn in its native transcript.
+	TurnModel      string `json:"turn_model,omitempty"`
 	Kind           string `json:"kind"`
 	ConversationID string `json:"conversation_id,omitempty"`
 	Title          string `json:"title,omitempty"`

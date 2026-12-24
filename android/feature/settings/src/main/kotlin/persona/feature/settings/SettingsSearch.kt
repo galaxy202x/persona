@@ -13,6 +13,7 @@ internal fun settingsFormerEntryAliases(resources: Resources, page: SettingsPage
             R.string.settings_row_codex,
             R.string.settings_row_agy,
             R.string.settings_triage_title,
+            R.string.settings_templates_title,
             R.string.settings_put_in_terminal,
             R.string.settings_put_in_terminal_hint,
         )

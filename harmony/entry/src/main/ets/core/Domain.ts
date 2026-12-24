@@ -189,6 +189,7 @@ export interface TranscriptFold extends JsonObject {
 
 export interface TranscriptItem extends JsonObject {
   readonly model_switch?: string;
+  readonly turn_model?: string;
   readonly id: string;
   readonly seq: number;
   readonly kind: string;

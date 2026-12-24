@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { externalBrowserURL, allowHubPermission, hubRoute, inHub, LINK_TEXT_CARRY_MAX, parseDeepLink, parseHubAddress } from "../src/urls.js";
+import { externalBrowserURL, allowHubPermission, hubRoute, inHub, LINK_TEXT_CARRY_MAX, parseDeepLink, parseHubAddress, TEMPLATE_CARRY_MAX } from "../src/urls.js";
 
 test("hub session permissions scope media, local fonts and clipboard writes to the configured hub main document", () => {
   const rootHub = parseHubAddress("https://hub.example/");
@@ -99,6 +99,42 @@ test("a link's prefilled text goes on only to a Persona conversation's page, bou
   assert.equal(parseDeepLink(`persona://open/persona?text=${"x".repeat(LINK_TEXT_CARRY_MAX + 1)}`)?.route, "/persona");
   // a raw space or line break is no link: the text is percent-encoded
   assert.equal(parseDeepLink("persona://open/persona?text=two words"), undefined);
+});
+
+test("template deep links carry a bounded template parameter only to Settings (#16772)", () => {
+  assert.deepEqual(parseDeepLink("persona://template?template=default"), {
+    kind: "open",
+    url: "persona://template?template=default",
+    route: "/settings?tab=general&template=default",
+  });
+  assert.equal(
+    parseDeepLink("persona://template?template=eyJwZXJzb25hX3RlbXBsYXRlIjoxfQ&token=secret")?.route,
+    "/settings?tab=general&template=eyJwZXJzb25hX3RlbXBsYXRlIjoxfQ",
+  );
+  assert.equal(
+    parseDeepLink("persona://open/settings?tab=general&template=default&token=secret")?.route,
+    "/settings?tab=general&template=default",
+  );
+  assert.equal(
+    parseDeepLink("persona://open?route=%2Fsettings%3Ftab%3Dgeneral%26template%3Ddefault")?.route,
+    "/settings?tab=general&template=default",
+  );
+  // Only one template parameter is forwarded; other pages drop it.
+  assert.equal(parseDeepLink("persona://open/settings?tab=general&template=one&template=two")?.route, "/settings?tab=general&template=one");
+  assert.equal(parseDeepLink("persona://open/agents?template=default")?.route, "/agents");
+  assert.equal(parseDeepLink("persona://open/persona?template=default")?.route, "/persona");
+  // Bounded payload length on both forms.
+  assert.equal(
+    parseDeepLink(`persona://open/settings?tab=general&template=${"a".repeat(TEMPLATE_CARRY_MAX)}`)?.route,
+    `/settings?tab=general&template=${"a".repeat(TEMPLATE_CARRY_MAX)}`,
+  );
+  assert.equal(
+    parseDeepLink(`persona://open/settings?tab=general&template=${"a".repeat(TEMPLATE_CARRY_MAX + 1)}`)?.route,
+    "/settings?tab=general",
+  );
+  assert.equal(parseDeepLink(`persona://template?template=${"a".repeat(TEMPLATE_CARRY_MAX + 1)}`), undefined);
+  assert.equal(parseDeepLink("persona://template"), undefined);
+  assert.equal(parseDeepLink("persona://template/extra?template=default"), undefined);
 });
 
 test("hubRoute preserves query strings, parseDeepLink handles slash/query open forms, and inHub rejects credentials", () => {

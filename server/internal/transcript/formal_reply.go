@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -197,4 +198,36 @@ func LastRoundStart(items []proto.Item) int {
 		return last.start
 	}
 	return len(items)
+}
+
+// ReplyTurnModels links dedicated requests to their own assistant items before folding.
+// An input steered into ongoing owner work does not start a new model request.
+func ReplyTurnModels(items []proto.Item) map[string]string {
+	var models map[string]string
+	start := -1
+	model := ""
+	for i := range items {
+		it := &items[i]
+		if it.Fold != nil && it.Fold.Scope == proto.FoldScopeBackground {
+			start, model = -1, ""
+			continue
+		}
+		if (it.Role == "user" || it.Wake) && isBackgroundRoundStart(*it) {
+			model = ""
+			if src := prompts.ItemSource(*it); src != nil && src.Kind == proto.SourceSupervision && src.TurnModel != "" {
+				if start >= 0 && continuesOwnerTurn(items, start, i) {
+					continue
+				}
+				model = src.TurnModel
+			}
+			start = i
+		}
+		if model != "" && it.Role == "assistant" && it.Model != "" && it.ID != "" {
+			if models == nil {
+				models = make(map[string]string)
+			}
+			models[it.ID] = model
+		}
+	}
+	return models
 }

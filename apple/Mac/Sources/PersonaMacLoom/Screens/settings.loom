@@ -4,7 +4,7 @@ meta height = 640
 import app
 
 state settings = ["launchAtLogin": false, "island": false, "notifications": true, "closeToMenuBar": true, "dictation": false,
-                  "dictationPaste": true, "dictationKey": "rightOption", "dictationLanguage": "auto", "conversationTree": false, "hub": "", "device": ""]
+                  "dictationPaste": true, "dictationKey": "rightOption", "dictationLanguage": "auto", "conversationTree": true, "hub": "", "device": ""]
 state permissions = ["microphone": "", "speech": "", "accessibility": false]
 state placements = ["status": "loading", "visibility": "pinned", "hasOverride": false, "canRetry": false, "feedback": ""]
 state secondaryLayout = []

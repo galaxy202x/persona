@@ -228,15 +228,11 @@ struct DirectionTreeTests {
             return Data(Self.conversationHomesJSON.utf8)
         }
 
-        #expect(!model.sidebarConversationTreeEnabled)
+        #expect(model.sidebarConversationTreeEnabled)
+        #expect(defaults.object(forKey: SidebarConversationTreePrefs.enabledKey) == nil)
         await model.refreshDirectionTree(followLeaders: false)
-        #expect(model.sidebarConversationTree == nil)
-        #expect(hub.sent("GET", path).first?.query == [:])
-
-        model.setSidebarConversationTreeEnabled(true)
-        #expect(defaults.bool(forKey: SidebarConversationTreePrefs.enabledKey))
-        try await waitForRefreshTest { model.sidebarConversationTree?.conversation("trip") != nil }
-        #expect(hub.sent("GET", path).last?.query == ["conversation_homes": "1"])
+        #expect(model.sidebarConversationTree?.conversation("trip") != nil)
+        #expect(hub.sent("GET", path).first?.query == ["conversation_homes": "1"])
         #expect(model.directionTree?.leader("lead-a") != nil)
 
         holdOptIn = true
@@ -244,8 +240,10 @@ struct DirectionTreeTests {
         try await waitForRefreshTest { held.started }
         holdClassic = true
         model.setSidebarConversationTreeEnabled(false)
+        #expect(!model.sidebarConversationTreeEnabled)
         #expect(model.sidebarConversationTree == nil)
         #expect(model.directionTree?.leader("lead-a") != nil)
+        #expect(defaults.object(forKey: SidebarConversationTreePrefs.enabledKey) as? Bool == false)
         try await waitForRefreshTest { classic.started }
         #expect(hub.sent("GET", path).last?.query == [:])
         held.release()
@@ -254,12 +252,18 @@ struct DirectionTreeTests {
         classic.release()
         try await waitForRefreshTest { model.directionTree?.leader("lead-b") != nil }
         #expect(model.directionTree?.conversations.isEmpty == true)
-        #expect(!defaults.bool(forKey: SidebarConversationTreePrefs.enabledKey))
+        #expect(defaults.object(forKey: SidebarConversationTreePrefs.enabledKey) as? Bool == false)
+
+        // An explicit opt-out survives relaunching the model with the same local defaults.
+        let relaunched = AppModel(stateFolder: folder, readHubRegistry: { .registry(HubRegistry()) }, hubSelectionDefaults: defaults)
+        #expect(!relaunched.sidebarConversationTreeEnabled)
 
         holdClassic = false
         holdOptIn = false
         hub.onAsync("GET", path) { _ in Data(Self.json.utf8) }
         model.setSidebarConversationTreeEnabled(true)
+        #expect(model.sidebarConversationTreeEnabled)
+        #expect(defaults.object(forKey: SidebarConversationTreePrefs.enabledKey) as? Bool == true)
         try await waitForRefreshTest { model.sidebarConversationTree != nil }
         #expect(model.sidebarConversationTree?.secretary("main") != nil)
         #expect(model.sidebarConversationTree?.conversations.isEmpty == true)

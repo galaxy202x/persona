@@ -16,7 +16,8 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// PendingDecision adapts the manager's complete public ask DTO, retaining forms and sanitized visual evidence.
+// PendingDecision adapts the manager's complete public ask DTO, retaining forms and sanitized visual evidence. A
+// conclusion that says the work cannot be done stays answerable until the owner acknowledges or declines it.
 func PendingDecision(input any) *assistantwire.TodoStoryPendingDecision {
 	raw, err := json.Marshal(input)
 	if err != nil {
@@ -27,7 +28,7 @@ func PendingDecision(input any) *assistantwire.TodoStoryPendingDecision {
 		Questions      []proto.Question                       `json:"questions"`
 		VisualEvidence *assistantwire.TodoStoryVisualEvidence `json:"visual_evidence"`
 	}
-	if json.Unmarshal(raw, &ask) != nil || ask.Outcome != "decide" || ask.AskedAt.IsZero() {
+	if json.Unmarshal(raw, &ask) != nil || ask.Outcome != "decide" && ask.Outcome != "cannot" || ask.AskedAt.IsZero() {
 		return nil
 	}
 	return &assistantwire.TodoStoryPendingDecision{
@@ -494,6 +495,11 @@ func storySourceRevision(story *assistantwire.TodoStory) string {
 	snapshot := *story
 	snapshot.AsOf, snapshot.SourceRevision = time.Time{}, ""
 	snapshot.NextAction.AgeSeconds, snapshot.NextAction.Since = 0, snapshot.NextAction.Since.UTC()
+	if snapshot.LatestChange != nil {
+		change := *snapshot.LatestChange
+		change.At = change.At.UTC()
+		snapshot.LatestChange = &change
+	}
 	if wait := snapshot.NextAction.Wait; wait != nil {
 		copy := *wait
 		copy.WakeAt, copy.Until = copy.WakeAt.UTC(), copy.Until.UTC()

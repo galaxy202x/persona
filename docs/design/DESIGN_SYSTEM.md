@@ -2909,6 +2909,14 @@ message saying decisions, questions and approvals stay for one-by-one answers, a
 (**Accept all**). The button shows its busy state at once; the result toast says how many were accepted and how many
 are left to look at one by one. The hub decides which items qualify, so the client never widens the set.
 
+Applying a template (web, Settings › General › Templates, #16772, `docs/web/web.md` "Templates") changes many
+settings at once, some for every device on the hub, so it always goes through a preview first: the shared
+`Dialog`/sheet lists each item with its current and new value, what is already set, and what is skipped or refused and
+why, marks a template that came from a link, and says which items reach every device. **Apply** stays disabled while
+nothing would change; afterwards the same list says what happened to each item, and a toast names the template and any
+failures. The way back is another template (Default), not an Undo, because the items live in
+different places. Who it serves: owners who want a whole setup at once, or one a friend shared.
+
 Severity ladder to adopt:
 
 1. Reversible: do it and offer Undo in a toast (inbox bulk actions, remove from list, folder trash do this).

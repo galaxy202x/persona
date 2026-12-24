@@ -20,6 +20,9 @@ type vecService struct {
 	// it again once that process has saved it since (loaded is the file as it was when last loaded).
 	readOnly bool
 	loaded   stamp
+	// pacer gives way to the host's foreground in the periodic loop (pressure.go); nil: no hub, L0. Set before the
+	// loop starts; guarded by mu because a re-initialized app may still have its previous loop winding down.
+	pacer *hostPacer
 	// afterCommit and beforeLastRefresh are deterministic commit-window test hooks, nil in production.
 	afterCommit, beforeLastRefresh func()
 }
@@ -95,6 +98,11 @@ func (v *vecService) index() *vectorIndex {
 
 // refresh indexes the hub's sessions and the synced sessions of the picked computers, then saves the index.
 func (v *vecService) refresh(ctx context.Context, st *State, f *fleet) error {
+	return v.refreshAt(ctx, st, f, pace{})
+}
+
+// refreshAt is refresh at the given host pressure pace (pressure.go).
+func (v *vecService) refreshAt(ctx context.Context, st *State, f *fleet, pc pace) error {
 	idx := v.index()
 	if idx == nil {
 		return nil
@@ -123,7 +131,7 @@ func (v *vecService) refresh(ctx context.Context, st *State, f *fleet) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	committed, err := idx.refresh(ctx, sets)
+	committed, err := idx.refreshPaced(ctx, sets, pc)
 	if !committed {
 		// No commit: no save and no lastRefresh update. In particular, cancellation before the index's single
 		// linearization point leaves both memory and disk untouched.
@@ -166,7 +174,9 @@ func (v *vecService) freshEnough(ctx context.Context, st *State, f *fleet) {
 	}
 }
 
-// loop refreshes shortly after start and then every vecRefreshEvery, until stop closes.
+// loop refreshes shortly after start and then every vecRefreshEvery, until stop closes. Each refresh gives way to
+// the host's foreground by the hub's pressure grade: L1 embeds fewer exchanges in smaller, spaced batches; L2 skips
+// the refresh and asks again no sooner than retry_after_ms.
 func (v *vecService) loop(stop chan struct{}, st func() *State, f *fleet) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -178,15 +188,45 @@ func (v *vecService) loop(stop chan struct{}, st func() *State, f *fleet) {
 	defer first.Stop()
 	tick := time.NewTicker(vecRefreshEvery)
 	defer tick.Stop()
+	v.runLoop(ctx, stop, first.C, tick.C, st, f, v.getPacer())
+}
+
+func (v *vecService) setPacer(p *hostPacer) {
+	if v == nil {
+		return
+	}
+	v.mu.Lock()
+	v.pacer = p
+	v.mu.Unlock()
+}
+
+func (v *vecService) getPacer() *hostPacer {
+	if v == nil {
+		return nil
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.pacer
+}
+
+// runLoop is loop over the given timers (tests drive them) and the given pacer; it returns when stop closes or ctx ends.
+func (v *vecService) runLoop(ctx context.Context, stop chan struct{}, first, every <-chan time.Time, st func() *State, f *fleet, pacer *hostPacer) {
 	for {
 		select {
 		case <-stop:
 			return
-		case <-first.C:
-		case <-tick.C:
+		case <-ctx.Done():
+			return
+		case <-first:
+			first = nil // a timer fires once; never select it again
+		case <-every:
+		}
+		pc := pacer.decide(ctx)
+		if pc.Skip {
+			continue
 		}
 		if s := st(); s != nil {
-			_ = v.refresh(ctx, s, f)
+			_ = v.refreshAt(ctx, s, f, pc)
 		}
 	}
 }

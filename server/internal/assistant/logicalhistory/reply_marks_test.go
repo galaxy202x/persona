@@ -279,3 +279,25 @@ func TestLivePushStaysAsItCameWithoutFolding(t *testing.T) {
 		})
 	}
 }
+
+func TestDedicatedRequestOnSplitLiveReply(t *testing.T) {
+	lab := newMarkLab(t, true)
+	input := markInput("u1", proto.SourceSupervision)
+	input.Source.TurnModel = "reviewer"
+	lab.push(input)
+	reply := markText("a1", "The review is ready.")
+	reply.Model = "reviewer"
+	lab.push(reply)
+	if got := lab.wantMarks().Items[0].TurnModel; got != "reviewer" {
+		t.Fatalf("stream request = %q", got)
+	}
+	lab.push(markClose("d1"))
+	if got := lab.wantMarks(reply.Text).Items[0].TurnModel; got != "reviewer" {
+		t.Fatalf("settled request = %q", got)
+	}
+	reply.ID = "a2"
+	lab.push(proto.Item{ID: "u2", Role: "user", Kind: proto.KindText, Text: "Next"}, reply)
+	if got := lab.wantMarks().Items[1].TurnModel; got != "" {
+		t.Fatalf("owner inherited %q", got)
+	}
+}

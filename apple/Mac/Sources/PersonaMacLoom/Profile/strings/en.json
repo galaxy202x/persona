@@ -16,7 +16,7 @@
   "Appearance.Title": "Appearance",
   "Appearance.IconsNavigation": "Icons & Navigation",
   "Appearance.ConversationTree": "Expand tasks & agents in sidebar",
-  "Appearance.ConversationTreeNote": "Show a progress ring while Main chat and unpinned chats are working, and expand their tasks and agents in the sidebar. Off by default. Saved on this device only.",
+  "Appearance.ConversationTreeNote": "Show a progress ring while Main chat and unpinned chats are working, and expand their tasks and agents in the sidebar. On by default; turn off anytime. Saved on this device only.",
   "Appearance.Off": "Off",
   "Appearance.On": "On",
   "Appearance.Selected": "Selected",

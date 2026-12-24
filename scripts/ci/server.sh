@@ -44,7 +44,7 @@ if [ "$lane" = all ] || [ "$lane" = build ]; then
   # selects, they read the source whatever the build, and their `go list` never gets the tag), so a run per module
   # repeated the same 76-125 s and kept the step past its 900 s with 5-9 of 21 modules done (#30089).
   ci_run 'Builds without each module' 900 bash -c 'cd server && for m in internal/modules/*/module.json; do id="$(basename "$(dirname "$m")")" && t="persona_without_${id//-/_}" && go build -tags "$t" ./... && go test -tags "$t" -count=1 -timeout=4m ./internal/modules/all/... || exit 1; done && go test -count=1 -timeout=4m ./internal/archguard/...'
-  ci_run 'Extension schema and SDK bundle' 300 bash -c 'python3 scripts/test/test_extension_schema.py && python3 scripts/test/test_module_schema.py && python3 scripts/test/test_sdk_bundle.py'
+  ci_run 'Extension schema and SDK bundle' 300 bash -c 'python3 scripts/test/test_extension_schema.py && python3 scripts/test/test_module_schema.py && python3 scripts/test/test_template_schema.py && python3 scripts/test/test_sdk_bundle.py'
   ci_run 'Go SDK tests' 300 bash -c 'cd sdk/go && go test -count=1 -timeout=4m ./...'
   # The sample extensions' own tests: gofmt over every sample, then go vet and go test in each sample module
   # (quicknotes: a page/route/flag sample; reminders: scheduled jobs and a switchable alert category, #13402).

@@ -26,6 +26,23 @@ const draw = (items: Item[], asked?: string, replyModelAgent?: string) =>
   chatLines(items, { asked, replyModelAgent }).map((l) => (l.kind === "segment" ? renderToStaticMarkup(<SegmentView seg={l.seg} live={false} mid="m" sid="s" expandFold={async () => {}} />) : "")).join("");
 
 describe("the reply's model label", () => {
+  it("compares only the dedicated supervision reply with its turn request", () => {
+    const helium = "gemini-helium-medium";
+    const review = { ...said(2, helium, "Review"), turn_model: helium };
+    const opts = { asked: ANSWERED, replyModelAgent: "agy" };
+    const quiet = { answered: helium, picked: helium };
+    expect(replyModels([user(1, "Review"), review], opts)).toEqual([quiet]);
+    expect(replyModels([user(1, "Review"), review, ...exchange(3, helium)], opts)).toEqual([
+      quiet, { answered: helium, picked: ANSWERED, off: true },
+    ]);
+    expect(replyModels([user(1, "Review"), { ...review, model: ANSWERED }], opts)).toEqual([
+      { answered: ANSWERED, picked: helium, off: true },
+    ]);
+    expect(replyModels([user(1, "Review"), review, ...exchange(3, ANSWERED)], opts)).toEqual([
+      quiet, { answered: ANSWERED, picked: ANSWERED },
+    ]);
+  });
+
   it("names the model that answered for people, quietly, its reported id on hover", () => {
     const html = renderToStaticMarkup(<ReplyModelLabel model={{ answered: ROUTED }} />);
     expect(html).toContain("Seed Serving Dev Test");

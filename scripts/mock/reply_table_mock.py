@@ -6,15 +6,17 @@ an iPhone the table does not fit as it is, so its long columns share the width a
 English. =wide: a table with too many columns to fit, which scrolls sideways to its last column. =long: an Agents chat
 on the MacBook ("批次进度") whose answer is long enough to be drawn in parts, its 20-row table ending the first part.
 =late: that chat answered with the table late in a long answer, on screen at its end. =ask: that chat with the question
-only, for a preset to answer. /mock/say?preset=reply_table (reply_table_en, reply_table_long, reply_table_late,
+only, for a preset to answer. =code: Persona's conversation ends with a three-column table whose middle column is mostly
+inline code and whose last is long Chinese, as a phone report showed it cut at the right (#39801); the preset
+reply_table_code has the same table in a quote and in a list too. /mock/say?preset=reply_table (reply_table_en, reply_table_long, reply_table_late,
 reply_table_wide) streams a reply into the open conversation, as a reply arrives. Made-up content.
 """
 import os
 
 MODE = os.environ.get("MOCK_REPLY_TABLE", "")
-HELP = ("MOCK_REPLY_TABLE=1|en|wide|long|late|ask  Persona's conversation ends with a long reply with a four-column table in its "
-        "middle whose cells wrap on a phone (wide: one that scrolls; long, late: an Agents chat whose answer is drawn in parts); "
-        "/mock/say?preset=reply_table streams it (#21184)")
+HELP = ("MOCK_REPLY_TABLE=1|en|wide|long|late|ask|code  Persona's conversation ends with a long reply with a four-column table in its "
+        "middle whose cells wrap on a phone (wide: one that scrolls; long, late: an Agents chat whose answer is drawn in parts; "
+        "code: a three-column table with inline code, as reported, #39801); /mock/say?preset=reply_table streams it (#21184)")
 
 QUESTION_ZH = "剩下的几批要跑多久？"
 REPLY_ZH = """按现在的速度，剩下 9 批预计**明天下午 1–3 点**全部跑完，也就是再过 13–15 小时。前提是校对环节顺利；如果校对排队，会拖到明天晚上。
@@ -135,7 +137,21 @@ REPLY_LATE = ("\n\n".join("第 %d 段说明：这一批的生成速度比上一�
               "| 批次 | 并发 | 已生成 | 生成还要 |\n| --- | --- | --- | --- |\n" + LONG_ROWS + "\n\n"
               "### 校对决定完工时间\n\n一批要等全部段落生成完才开始校对。\n\n要我现在改吗？")
 
-PRESETS = {"reply_table": REPLY_ZH, "reply_table_long": REPLY_LONG, "reply_table_late": REPLY_LATE, "reply_table_en": REPLY_EN, "reply_table_wide": REPLY_WIDE}
+# A middle column of inline code (drawn monospaced) and a last one of long Chinese: the table a phone showed cut at the
+# right (#39801), in made-up words. Alone, in a quote and in a list, so each container's width is drawn.
+QUESTION_CODE = "照片同步那三个问题，各是什么情况？"
+CODE_ROWS = """| 问题 | 看到的现象 | 可能的原因 |
+| --- | --- | --- |
+| ① 上传队列积压 | `upload_queue.pending` 与相册里的新照片数对不上：开着省电模式时多出 +120 ~ +340 张，关掉后反而少 -15 ~ -40 张 | 后台刷新被系统推迟，队列按旧的快照计数，等前台再打开时才一次性补上，所以看起来先多后少。 |
+| ② 重试间隔恒为 0 | 每次失败后 `retry_after_ms` 都是 `0`，且 `backoff.level` 一直停在 `1` | 服务端没有返回建议的等待时间，客户端就按最短间隔立刻重试，在弱网下连续失败。 |
+| ③ 缩略图先于原图 | 原图要等 `full_res.ready` 变成 `true` 之后才下载，中间最长隔了 18 分钟 | **缩略图**走单独的通道，优先级更高；原图排在大文件队列里。 |"""
+REPLY_CODE = ("三个问题如下：\n\n" + CODE_ROWS + "\n\n引用里的同一张表：\n\n" + "\n".join("> " + l for l in CODE_ROWS.split("\n"))
+              + "\n\n- 列表里的同一张表：\n\n" + "\n".join("  " + l for l in CODE_ROWS.split("\n")) + "\n\n要我先改重试间隔吗？")
+
+# The table alone in the reply, as the report showed it.
+REPLY_CODE_PLAIN = "三个问题如下：\n\n" + CODE_ROWS + "\n\n要我先改重试间隔吗？"
+
+PRESETS = {"reply_table": REPLY_ZH, "reply_table_code": REPLY_CODE, "reply_table_long": REPLY_LONG, "reply_table_late": REPLY_LATE, "reply_table_en": REPLY_EN, "reply_table_wide": REPLY_WIDE}
 
 
 def register(d):
@@ -154,5 +170,6 @@ def register(d):
         hub.SESSIONS.append(hub.sess("macbook", LONG_SESSION, "批次进度", "/Users/me/code/weather", "done", "unread", "weather", 1,
                                      "reply-table", 23, 5, "要我现在改吗？"))
         return
-    question, reply = {"en": (QUESTION_EN, REPLY_EN), "wide": (QUESTION_WIDE, REPLY_WIDE)}.get(MODE, (QUESTION_ZH, REPLY_ZH))
+    question, reply = {"en": (QUESTION_EN, REPLY_EN), "wide": (QUESTION_WIDE, REPLY_WIDE),
+                       "code": (QUESTION_CODE, REPLY_CODE_PLAIN)}.get(MODE, (QUESTION_ZH, REPLY_ZH))
     hub.ITEMS[hub.ASK1] = hub.ITEMS[hub.ASK1] + [hub.it("user", "text", 2, text=question), hub.it("assistant", "text", 1, text=reply)]

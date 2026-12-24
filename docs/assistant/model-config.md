@@ -1079,7 +1079,9 @@ model is chosen and scanned by a name for people; the name a gateway or runtime 
   (`Item.model`); a click or tap shows the name exactly as reported, with a copy button. On the web a reply with a
   cost card names it there instead, with the id and its copy button (#28697). When that model is not the one
   picked for the reply (`Same` is false: a fallback, a gateway re-route, a swap) the reply says so plainly in the
-  warning colour, "Answered by X (you picked Y)". Which model was picked for a reply is known after a switch (its
+  warning colour, "Answered by X (you picked Y)". A dedicated supervision request travels with its input source and
+  is projected as `turn_model` on that turn's assistant items. It takes precedence for that reply alone. Without it,
+  the pick is known after a switch (its
   notice) and, for the replies since the model last changed, from `requested_model` (never `model_pick`, the next
   message's); before a change nothing explains, nothing is compared. `Same` compares what the two name, never their
   text: in any case and with any separators, by id or by the name an id reads as ("seed Lite" and `seed-lite`, "Opus

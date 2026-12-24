@@ -35,9 +35,7 @@ func billingChars(s string) int {
 // synthesize calls POST <endpoint> requesting 24 kHz mono PCM16LE and streams
 // audio chunks to onPCM as they arrive.
 func synthesize(ctx context.Context, client *http.Client, endpoint, key, voice, text string, onPCM func(rate int, pcm []byte) error) error {
-	if client == nil {
-		client = &http.Client{}
-	}
+	client = guardRedirects(client)
 	if n := billingChars(text); n > maxTTSBillingChars {
 		return &failure{service: serviceTTS, kind: failFailed, msg: fmt.Sprintf("text is %d billing characters, over the %d limit", n, maxTTSBillingChars)}
 	}

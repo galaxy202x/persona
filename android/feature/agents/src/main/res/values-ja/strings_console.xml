@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_console_running">実行中</string>
+    <string name="agents_console_external">外部</string>
+    <string name="agents_console_external_empty_title">外部会話はありません</string>
+    <string name="agents_console_external_empty_hint">外部および非ターミナルの Agent 会話がここに表示されます。</string>
+</resources>

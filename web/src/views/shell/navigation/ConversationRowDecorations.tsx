@@ -62,6 +62,26 @@ export function renderConversationRowDecorations({ rowDisplay, isDirection, todo
   );
 }
 
+// Conversation rows place the direction mark inline after the title (#40373), so their trailing cluster
+// needs only the todo tag; non-conversation rows keep rendering the full set below.
+export function renderConversationTodoTag({ rowDisplay, todo, className }: {
+  rowDisplay: SidebarRowDisplayPrefs;
+  todo?: Session["todo"];
+  className?: string;
+}) {
+  if (!rowDisplay.todoTag || !todo) return null;
+  return (
+    <span
+      data-ui-placement={NAV_CONVERSATION_ROW_TODO_TAG}
+      className={cx(CONVERSATION_TODO_TAG_CLASS, className)}
+      title={t("sidebar.todo_tag", { title: todo.title })}
+      aria-label={t("sidebar.todo_tag", { title: todo.title })}
+    >
+      <Icon name="todo" size={10} stroke={2} />
+    </span>
+  );
+}
+
 export function conversationMachineProps(session: Session, computer: string, className?: string) {
   return {
     "data-execution-machine": session.execution_machine_id,

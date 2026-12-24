@@ -131,6 +131,7 @@ internal fun SettingsHomePage(
         ),
     )
     val capabilitiesSearchRows = listOfNotNull(
+        pageEntry(SettingsPage.Templates, R.string.settings_templates_title, PersonaIcons.options, R.string.settings_templates_entry_subtitle, R.string.settings_templates_search_aliases),
         pageEntry(SettingsPage.Providers, R.string.settings_providers_title, PersonaIcons.model),
         pageEntry(SettingsPage.ClaudeCode, R.string.settings_row_claude, PersonaIcons.agents, R.string.settings_row_claude_subtitle),
         pageEntry(SettingsPage.Codex, R.string.settings_row_codex, PersonaIcons.agents, R.string.settings_row_codex_subtitle),
@@ -176,6 +177,7 @@ internal fun SettingsHomePage(
         pageEntry(SettingsPage.PhoneData, R.string.settings_phone_data_title, PersonaIcons.phone, R.string.settings_row_phone_subtitle),
     )
 
+    val shortSettings = LocalNativeTemplateStore.current?.state?.collectAsState()?.value?.shortSettings == true
     val sections = listOf(
         SettingsHomeSection(SettingsHomeGroup.Preferences, preferencesHomeRows, preferencesSearchRows),
         SettingsHomeSection(SettingsHomeGroup.Intelligence, intelligenceHomeRows, intelligenceSearchRows),
@@ -183,7 +185,36 @@ internal fun SettingsHomePage(
         SettingsHomeSection(SettingsHomeGroup.System, systemHomeRows, systemSearchRows),
     )
     val searching = query.isNotBlank()
-    val visibleSections = sections.mapNotNull { section ->
+    val visibleSections = if (!searching && shortSettings) {
+        val shortRows = listOf(
+            pageEntry(SettingsPage.General, R.string.settings_home_general, PersonaIcons.settings, R.string.settings_home_general_detail, R.string.settings_search_general_aliases, updateValue),
+            pageEntry(SettingsPage.Appearance, R.string.settings_style_title, PersonaIcons.lightMode, aliases = R.string.settings_search_appearance_aliases, value = PersonaTheme.style.label),
+            pageEntry(SettingsPage.AgentSettings, R.string.settings_home_agents, PersonaIcons.agents, R.string.settings_home_agents_detail, R.string.settings_search_agents_aliases),
+            pageEntry(
+                SettingsPage.Templates,
+                R.string.settings_templates_title,
+                PersonaIcons.options,
+                R.string.settings_templates_entry_subtitle,
+                R.string.settings_templates_search_aliases,
+                value = LocalNativeTemplateStore.current?.templateName?.takeIf(String::isNotBlank),
+            ),
+            pageEntry(
+                SettingsPage.Diagnostics,
+                R.string.settings_home_connection,
+                PersonaIcons.link,
+                R.string.settings_home_connection_detail,
+                R.string.settings_search_connection_aliases,
+                if (services.demo) stringResource(R.string.settings_demo_mode) else connection.label(),
+            ),
+            pageEntry(
+                SettingsPage.Advanced,
+                R.string.settings_templates_more_settings,
+                PersonaIcons.options,
+                R.string.settings_templates_more_settings_detail,
+            ),
+        )
+        listOf(SettingsHomeGroup.Preferences to shortRows)
+    } else sections.mapNotNull { section ->
         val groupLabel = resources.getString(section.group.titleRes)
         val rows = if (!searching) section.homeRows else (section.homeRows + section.searchOnlyRows).filter { entry ->
             val former = (entry.key as? SettingsPageRoute)?.page?.let { page -> settingsFormerEntryAliases(resources, page) }.orEmpty()

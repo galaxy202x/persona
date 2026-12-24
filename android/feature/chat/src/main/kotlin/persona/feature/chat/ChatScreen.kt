@@ -2109,7 +2109,8 @@ private fun ChatPageActiveFooter(
             )
         }
     }
-    if (assistantChat) ctx.taskHost?.let { host ->
+    val plainMainChat = LocalNativeTemplateStore.current?.state?.collectAsStateWithLifecycle()?.value?.plainMainChat == true
+    if (assistantChat && !plainMainChat) ctx.taskHost?.let { host ->
         val managerChoice = ctx.pageSources.managerChoice.value
         val owner = session?.manager ?: managerChoice.shown
         val allRequests = ctx.pageSources.allRequests.value
@@ -2152,7 +2153,7 @@ private fun ChatPageActiveFooter(
         )
         TaskRouteChip(host)
     }
-    if (assistantChat && ctx.taskHost == null) ToDecideEntry(decisionIds, decisionState, showingDecision, showDecisions)
+    if (assistantChat && (ctx.taskHost == null || plainMainChat)) ToDecideEntry(decisionIds, decisionState, showingDecision, showDecisions)
     val claudeCommands = session?.canTypeClaudeCommands == true
     if (renderStyle == ChatRenderStyle.Assistant && SlashCommand.mainSuggestions(
             composer.value.text,

@@ -1,10 +1,11 @@
 // Settings v2 polished General page (#23352):
-// Consolidates General into 4 high-cohesion titled cards with 1:1 SSOT right-rail TOC alignment,
+// Consolidates General into 5 high-cohesion titled cards with 1:1 SSOT right-rail TOC alignment,
 // unified 13.5px dark headings, inline single-line compact hints, and zero outer footers or cross-domain clutter:
 // 1. Language (UI + assistant/hub reply language)
 // 2. Translation (auto-translate, model, reply display, target language, mail & Lark chats in one card)
 // 3. Start & Main Chat (start page, reply animation, starred messages, Needs you auto-open, return position)
-// 4. About Persona (desktop app local options when available, source code, Developing Persona diagnostics)
+// 4. Templates (named configuration sets applied in one step with preview, shareable by link)
+// 5. About Persona (desktop app local options when available, source code, Developing Persona diagnostics)
 import { useEffect, useMemo, useState } from "react";
 import { t } from "../../i18n";
 import { errorText, getToken } from "../../lib/api";
@@ -51,6 +52,7 @@ import {
   Switch,
 } from "../settings/SettingsParts";
 import { chooseStartPage } from "../settings/StartPage";
+import { TemplatesGroup } from "../settings/Templates";
 
 export function GeneralPage({ onModel }: { onModel: () => void }) {
   return (
@@ -63,6 +65,8 @@ export function GeneralPage({ onModel }: { onModel: () => void }) {
       <TranslationCard onModel={onModel} />
 
       <StartAndChatCard />
+
+      <TemplatesGroup collapsible />
 
       <AboutPersonaCard />
     </>

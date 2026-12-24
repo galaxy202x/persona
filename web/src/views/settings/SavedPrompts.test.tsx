@@ -52,6 +52,7 @@ import { api } from "../../lib/api";
 import { chooseManager, resetManagerChoice } from "../../lib/manager-choice";
 import { reloadSavedPrompts, resetSavedPrompts } from "../../lib/saved-prompts";
 import { toast } from "../../ui/atoms";
+import { SETTINGS_TOC_REVEAL_EVENT } from "./SettingsToc";
 import { SavedPrompts } from "./SavedPrompts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -119,6 +120,66 @@ describe("an empty page", () => {
     expect(toast).toHaveBeenCalledWith(t("chat-savedprompts.saved", { name: "review" }), "ok");
     expect(rows()).toEqual(["review"]);
     expect(document.querySelector("[data-saved-prompt]")?.textContent).toContain("Review this diff.");
+  });
+});
+
+describe("the saved-prompts fold", () => {
+  const group = () => document.querySelector<HTMLElement>('[data-settings-group="saved-prompts"]')!;
+  const toggle = () => group()?.querySelector<HTMLButtonElement>("[data-group-title] button[aria-expanded]");
+  const expanded = () => toggle()?.getAttribute("aria-expanded") === "true";
+
+  it("is folded by default for a newcomer with no templates", async () => {
+    await open();
+    expect(toggle()).not.toBeNull();
+    expect(expanded()).toBe(false);
+    // The empty-state copy stays mounted for assistive tech and the search index.
+    expect(byTestId("saved-prompts-empty")).not.toBeNull();
+  });
+
+  it("is open by default once templates exist", async () => {
+    hub.prompts = [{ id: "sp1", name: "review", text: "Review." }];
+    await open();
+    expect(expanded()).toBe(true);
+    expect(rows()).toEqual(["review"]);
+  });
+
+  it("reveals when the first load fails", async () => {
+    const orig = vi.mocked(api).getMockImplementation()!;
+    vi.mocked(api).mockImplementation(async () => { throw new Error("network down"); });
+    try {
+      await open();
+      expect(expanded()).toBe(true);
+      expect(host.textContent).toContain("network down");
+    } finally {
+      vi.mocked(api).mockImplementation(orig);
+    }
+  });
+
+  it("toggles open and closed by hand", async () => {
+    await open();
+    expect(expanded()).toBe(false);
+    await click(toggle());
+    expect(expanded()).toBe(true);
+    await click(toggle());
+    expect(expanded()).toBe(false);
+  });
+
+  it("opens on the settings TOC/search reveal event", async () => {
+    await open();
+    expect(expanded()).toBe(false);
+    act(() => group().dispatchEvent(new Event(SETTINGS_TOC_REVEAL_EVENT)));
+    await flush();
+    expect(expanded()).toBe(true);
+  });
+
+  it("opens on the #saved-prompts deep link", async () => {
+    window.location.hash = "saved-prompts";
+    try {
+      await open();
+      expect(expanded()).toBe(true);
+    } finally {
+      window.location.hash = "";
+    }
   });
 });
 

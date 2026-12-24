@@ -180,8 +180,17 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 	}
 	a.hubURL, a.token = strings.TrimRight(in.Hub.URL, "/"), in.Hub.Token
 	a.hub, a.fleet = hub, nil
+	// One pacer for both background loops: an L2 wait seen by one holds the other, and both read the hub's grade
+	// through the typed Hub.HostPressure (fail-open to L0 on a hub without host.pressure).
+	var ph PressureHub
+	if hub != nil {
+		ph = hub
+	}
+	pacer := newHostPacer(ph)
+	a.vec.setPacer(pacer)
 	if hub != nil {
 		a.fleet = newFleet(rpcNodes{hub: hub}, &hubClient{base: a.hubURL, token: a.token, client: &http.Client{Timeout: 10 * time.Second}}, db.dir, cfg.Machines)
+		a.fleet.pacer = pacer
 	}
 	a.stop = make(chan struct{})
 	go watch(a.store, hub, a.stop)

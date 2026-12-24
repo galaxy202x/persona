@@ -931,18 +931,6 @@
   color: var(--ink-3);
 }
 
-/* Align HerdrSessions disclosure trigger inside consolidated card. */
-[data-settings-v2] .sv2-herdr-card > #settings-herdr-sessions > button {
-  padding: 0.625rem 1rem;
-  font-size: var(--text-meta);
-  font-weight: 500;
-  color: var(--ink);
-}
-
-[data-settings-v2] .sv2-herdr-card > #settings-herdr-sessions > button:hover {
-  background: var(--hover);
-}
-
 /* Prevent horizontal overflow on 390px narrow screens inside nested AgentSettings controls. */
 @media (width < 40rem) {
   [data-settings-v2] .sv2-agents-page [data-settings-group="agent-preferences"] [data-row]:has([role="radiogroup"]) {

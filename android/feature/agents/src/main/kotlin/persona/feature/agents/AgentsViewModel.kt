@@ -197,6 +197,14 @@ internal class AgentsViewModel(
     private val groupFilter = MutableStateFlow<GroupFilter?>(null)
     /** The current assistant the list is of (docs/assistant/managers.md "Clients"); null until the page says: every manager's. */
     private val assistant = MutableStateFlow<persona.core.contracts.api.CurrentAssistant?>(null)
+    /** Native Agent console segment (null when the default Agents shell is active, #40371). */
+    private val consoleModeFlow = MutableStateFlow<AgentConsoleAgentsMode?>(null)
+    val consoleMode: StateFlow<AgentConsoleAgentsMode?> = consoleModeFlow.asStateFlow()
+    fun setConsoleMode(mode: AgentConsoleAgentsMode?) {
+        if (consoleModeFlow.value == mode) return
+        previous = null
+        consoleModeFlow.value = mode
+    }
     /**
      * Lists [value]'s agents and computers: the sessions and computers stamped with it, the cards that go with them.
      * Another assistant lets go of a computer filter on one that is not its own (else the list would be empty, with
@@ -362,10 +370,11 @@ internal class AgentsViewModel(
         combine(settings, groupFilter, assistant, visibleChat, heldChat.combine(finishedChat, ::HeldChats)) { settings, group, assistant, visible, held -> HeldInputs(settings, group, assistant, visible, held) }
             .combine(workspaceCatalog.listed) { inputs, workspaces -> ListInputs(inputs.settings, inputs.group, inputs.assistant, inputs.visible, inputs.held, workspaces) }
             .combine(seenVisit.combine(includeHidden, ::Pair), ::Pair),
-        combine(operationState, todosFlow.combine(directionsFlow, ::Pair), todosSupportedFlow, ::Triple)) { hubSessions, hubMachines, (localPrefs, pagination), (inputs, visitAndHidden), (ops, todosAndTree, todosSupported) ->
+        combine(operationState, todosFlow.combine(directionsFlow, ::Pair), todosSupportedFlow.combine(consoleModeFlow, ::Pair), ::Triple)) { hubSessions, hubMachines, (localPrefs, pagination), (inputs, visitAndHidden), (ops, todosAndTree, todosAndConsole) ->
         val (settings, group, assistant, visible, held, workspaces) = inputs
         val (visit, showHidden) = visitAndHidden
         val (todos, directions) = todosAndTree
+        val (todosSupported, activeConsoleMode) = todosAndConsole
         val now = Instant.now()
         // Directory-hidden sessions stay excluded until "Include hidden sessions" is toggled on (#26541).
         val directoryScoped = if (showHidden) hubSessions else hubSessions.filterNot { it.hiddenByDirectory }
@@ -376,8 +385,17 @@ internal class AgentsViewModel(
         val everyMachine = if (assistant == null) hubMachines else hubMachines.filter { assistant.ownsOn(it.id, it.manager) }
         val source = if (group == null) everySession else everySession.filter { group.admits(it.machineId) }
         val machines = if (group == null) everyMachine else everyMachine.filter { group.admits(it.id) }
-        val sessions = ops.project(source)
-        val grouping = resolvedGrouping(settings.pendingGrouping ?: localPrefs.grouping, todosSupported)
+        val projectedSource = ops.project(source)
+        val sessions = if (activeConsoleMode != null) {
+            filterAgentConsoleSessions(projectedSource, machines, activeConsoleMode)
+        } else {
+            projectedSource
+        }
+        val grouping = if (activeConsoleMode == AgentConsoleAgentsMode.Running) {
+            AgentGrouping.Machine
+        } else {
+            resolvedGrouping(settings.pendingGrouping ?: localPrefs.grouping, todosSupported)
+        }
         val visitScope = SeenVisitScope(group, assistant?.group, assistant?.id, settings.machineFilter, settings.quick, localPrefs.range)
         val keepSeen = localPrefs.seenRows == AgentSeenRows.Stay
         val currentVisit = visit.takeIf { keepSeen && it.scope == visitScope }
@@ -416,7 +434,7 @@ internal class AgentsViewModel(
             requested.copy(quick = AgentQuickFilter.All, kept = emptySet())
         } else requested
         val context = listOf(prefs.range, effective.grouping, effective.sort, hidden, hideAgentHubs, effective.revealAgentIntroducedUnread, effective.quick, effective.query, effective.machineFilter,
-            prefs.pins, todos, directions, effective.workspaces, effective.spaceOrder, showHidden)
+            prefs.pins, todos, directions, effective.workspaces, effective.spaceOrder, showHidden, activeConsoleMode)
         if (context != previousContext) previous = null
         previousContext = context
         val effectiveScope = visitScope.copy(quick = effective.quick)

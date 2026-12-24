@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
@@ -221,6 +222,28 @@ func ValidFindingDropIDs(ids []string) bool {
 func FindingDropNames(question string) (string, bool) {
 	ids, ok := FindingDropIDs(question)
 	return strings.Join(ids, ", "), ok
+}
+
+func FindingDropScope(options []assistantwire.TodoDecisionOption) []string {
+	var scope []string
+	for _, option := range options {
+		scope = append(scope, option.DropsFindings...)
+	}
+	return scope
+}
+
+func FindingNotice(lang i18n.Lang, question string, options []assistantwire.TodoDecisionOption, row db.TodoDecisionRow, grantedDrop bool) string {
+	key := "assistant-reports.finding_drop_to_supervisor"
+	ids := row.DropsFindings
+	if !grantedDrop {
+		key = "assistant-reports.finding_keep_to_supervisor"
+		ids = FindingDropScope(options)
+	}
+	finding, _ := FindingDropNames(question)
+	if len(ids) > 0 {
+		finding = strings.Join(ids, ", ")
+	}
+	return i18n.T(lang, key, i18n.Args{"finding": finding, "decision": row.ID, "option": textfmt.Clip(textfmt.OneLine(row.Choice), 120)})
 }
 
 // OwnerFindingDrop reports whether d is decision dropID, still in force, in which a verified
@@ -464,6 +487,53 @@ func OwnerAbandonedDecisionActive(d db.TodoDecisionRow, rows []db.TodoDecisionRo
 func DeletedOwnerAbandonmentValid(d db.TodoDecisionRow, deletedDecisionID string, reportedAt time.Time) bool {
 	return deletedDecisionID != "" && d.ID == deletedDecisionID && d.SupersededBy == "" &&
 		strings.TrimSpace(d.Choice) != "" && !d.CreatedAt.Before(reportedAt.Truncate(time.Microsecond))
+}
+
+// UpdateDeletedOwnerAbandonment updates (*deleted)[childID] in place for one source finding
+// before deleting a cancelled follow-up (mark=true) or rolling back that marker (mark=false).
+// Findings already covered without abandonment skip cleanly unless a recorded abandonment is
+// present; findings relying on abandonment fail closed on read errors or inactive decisions.
+func UpdateDeletedOwnerAbandonment(
+	deleted *map[string]string,
+	childID string,
+	mark bool,
+	d db.TodoDecisionRow,
+	reportedAt time.Time,
+	reopenedAt *time.Time,
+	covered bool,
+	loadDecisions func() ([]db.TodoDecisionRow, error),
+) (bool, error) {
+	if !mark {
+		if _, ok := (*deleted)[childID]; !ok {
+			return false, nil
+		}
+		delete(*deleted, childID)
+		return true, nil
+	}
+	if covered && d.ID == "" {
+		return false, nil
+	}
+	if d.ID == "" {
+		return false, errors.New("missing recorded owner abandonment for follow-up")
+	}
+	rows, err := loadDecisions()
+	if err != nil {
+		return false, err
+	}
+	if !OwnerAbandonedDecisionActive(d, rows, reportedAt, reopenedAt) {
+		if covered {
+			return false, nil
+		}
+		return false, errors.New("owner abandonment is no longer active for follow-up")
+	}
+	if (*deleted)[childID] == d.ID {
+		return false, nil
+	}
+	if *deleted == nil {
+		*deleted = map[string]string{}
+	}
+	(*deleted)[childID] = d.ID
+	return true, nil
 }
 
 // FindOwnerCancellationDecision selects decision id from rows when it is a current,

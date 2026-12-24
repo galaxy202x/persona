@@ -91,6 +91,9 @@ export function CapabilitiesBudgetBar({
   const nearBudget = !overBudget && ratio >= 0.85;
   const projection = aggregate ? undefined : usage?.budget_projection;
   const totals = usage?.totals;
+  // Healthy and default the byte wall stays folded behind the percentage badge; any state that needs attention, a
+  // non-default override, or an external search/anchor request opens it (Group also reveals on hash/TOC events).
+  const revealBudget = overBudget || nearBudget || Boolean(error) || overrideCount > 0;
 
   const handleConfirmReset = async () => {
     await onResetAll();
@@ -101,6 +104,8 @@ export function CapabilitiesBudgetBar({
     <Group
       anchor="context-budget"
       tocTitle={t("settings-v2.cap_budget_toc")}
+      collapsible
+      reveal={revealBudget}
       title={
         <span className="flex items-center gap-2">
           {t("settings-v2.cap_budget_title")}

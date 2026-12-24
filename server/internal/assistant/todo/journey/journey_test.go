@@ -751,3 +751,29 @@ func assertStoryEvidence(t *testing.T, story *assistantwire.TodoStory) {
 		}
 	}
 }
+
+func TestBuildStoryCannotConclusionPendingDecision(t *testing.T) {
+	cannot := PendingDecision(assistantwire.TodoDecisionAsk{Outcome: "cannot", AskedAt: t2, Verdict: "Could not deliver",
+		Summary: "The upstream service is unavailable"})
+	if cannot == nil || cannot.AskID != assistantwire.TodoAskID("todo:decision@"+t2.Format(time.RFC3339Nano)) {
+		t.Fatalf("cannot conclusion ask was dropped: %+v", cannot)
+	}
+	in := Input{Now: t3, Todo: Todo{ID: "cannot-task", Title: "Cannot task", CreatedAt: t0, UpdatedAt: t2},
+		PendingDecision: cannot, PendingDecisionKnown: true, AskWaiting: true, AskAskedAt: t2}
+	story := Build(in).Story
+	if story == nil || !story.PendingDecisionKnown || story.PendingDecision == nil || story.PendingDecision.Ask.Outcome != "cannot" {
+		t.Fatalf("open cannot conclusion lost its pending decision: %+v", story)
+	}
+	if story.NextAction.Action != assistantwire.TodoJourneyActionAnswerDecision ||
+		story.LatestChange == nil || story.LatestChange.Code != assistantwire.TodoJourneyEventDecisionAsked ||
+		story.LatestChange.Verification != assistantwire.TodoStoryVerificationRecorded {
+		t.Fatalf("cannot conclusion next action or latest change = %+v / %+v", story.NextAction, story.LatestChange)
+	}
+	assertStoryEvidence(t, story)
+	closed := in
+	closed.Todo.DoneAt = t3
+	closedStory := Build(closed).Story
+	if closedStory.PendingDecision != nil || closedStory.NextAction.Action != assistantwire.TodoJourneyActionClosed {
+		t.Fatalf("closed task exposed a cannot conclusion: %+v", closedStory)
+	}
+}

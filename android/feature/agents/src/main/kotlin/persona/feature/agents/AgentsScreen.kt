@@ -172,6 +172,8 @@ internal fun AgentsScreen(
     }, listOf(group?.namespace, assistant.id, assistant.group, latestPage.settings, latestPage.preferences, PersonaTheme.style,
         window.screenWidthDp, window.screenHeightDp), listState, onProgrammaticScroll = listTapMotion::onProgrammaticScroll)
     val page = feed.page
+    val (agentConsole, consoleSegmentState) = rememberAgentConsoleSegment(model)
+    var consoleSegment by consoleSegmentState
     LaunchedEffect(model, assistant) { model.show(assistant) }
     // The shell keeps the picked computer for the next launch: it follows the filter however that changes (a chip, or
     // let go by a switch of assistant or hub group).
@@ -508,6 +510,9 @@ internal fun AgentsScreen(
     val listContent: LazyListScope.() -> Unit = {
         val tapScope = ListTapLazyScope(this, listTapMotion, listState, page.tapEpoch)
         with(tapScope) {
+            if (agentConsole && sidebar == null) item("agent-console-mode") {
+                AgentConsoleModeBar(consoleSegment) { consoleSegment = it }
+            }
             if (sidebar == null && directory.shown(DirectorySearch)) item("search") {
                 val settings by model.listSettings.collectAsStateWithLifecycle()
                 androidx.compose.animation.AnimatedVisibility(directory.pinned(DirectorySearch) || !homeChrome || searchVisible || settings.query.isNotBlank()) {
@@ -694,31 +699,10 @@ internal fun AgentsScreen(
                 !(page.machines.isEmpty() && page.settings.machineFilter.isEmpty())
             val showArchivedSearch = sidebar == null && page.settings.query.isNotBlank() && archivedSearchHits.isNotEmpty()
             if (page.loaded && page.list.groups.isEmpty() && !showArchivedSearch) item("empty") {
-                // Three cases, as iOS: a search with no result (no New session, which read as if the agents were gone), no
-                // sessions at all, and a quick filter with nothing left (Show all).
-                when {
-                    // An offline assistant with nothing the hub still keeps of it (no agent, no computer): out of reach, not a first run;
-                    // with a computer online it can start a session now.
-                    assistant.offline != null && page.allCount == 0 && page.settings.query.isEmpty() &&
-                        page.machines.isEmpty() && page.settings.machineFilter.isEmpty() -> JAssistantOffline(assistant)
-                    page.allCount == 0 && page.settings.query.isNotEmpty() -> JEmptyState(
-                        stringResource(R.string.agents_empty_search_title, page.settings.query),
-                        stringResource(R.string.agents_empty_search_hint), icon = PhIcons.MagnifyingGlass)
-                    // No computer at all: no session can start anywhere, so the step is adding one (docs/assistant/onboarding.md 4.5).
-                    page.allCount == 0 && page.machines.isEmpty() && page.settings.machineFilter.isEmpty() -> JEmptyState(
-                        stringResource(R.string.agents_empty_no_computer_title), stringResource(R.string.agents_empty_no_computer_hint),
-                        icon = PhIcons.Desktop,
-                        action = { JButton(stringResource(ReadinessActionId.AddComputer.label), { navigator.navigate(persona.core.navigation.AddComputerRoute()) }) })
-                    firstRun -> JEmptyState(
-                        stringResource(if (page.settings.machineFilter.isEmpty()) R.string.agents_empty_first_title else R.string.agents_empty_machine_title),
-                        stringResource(R.string.agents_empty_first_hint), icon = PhIcons.Robot,
-                        action = if (directory.pinned(DirectoryNew)) ({ JButton(stringResource(R.string.agents_action_new_session), { newSession() }) }) else null)
-                    else -> JEmptyState(
-                        stringResource(R.string.agents_empty_filter_title, page.settings.quick.label),
-                        stringResource(if (page.settings.machineFilter.isEmpty()) R.string.agents_empty_filter_hint else R.string.agents_empty_filter_machine_hint),
-                        icon = PhIcons.CheckCircle,
-                        action = { JButton(stringResource(R.string.agents_empty_show_all), { model.filter(AgentQuickFilter.All) }, kind = JButtonKind.Secondary) })
-                }
+                AgentsEmptyStateContent(agentConsole, consoleSegment, assistant, page, firstRun, directory.pinned(DirectoryNew),
+                    onAddComputer = { navigator.navigate(persona.core.navigation.AddComputerRoute()) },
+                    onNewSession = { newSession() },
+                    onShowAll = { model.filter(AgentQuickFilter.All) })
             }
             if (starPrompt != null && starState != null && page.loaded && page.list.groups.isEmpty() && firstRun && showsStarPill(starState)) {
                 item("star-pill") { StarPill(onStar = { starPrompt.star(context) }, onHide = starPrompt::hidePill) }
@@ -1056,6 +1040,42 @@ internal fun AgentsScreen(
     OrcaWorktreeDialogs(worktrees)
     CloseSpaceHost(closeSpace)
     AgentRowShareSheetHost(shareController, page.preferences, names::get)
+}
+
+@Composable
+private fun AgentsEmptyStateContent(
+    agentConsole: Boolean,
+    consoleSegment: AgentConsoleAgentsMode,
+    assistant: persona.core.contracts.api.CurrentAssistant,
+    page: AgentsPageState,
+    firstRun: Boolean,
+    canCreateNew: Boolean,
+    onAddComputer: () -> Unit,
+    onNewSession: () -> Unit,
+    onShowAll: () -> Unit,
+) {
+    when {
+        agentConsole && consoleSegment == AgentConsoleAgentsMode.External && page.settings.query.isEmpty() ->
+            AgentConsoleExternalEmptyState()
+        assistant.offline != null && page.allCount == 0 && page.settings.query.isEmpty() &&
+            page.machines.isEmpty() && page.settings.machineFilter.isEmpty() -> JAssistantOffline(assistant)
+        page.allCount == 0 && page.settings.query.isNotEmpty() -> JEmptyState(
+            stringResource(R.string.agents_empty_search_title, page.settings.query),
+            stringResource(R.string.agents_empty_search_hint), icon = PhIcons.MagnifyingGlass)
+        page.allCount == 0 && page.machines.isEmpty() && page.settings.machineFilter.isEmpty() -> JEmptyState(
+            stringResource(R.string.agents_empty_no_computer_title), stringResource(R.string.agents_empty_no_computer_hint),
+            icon = PhIcons.Desktop,
+            action = { JButton(stringResource(ReadinessActionId.AddComputer.label), onAddComputer) })
+        firstRun -> JEmptyState(
+            stringResource(if (page.settings.machineFilter.isEmpty()) R.string.agents_empty_first_title else R.string.agents_empty_machine_title),
+            stringResource(R.string.agents_empty_first_hint), icon = PhIcons.Robot,
+            action = if (canCreateNew) ({ JButton(stringResource(R.string.agents_action_new_session), onNewSession) }) else null)
+        else -> JEmptyState(
+            stringResource(R.string.agents_empty_filter_title, page.settings.quick.label),
+            stringResource(if (page.settings.machineFilter.isEmpty()) R.string.agents_empty_filter_hint else R.string.agents_empty_filter_machine_hint),
+            icon = PhIcons.CheckCircle,
+            action = { JButton(stringResource(R.string.agents_empty_show_all), onShowAll, kind = JButtonKind.Secondary) })
+    }
 }
 
 @Stable

@@ -341,6 +341,41 @@ final class ConversationSidebarTests: XCTestCase {
                        ["arrow.triangle.turn.up.right.diamond", "arrow.triangle.turn.up.right.diamond"])
     }
 
+    @MainActor
+    func testSettingsScreenDefaultsConversationTreeOn() throws {
+        let profile = try loadBundledProfile()
+        let libraries = profile.libraries()
+        let document = try Document(data: profile.compile("settings", libraries: libraries).encoded())
+        let runtime = LoomRuntime(document: document, libraries: libraries, trust: .app)
+        XCTAssertEqual(fields(runtime.value(of: "settings"))["conversationTree"], .bool(true))
+    }
+
+    func testConversationTreeDefaultsCoerceLaunchArgumentsAndExplicitBooleans() throws {
+        let suite = "PersonaMacLoomTests.ConversationTree." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = ConversationSidebar.conversationTreeKey
+
+        // Unset key defaults to true.
+        XCTAssertTrue(ConversationSidebar.readConversationTreeEnabled(defaults: defaults))
+
+        // Explicit boolean false / true values persist cleanly.
+        defaults.set(false, forKey: key)
+        XCTAssertFalse(ConversationSidebar.readConversationTreeEnabled(defaults: defaults))
+        defaults.set(true, forKey: key)
+        XCTAssertTrue(ConversationSidebar.readConversationTreeEnabled(defaults: defaults))
+
+        // String-typed overrides (such as `-sidebar.conversationTree NO` in the argument domain) coerce via UserDefaults.bool(forKey:).
+        defaults.set("NO", forKey: key)
+        XCTAssertFalse(ConversationSidebar.readConversationTreeEnabled(defaults: defaults))
+        defaults.set("false", forKey: key)
+        XCTAssertFalse(ConversationSidebar.readConversationTreeEnabled(defaults: defaults))
+        defaults.set("0", forKey: key)
+        XCTAssertFalse(ConversationSidebar.readConversationTreeEnabled(defaults: defaults))
+        defaults.set("YES", forKey: key)
+        XCTAssertTrue(ConversationSidebar.readConversationTreeEnabled(defaults: defaults))
+    }
+
     private func value(_ json: String) throws -> Value { try ValueJSON.value(data: Data(json.utf8)) }
 
     private func fields(_ value: Value?) -> LoomRecord {

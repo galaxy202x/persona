@@ -16,9 +16,11 @@ import UIKit
 
     /// Submits the background catch-up (transcribe and upload while charging); replacing the pending request is cheap.
     /// Tests swap it out.
+    /// Not gated on the hub's live grant: a launch by WatchConnectivity to take a chunk comes before any hello, and a
+    /// chunk that arrived must keep its catch-up asked for; the run decides what may go (`RecordingDayCatchUp.catchUp`).
     static var requestCatchUp: () -> Void = {
         #if os(iOS)
-        if RecordingModule.allowance.offersWrites { RecordingDayCatchUp.schedule() }
+        RecordingDayCatchUp.schedule()
         #endif
     }
 

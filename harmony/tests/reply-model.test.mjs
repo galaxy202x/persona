@@ -182,3 +182,10 @@ test('a stable row can change from a switch to a mismatch and back without stale
   assert.deepEqual([switched,rerouted,ordinary].map(v=>[v.rows[1].id,v.labels[0].switched,v.labels[0].mismatch]),
     [['visible-u1',true,false],['visible-u1',false,true],['visible-u1',false,false]]);
 });
+
+test('a supervision request applies only to its reply even if the next answer uses the same model', () => {
+  const helium = 'gemini-helium-medium', neon = 'gemini-4-neon-high';
+  const {labels} = render([ask(1), {...say(2, helium), turn_model: helium}, ask(3), say(4, helium)],
+    {agent: 'agy', requested_model: neon});
+  assert.deepEqual(labels.map(label => [label.picked, label.mismatch]), [[helium, false], [neon, true]]);
+});

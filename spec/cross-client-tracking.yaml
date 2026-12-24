@@ -2030,6 +2030,7 @@ items:
     client_changes:
       - Name models through the shared formatter checked against `spec/fixtures/model-names`; the composer button and lists name the model picked, never the gateway's echo.
       - Under each reply, name the model that answered; its exact reported id and a copy button one tap away; say plainly when it is not the model picked.
+      - Compare each reply with its own optional `turn_model` before using the session request or switch history. A dedicated supervision turn leaves the next message’s pick intact.
       - Draw a `model_switch` notice as "Switched to ..." on the next reply instead of a user message; keep the thinking effort across a switch where the model takes it.
     impact: People choose and read models by name, see which model actually answered, and never see a switch as a message they did not type.
     rollout: The new `model_switch` notice field is optional; older clients show it as a notice, and newer clients keep drawing an older hub's `/model` user message as before.
@@ -2051,7 +2052,7 @@ items:
         note: "The composer names the pick and each reply names the answering model, including switches and fallbacks (#26576, #31228). Node tests cover attribution. The emulator suite verified catalog discovery, handoff confirmation and refusal, then a successful pick. `ohosTest` against live `mock_hub.py` on the API 26 Mate 90 Pro emulator (#37339) passed 2/2 (`VISUAL_PASS`)."
     exit_bar: Every client passes the shared model-names fixture, names the picked model on its composer, labels each reply with the model that answered (loud when it differs from the pick), and draws a switch as a marker on the next reply.
     evidence:
-      issues: [26534, 26575, 26576, 31884, 31228, 37339]
+      issues: [26534, 26575, 26576, 31884, 31228, 37339, 40370]
       paths:
         - apple/Shared/ModelNames.swift
         - apple/Persona/Views/Chat/SessionModes.swift

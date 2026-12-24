@@ -127,6 +127,30 @@ function makeViewWithoutOverrides(overrides?: Partial<AdmissionView>): Admission
   return { ...view, settings: { ...view.settings, machines: {} } };
 }
 
+function makeViewWithoutAnyOverrides(overrides?: Partial<AdmissionView>): AdmissionView {
+  const view = makeViewWithoutOverrides(overrides);
+  return { ...view, settings: { revision: view.settings.revision } };
+}
+
+function globalGroup(): HTMLElement {
+  const group = host.querySelector<HTMLElement>('[data-settings-group="admission-global"]');
+  expect(group).not.toBeNull();
+  return group!;
+}
+
+function globalToggle(): HTMLButtonElement {
+  const toggle = globalGroup().querySelector<HTMLButtonElement>('[data-group-title] button[aria-expanded]');
+  expect(toggle).not.toBeNull();
+  return toggle!;
+}
+
+function expectGlobalOpen(open: boolean) {
+  expect(globalToggle().getAttribute("aria-expanded")).toBe(String(open));
+  const body = globalGroup().querySelector(".rounded-card");
+  expect(body).not.toBeNull();
+  expect(body!.closest("[inert]") !== null).toBe(!open);
+}
+
 function machineOverrideGroup(): HTMLElement {
   const group = host.querySelector<HTMLElement>('[data-settings-group="admission-per-machine"]');
   expect(group).not.toBeNull();
@@ -146,7 +170,7 @@ function expectMachineOverrideOpen(open: boolean) {
   expect(body!.closest("[inert]") !== null).toBe(!open);
 }
 
-async function settleMachineOverrideFold() {
+async function settleGroupFold() {
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 500));
   });
@@ -536,14 +560,24 @@ describe("Settings v2 AdmissionSettingsPage", () => {
     expect(host.querySelector('[data-settings-v2-page="automation-admission"]')?.getAttribute("data-admission-revision")).toBe("9");
   });
 
-  it("folds only per-computer overrides by default and supports a manual round trip", async () => {
-    await renderAdmissionDirect(makeViewWithoutOverrides());
+  it("folds clean global and per-computer overrides by default and supports manual round trips", async () => {
+    await renderAdmissionDirect(makeViewWithoutAnyOverrides());
 
+    expectGlobalOpen(false);
     expectMachineOverrideOpen(false);
     expect(host.querySelector('[data-settings-group="admission-machines"] [data-group-title] button')).toBeNull();
-    expect(host.querySelector('[data-settings-group="admission-global"] [data-group-title] button')).toBeNull();
+    expect(globalGroup().querySelector("[data-settings-group]")).toBeNull();
+    expect(globalGroup().querySelectorAll('[data-group-title] button[aria-expanded]')).toHaveLength(1);
     expect(machineOverrideGroup().querySelector("[data-settings-group]")).toBeNull();
     expect(machineOverrideGroup().querySelectorAll('[data-group-title] button[aria-expanded]')).toHaveLength(1);
+
+    await act(async () => globalToggle().click());
+    await flush();
+    expectGlobalOpen(true);
+    expect(host.querySelector('[data-admission-input="global-min-memory"]')!.closest("[inert]")).toBeNull();
+    await act(async () => globalToggle().click());
+    await settleGroupFold();
+    expectGlobalOpen(false);
 
     await act(async () => machineOverrideToggle().click());
     await flush();
@@ -554,8 +588,46 @@ describe("Settings v2 AdmissionSettingsPage", () => {
     expect(input.value).toBe("9");
 
     await act(async () => machineOverrideToggle().click());
-    await settleMachineOverrideFold();
+    await settleGroupFold();
     expectMachineOverrideOpen(false);
+  });
+
+  it("reveals saved global overrides and keeps an unsaved cleared draft open", async () => {
+    await renderAdmissionDirect(makeViewWithoutOverrides());
+    expectGlobalOpen(true);
+    expectMachineOverrideOpen(false);
+
+    const globalMemory = host.querySelector<HTMLInputElement>('[data-admission-input="global-min-memory"]')!;
+    const globalProcs = host.querySelector<HTMLInputElement>('[data-admission-input="global-max-procs"]')!;
+    await act(async () => {
+      setInputValue(globalMemory, "");
+      setInputValue(globalProcs, "");
+    });
+    await flush();
+    expect(globalMemory.value).toBe("");
+    expect(globalProcs.value).toBe("");
+    expectGlobalOpen(true);
+  });
+
+  it("reveals an unsaved global draft and a newly introduced global validation error", async () => {
+    await renderAdmissionDirect(makeViewWithoutAnyOverrides());
+    expectGlobalOpen(false);
+
+    const globalMemory = host.querySelector<HTMLInputElement>('[data-admission-input="global-min-memory"]')!;
+    await act(async () => setInputValue(globalMemory, "9"));
+    await flush();
+    expectGlobalOpen(true);
+
+    await act(async () => globalToggle().click());
+    await settleGroupFold();
+    expectGlobalOpen(false);
+
+    await act(async () => setInputValue(globalMemory, "0"));
+    await flush();
+    expectGlobalOpen(true);
+    const alert = globalGroup().querySelector('[data-admission-thresholds="global"] [role="alert"]')!;
+    expect(alert.textContent).toContain("must be greater than 0");
+    expect(alert.closest("[inert]")).toBeNull();
   });
 
   it("reveals saved machine overrides and a newly introduced machine validation error", async () => {
@@ -563,7 +635,7 @@ describe("Settings v2 AdmissionSettingsPage", () => {
     expectMachineOverrideOpen(true);
 
     await act(async () => machineOverrideToggle().click());
-    await settleMachineOverrideFold();
+    await settleGroupFold();
     expectMachineOverrideOpen(false);
 
     const machineMemory = host.querySelector<HTMLInputElement>('[data-admission-input="machine-laptop-min-memory"]')!;
@@ -585,7 +657,7 @@ describe("Settings v2 AdmissionSettingsPage", () => {
     expectMachineOverrideOpen(true);
 
     await act(async () => machineOverrideToggle().click());
-    await settleMachineOverrideFold();
+    await settleGroupFold();
     expectMachineOverrideOpen(false);
 
     const globalProcs = host.querySelector<HTMLInputElement>('[data-admission-input="global-max-procs"]')!;
@@ -601,7 +673,7 @@ describe("Settings v2 AdmissionSettingsPage", () => {
   it("reveals the selected machine and moves focus when a machine overview action jumps to overrides", async () => {
     await renderAdmissionDirect(makeView());
     await act(async () => machineOverrideToggle().click());
-    await settleMachineOverrideFold();
+    await settleGroupFold();
     expectMachineOverrideOpen(false);
 
     const scrollTarget = machineOverrideGroup().parentElement!;
@@ -618,6 +690,33 @@ describe("Settings v2 AdmissionSettingsPage", () => {
     expect(selectedTab.getAttribute("aria-selected")).toBe("true");
     expect(document.activeElement).toBe(selectedTab);
     expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
+  });
+
+  it("reveals global thresholds for a direct anchor link", async () => {
+    await renderAdmissionShell(
+      makeViewWithoutAnyOverrides(),
+      "/settings?tab=automation&sub=admission#admission-global",
+    );
+    expectGlobalOpen(true);
+    expect(host.querySelector('[data-admission-input="global-min-memory"]')!.closest("[inert]")).toBeNull();
+  });
+
+  it("reveals global thresholds from a Settings search result", async () => {
+    await renderAdmissionShell(makeViewWithoutAnyOverrides(), "/settings");
+    const search = host.querySelector<HTMLInputElement>("[data-settings-search-input]")!;
+    await act(async () => {
+      setInputValue(search, t("settings-admission.section_global"));
+    });
+    await flush();
+    const result = [...host.querySelectorAll<HTMLButtonElement>(".sv2-search-result")]
+      .find((button) => button.textContent?.includes(t("settings-admission.section_global")));
+    expect(result).not.toBeUndefined();
+
+    await act(async () => result!.click());
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+    expect(location.search + location.hash).toBe("?tab=automation&sub=admission#admission-global");
+    expectGlobalOpen(true);
   });
 
   it("reveals per-computer overrides for a direct anchor link", async () => {
@@ -666,7 +765,7 @@ describe("Settings v2 AdmissionSettingsPage", () => {
     expectMachineOverrideOpen(true);
 
     await act(async () => machineOverrideToggle().click());
-    await settleMachineOverrideFold();
+    await settleGroupFold();
     expectMachineOverrideOpen(false);
     const globalProcs = host.querySelector<HTMLInputElement>('[data-admission-input="global-max-procs"]')!;
     await act(async () => setInputValue(globalProcs, "6"));

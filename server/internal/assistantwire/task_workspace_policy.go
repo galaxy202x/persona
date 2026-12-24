@@ -93,7 +93,11 @@ func (w *TaskWorkspace) parseJSON(raw []byte) error {
 		w.Mode, w.Space, w.TargetSubpath = WorkspaceModeSpace, strings.TrimSpace(in.Space), strings.TrimSpace(in.TargetSubpath)
 		return nil
 	}
-	if in.Mode != "" {
+	if in.Mode == WorkspaceModeExisting {
+		if strings.TrimSpace(in.Existing) == "" || in.Space != "" || in.TargetSubpath != "" || in.None != nil || in.Scratch != nil || in.New != nil || in.Container != nil || in.Backend != nil {
+			return errors.New("workspace mode existing requires only an existing checkout and optional queue")
+		}
+	} else if in.Mode != "" {
 		return fmt.Errorf("unknown workspace mode %q", in.Mode)
 	}
 	if in.None != nil || in.Scratch != nil {

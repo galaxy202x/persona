@@ -43,7 +43,7 @@ export class ReplyModelHistory {
   }
 
   capture(items: readonly TranscriptItem[], rows: readonly TranscriptDisplayRow[], start: number, running: boolean, agent: string): void {
-    let anchor = '', work = '', answer = '', seq = -1, hasInput = false, hidden = false;
+    let anchor = '', work = '', answer = '', turnModel = '', seq = -1, hasInput = false, hidden = false;
     for (let i = start; i < rows.length; i++) {
       const row = rows[i];
       if (row.kind === 'input' || row.kind === 'image') {
@@ -65,6 +65,7 @@ export class ReplyModelHistory {
       if (item.role === 'assistant' && typeof item.model === 'string' && item.model.trim() &&
         (!answer || item.seq >= seq) && modelDisplayName(item.model)) {
         answer = item.model;
+        turnModel = item.turn_model || '';
         seq = item.seq;
       }
     }
@@ -84,7 +85,7 @@ export class ReplyModelHistory {
         this.run = [];
       }
       if (this.fallback && !sameModelId(this.fallback, answer)) this.fallback = '';
-      const source: ReplySource = { answered: answer, agent, picked: this.pick, switched, fallback: !!this.fallback,
+      const source: ReplySource = { answered: answer, agent, picked: turnModel || this.pick, switched, fallback: !!this.fallback,
         currentRun: false, last: false };
       this.sources.set(anchor || work, source);
       this.run.push(source);
@@ -102,7 +103,7 @@ export class ReplyModelHistory {
   finish(): void {
     if (!this.answered || !this.run.length || this.pending !== undefined) return;
     this.run[this.run.length - 1].last = true;
-    if (!this.marked) this.run.forEach((reply: ReplySource) => { reply.currentRun = true; });
+    if (!this.marked) this.run.forEach((reply: ReplySource) => { reply.currentRun = !reply.picked; });
   }
 }
 

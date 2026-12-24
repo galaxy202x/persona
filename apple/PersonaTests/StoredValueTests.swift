@@ -63,20 +63,24 @@ struct StoredValueTests {
         #expect(defaults.string(forKey: "test.mode") == "b")
     }
 
-    @Test func sidebarConversationTreeDefaultsOffAndPersistsLocally() {
+    @Test func sidebarConversationTreeDefaultsOnAndPersistsLocally() {
         let key = SidebarConversationTreePrefs.enabledKey
         let appearance = StoredValue(wrappedValue: SidebarConversationTreePrefs.enabledByDefault, key, store: defaults)
         let sidebar = StoredValue(wrappedValue: SidebarConversationTreePrefs.enabledByDefault, key, store: defaults)
         #expect(defaults.object(forKey: key) == nil)
-        #expect(!sidebar.wrappedValue)
-
-        appearance.wrappedValue = true
         #expect(sidebar.wrappedValue)
-        #expect(defaults.bool(forKey: key))
 
         appearance.wrappedValue = false
         #expect(!sidebar.wrappedValue)
-        #expect(!defaults.bool(forKey: key))
+        #expect(defaults.object(forKey: key) as? Bool == false)
+
+        // A fresh process reading the same defaults sees the explicit false instead of falling back to the default.
+        let reloaded = defaults.object(forKey: key) == nil ? SidebarConversationTreePrefs.enabledByDefault : defaults.bool(forKey: key)
+        #expect(!reloaded)
+
+        appearance.wrappedValue = true
+        #expect(sidebar.wrappedValue)
+        #expect(defaults.object(forKey: key) as? Bool == true)
     }
 
     /// A launch argument's value is a string in the argument domain (`-dev.compact YES`): read as `@AppStorage` reads

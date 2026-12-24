@@ -36,9 +36,7 @@ type sttAPIResponse struct {
 // endpoint as multipart file `audio.wav` and maps its plain text answer onto
 // the chunk's recording window.
 func transcribeWAV(ctx context.Context, client *http.Client, endpoint, key string, pcm []byte, chunkStart float64) (sttResult, error) {
-	if client == nil {
-		client = &http.Client{}
-	}
+	client = guardRedirects(client)
 	chunkDur := samplesToSec(int64(len(pcm) / 2))
 	if chunkDur > maxASRSeconds {
 		return sttResult{}, &failure{service: serviceASR, kind: failFailed, msg: fmt.Sprintf("audio exceeds %d seconds", maxASRSeconds)}

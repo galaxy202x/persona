@@ -175,5 +175,8 @@ func (c *Component) ApplyRelay(ctx context.Context, machine, sid, purpose string
 	if err != nil && def != nil {
 		def.ReleaseProbe()
 	}
+	if source, _ := params["message_source"].(*proto.MessageSource); err == nil && dedicated && source != nil {
+		source.TurnModel = paramString(params, "model")
+	}
 	return err
 }

@@ -150,7 +150,7 @@ async function searchAndPick(query: string, title: string) {
 }
 
 describe("Settings v2 GeneralPage", () => {
-  it("consolidates General into 4 titled cards with 1:1 right-rail TOC, zero footers, and zero cross-domain clutter", async () => {
+  it("consolidates General into 5 titled cards with 1:1 right-rail TOC, zero footers, and zero cross-domain clutter", async () => {
     history.replaceState(null, "", "/settings?tab=general");
     await act(async () => {
       root.render(
@@ -161,14 +161,14 @@ describe("Settings v2 GeneralPage", () => {
     });
     await flush();
 
-    // Exactly 4 top-level titled cards, zero untitled cards, zero outer footers.
+    // Exactly 5 top-level titled cards, zero untitled cards, zero outer footers.
     const groups = [...host.querySelectorAll<HTMLElement>("[data-group]")];
-    expect(groups).toHaveLength(4);
+    expect(groups).toHaveLength(5);
     const titles = groups.map((g) => g.querySelector("[data-group-title]")?.textContent?.trim());
-    expect(titles).toEqual(["Language", "Translation", "Start & Main Chat", "About Persona"]);
+    expect(titles).toEqual(["Language", "Translation", "Start & Main Chat", "Templates", "About Persona"]);
     expect(host.querySelectorAll("[data-group-footer]")).toHaveLength(0);
 
-    // SSOT right-rail TOC matches the 4 cards 1:1.
+    // SSOT right-rail TOC matches the 5 cards 1:1.
     const rail = host.querySelector('[data-settings-toc="rail"]');
     expect(rail).not.toBeNull();
     const tocItems = [...rail!.querySelectorAll("button")].map((b) => b.textContent?.trim());
@@ -205,7 +205,7 @@ describe("Settings v2 GeneralPage", () => {
     expect(language.querySelector("[aria-expanded]")).toBeNull();
     expect(language.querySelector("select")!.closest("[inert]")).toBeNull();
 
-    for (const anchor of ["settings-translation", "start-page", "about-persona"]) {
+    for (const anchor of ["settings-translation", "start-page", "templates", "about-persona"]) {
       const group = host.querySelector<HTMLElement>(`[data-settings-group="${anchor}"]`)!;
       const toggle = group.querySelector<HTMLButtonElement>('[data-group-title] button[aria-expanded]');
       expect(toggle, anchor).not.toBeNull();
@@ -356,8 +356,8 @@ describe("Settings v2 GeneralPage", () => {
     expect(autoSwitch.getAttribute("aria-checked")).toBe("true");
     expect(host.querySelector('[data-settings-row="translate-target"]')).not.toBeNull();
     expect(host.querySelector('[data-settings-row="translate-mail"]')).not.toBeNull();
-    // Still strictly 4 cards (zero fragmented sub-cards).
-    expect(host.querySelectorAll("[data-group]")).toHaveLength(4);
+    // Still strictly 5 cards (zero fragmented sub-cards).
+    expect(host.querySelectorAll("[data-group]")).toHaveLength(5);
 
     // Change target language and reply display mode.
     const targetSelect = host.querySelector<HTMLSelectElement>(
@@ -417,12 +417,40 @@ describe("Settings v2 GeneralPage", () => {
     });
     await flush();
 
-    // Still 4 titled cards — Desktop options lives cleanly inside About Persona.
-    expect(host.querySelectorAll("[data-group]")).toHaveLength(4);
+    // Still 5 titled cards — Desktop options lives cleanly inside About Persona.
+    expect(host.querySelectorAll("[data-group]")).toHaveLength(5);
     await revealGroup("about-persona");
     const desktopBtn = host.querySelector<HTMLButtonElement>('[data-settings-row="desktop-options"]')!;
     expect(desktopBtn).not.toBeNull();
     await act(async () => desktopBtn.click());
     expect(openLocalSettings).toHaveBeenCalledOnce();
+  });
+
+  it("opens a shared template link in preview mode without writing any setting automatically", async () => {
+    const encoded = btoa(JSON.stringify({
+      persona_template: 1,
+      id: "phone-console",
+      name: "Phone Console",
+      browser: { phone_nav: "tabs" },
+    })).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+    history.replaceState(null, "", `/settings?tab=general&template=${encoded}`);
+    await act(async () => {
+      root.render(
+        <Suspense fallback={null}>
+          <SettingsV2Shell onToggleSidebar={() => {}} />
+        </Suspense>,
+      );
+    });
+    await flush();
+
+    // Preview dialog opens with link notice, parameter is stripped, and phone_nav is untouched until Apply.
+    expect(location.search).toBe("?tab=general");
+    expect(localStorage.getItem("persona.phone-nav")).toBeNull();
+    const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog!.textContent).toContain("Phone Console");
+    expect(dialog!.textContent).toContain("This template came from a link");
+    expect(dialog!.querySelector("[data-template-items]")?.textContent).toContain("Phone navigation");
   });
 });

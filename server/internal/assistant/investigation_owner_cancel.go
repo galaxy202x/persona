@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,14 +13,15 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 )
 
+func listTodoDecisions(ctx context.Context, s *Service, id string) ([]db.TodoDecisionRow, error) {
+	return lifecycleapi.LiveDecisions(ctx, s.todoDB(), id, errNoDecisionStore)
+}
+
 // ownerCancellationDecision verifies an existing owner answer. The supervisor
 // supplies the exact decision it interprets as cancelling this follow-up; notes
 // and agent-created decisions cannot substitute for the owner's recorded choice.
 func (s *Service) ownerCancellationDecision(ctx context.Context, t Todo, id string) (db.TodoDecisionRow, error) {
-	if s.todoDB() == nil {
-		return db.TodoDecisionRow{}, errNoDecisionStore
-	}
-	rows, err := s.todoDB().ListTodoDecisions(ctx, t.ID, false)
+	rows, err := listTodoDecisions(ctx, s, t.ID)
 	if err != nil {
 		return db.TodoDecisionRow{}, err
 	}
@@ -40,27 +42,27 @@ func (s *Service) ownerCancellationDecision(ctx context.Context, t Todo, id stri
 }
 
 func (s *Service) ownerAbandonedFollowUp(ctx context.Context, target Todo, f recordedFinding) bool {
-	d, ok := f.OwnerAbandonments[target.ID]
-	if !ok {
-		return false
+	if d, ok := f.OwnerAbandonments[target.ID]; ok {
+		rows, err := listTodoDecisions(ctx, s, target.ID)
+		return err == nil && taskapp.OwnerAbandonedDecisionActive(d, rows, f.ReportedAt, target.ReopenedAt)
 	}
-	rows, err := lifecycleapi.LiveDecisions(ctx, s.todoDB(), target.ID, errNoDecisionStore)
-	return err == nil && taskapp.OwnerAbandonedDecisionActive(d, rows, f.ReportedAt, target.ReopenedAt)
+	return false
 }
 
-// setDeletedFollowUpAbandonmentsLocked archives (mark=true) or clears (mark=false) verified
-// owner abandonment markers on each source parent while todos.writing and supervise.writeMu are held.
+// setDeletedFollowUpAbandonmentsLocked archives (mark=true) or clears (mark=false) owner abandonment markers under todos.writing and supervise.writeMu.
 func setDeletedFollowUpAbandonmentsLocked(ctx context.Context, s *Service, child Todo, mark bool, parents ...string) ([]string, error) {
 	if mark {
 		for _, r := range s.investigationReceivedFindings(child.ID) {
-			if s.ownerAbandonedFollowUp(ctx, child, r.Finding) && !slices.Contains(parents, r.ParentID) {
-				parents = append(parents, r.ParentID)
-			}
+			parents = append(parents, r.ParentID)
 		}
+		slices.Sort(parents)
+		parents = slices.Compact(parents)
 	}
-	var done []string
-	now := time.Now().UTC()
+	load := func() ([]db.TodoDecisionRow, error) { return listTodoDecisions(ctx, s, child.ID) }
+	now, done := time.Now().UTC(), []string(nil)
 	for _, pid := range parents {
+		parentTodo, _ := s.todoNow(pid)
+		var verifyErr error
 		_, changed, err := s.updateSupervisionGuardedLockedAt(ctx, pid, now, nil, func(v *Supervision) bool {
 			if v.Investigation == nil {
 				return false
@@ -71,22 +73,16 @@ func setDeletedFollowUpAbandonmentsLocked(ctx context.Context, s *Service, child
 				if !slices.Contains(f.Disposition.followUpIDs(), child.ID) {
 					continue
 				}
-				if !mark {
-					if _, ok := f.DeletedAbandonments[child.ID]; ok {
-						delete(f.DeletedAbandonments, child.ID)
-						mutated = true
-					}
-				} else if s.ownerAbandonedFollowUp(ctx, child, *f) && f.DeletedAbandonments[child.ID] != f.OwnerAbandonments[child.ID].ID {
-					if f.DeletedAbandonments == nil {
-						f.DeletedAbandonments = map[string]string{}
-					}
-					f.DeletedAbandonments[child.ID] = f.OwnerAbandonments[child.ID].ID
-					mutated = true
+				did, aerr := taskapp.UpdateDeletedOwnerAbandonment(&f.DeletedAbandonments, child.ID, mark, f.OwnerAbandonments[child.ID], f.ReportedAt, child.ReopenedAt, findingActionMet(child.Supervision, f.Next) || followUpFact(parentTodo, child).CompletedMet(f.Next), load)
+				if aerr != nil {
+					verifyErr = aerr
+					return false
 				}
+				mutated = mutated || did
 			}
 			return mutated
 		}, nil)
-		if err != nil {
+		if err = cmp.Or(verifyErr, err); err != nil {
 			return done, err
 		}
 		if changed {

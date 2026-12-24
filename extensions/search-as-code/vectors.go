@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 // The central vector index (hub only).
@@ -288,6 +290,13 @@ type sessionSet struct {
 // The returned bool is the commit decision. False means the live index was not changed; true is the single
 // linearization point after which callers must consistently save and timestamp even if cancellation arrives later.
 func (v *vectorIndex) refresh(ctx context.Context, sets []sessionSet) (bool, error) {
+	return v.refreshPaced(ctx, sets, pace{})
+}
+
+// refreshPaced is refresh with the host's pressure pace: at L1 it embeds at most pc.MaxChunks exchanges in
+// batches of at most pc.Batch with pc.Gap between batches, and commits what it embedded so the next refresh
+// continues; a zero pace is refresh at its own pace.
+func (v *vectorIndex) refreshPaced(ctx context.Context, sets []sessionSet, pc pace) (bool, error) {
 	v.refreshMu.Lock()
 	defer v.refreshMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -347,10 +356,17 @@ func (v *vectorIndex) refresh(ctx context.Context, sets []sessionSet) (bool, err
 		}
 	}
 
-	// Embed what is new, newest sessions first, at most vecMaxPerRefresh per refresh for a remote endpoint.
+	// Embed what is new, newest sessions first, at most vecMaxPerRefresh per refresh for a remote endpoint. Under
+	// L1 the pass does less: a smaller cap and smaller batches, spaced apart.
 	limit := len(missing)
 	if _, isHash := v.emb.(hashEmbedder); !isHash {
 		limit = min(limit, vecMaxPerRefresh)
+	}
+	batchSize, gap := vecEmbedBatch, time.Duration(0)
+	if pc.Tier == ext.PressureL1 {
+		limit = min(limit, max(pc.MaxChunks, 1))
+		batchSize = min(max(pc.Batch, 1), batchSize)
+		gap = max(pc.Gap, 0)
 	}
 	// A batch the embedder refuses is retried one exchange at a time, and the exchanges that still fail are left
 	// for the next refresh, so one bad exchange does not hold back every later one. Two batches in a row that
@@ -368,12 +384,18 @@ func (v *vectorIndex) refresh(ctx context.Context, sets []sessionSet) (bool, err
 		known[c.Hash] = vecChunk{Hash: c.Hash, Vec: q, Inv: inv}
 	}
 	failedBatches := 0
-	for i := 0; i < limit && failedBatches < 2; i += vecEmbedBatch {
+	for i := 0; i < limit && failedBatches < 2; i += batchSize {
 		if err := ctx.Err(); err != nil {
 			embedErr = err
 			break
 		}
-		batch := missing[i:min(i+vecEmbedBatch, limit)]
+		if i > 0 && gap > 0 {
+			if err := pc.wait(ctx, gap); err != nil {
+				embedErr = err
+				break
+			}
+		}
+		batch := missing[i:min(i+batchSize, limit)]
 		texts := make([]string, len(batch))
 		for j, c := range batch {
 			texts[j] = c.Text

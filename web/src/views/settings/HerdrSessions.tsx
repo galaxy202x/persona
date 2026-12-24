@@ -8,7 +8,6 @@ import { machineWithHub } from "../../lib/mesh";
 import { composing } from "../../lib/send-history";
 import { t } from "../../i18n";
 import { Button, Loading } from "../../ui/atoms";
-import { DisclosureSection } from "../../ui/DisclosureSection";
 import { Group, Row, RowFailed, SettingsHint, settingsInputClass } from "./SettingsParts";
 
 export interface HerdrNamedSession { name: string; running: boolean; blocked: boolean }
@@ -120,11 +119,19 @@ export function HerdrSessions() {
   if (!machines.length) return null;
   const detectedNames = new Set(state?.sessions.map((s) => s.name) ?? []);
   const looseBlocked = (state?.blocked ?? []).filter((name) => !detectedNames.has(name));
+  // A detected session or any stored block is real configuration, so the fold opens on arrival.
+  const hasActiveConfiguration = (state?.sessions.length ?? 0) > 0 || (state?.blocked.length ?? 0) > 0;
 
   return (
-    <DisclosureSection id="settings-herdr-sessions" className="scroll-mt-4"
-      headerClassName="touch-hit flex w-full min-w-0 items-center gap-2 px-1 py-2 text-meta font-medium text-ink" header={t("herdr-sessions.title")}>
-      <Group footer={t("herdr-sessions.footer")}>
+    <Group
+      title={t("settings-v2.section_named_sessions")}
+      anchor="herdr-sessions"
+      collapsible
+      reveal={hasActiveConfiguration}
+      footer={t("herdr-sessions.footer")}
+    >
+      {/* The id stays as the Settings search/deep-link target (search.ts anchors here); the Group above is the one fold. */}
+      <div id="settings-herdr-sessions" className="sv2-flat-groups divide-y divide-line scroll-mt-4" data-sv2-flat-groups="">
         <Row label={t("herdr-sessions.machine")}>
           <select aria-label={t("herdr-sessions.machine")} value={machine} onChange={(e) => setMid(e.target.value)} disabled={busy} className={settingsInputClass}>
             {machines.map((m) => <option key={m.id} value={m.id}>{machineWithHub(m.id, machines)}</option>)}
@@ -168,7 +175,7 @@ export function HerdrSessions() {
             </Button>
           </Row>
         </>}
-      </Group>
-    </DisclosureSection>
+      </div>
+    </Group>
   );
 }

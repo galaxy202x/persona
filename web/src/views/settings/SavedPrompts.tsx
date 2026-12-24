@@ -44,6 +44,11 @@ export function SavedPrompts() {
   }, [list.manager]);
   const ready = list.status === "ready";
   const full = list.prompts.length >= SAVED_PROMPTS_MAX;
+  // Newcomers with no slash templates get a quiet folded row; existing templates or a load error open it, as do
+  // search/anchor requests handled by Group.
+  const revealPrompts = ready
+    ? list.prompts.length > 0 || Boolean(list.error)
+    : list.status === "failed";
   const edit = (prompt: SavedPrompt | null) => setEditing((e) => ({ prompt, n: (e?.n ?? 0) + 1, open: true }));
   const act = async (key: string, run: (isCurrent: () => boolean) => Promise<void>) => {
     if (busy || busyRef.current || !mountedRef.current) return;
@@ -73,6 +78,8 @@ export function SavedPrompts() {
       <Group
         anchor="saved-prompts"
         title={text("title")}
+        collapsible
+        reveal={revealPrompts}
         right={ready && list.prompts.length > 0 ? add : undefined}
         footer={ready && list.prompts.length > 0 ? text("footer", { n: list.prompts.length, max: SAVED_PROMPTS_MAX }) : undefined}
       >

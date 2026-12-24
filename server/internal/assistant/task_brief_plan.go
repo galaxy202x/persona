@@ -148,7 +148,7 @@ func (s *Service) takeOver(ctx context.Context, conversation string, t *PlanTask
 			return permconfirm.ErrExecutionPermissionChanged
 		}
 		if approved && grant.ExecutionMode != "" {
-			return s.bindExecutionGrant(t, grant)
+			return s.bindExecutionGrant(ctx, t, grant)
 		}
 		if approved && why != "" && why != "continuation" && cmp.Or(t.Permission, "default") == "default" {
 			t.ReadonlyOwnerApproved = true

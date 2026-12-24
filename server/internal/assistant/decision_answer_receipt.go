@@ -364,6 +364,22 @@ func (s *Service) deliverDecisionAnswerOnce(ctx context.Context, id string, aske
 	if receipt.Attestation != nil { // acceptance attestation feeds the gate, not the worker (#33743)
 		return s.finishAcceptanceAttestation(ctx, id, askedAt, a, receipt)
 	}
+	if receipt.ExecutionMode != "" {
+		pred, found := s.todoPredecessor(ctx, t)
+		if found && pred.agent.active() && pred.executionNeedsApproval() &&
+			pred.agent.SessionID == receipt.SourceSession && pred.agent.MachineID == receipt.SourceMachine {
+			detail, err := permconfirm.ExecutionHandoff(ctx, s.todoDB(), id, decisionReceiptKey(askedAt), receipt.ExecutionMode, receipt.SourceMachine, receipt.SourceSession)
+			if err != nil {
+				return acceptResult{}, err
+			}
+			receipt.Delivery, receipt.LastError, receipt.NeedsReconcile = decisionAnswerNone, "", false
+			if err := s.updateDecisionAnswerDelivery(ctx, id, askedAt, receipt); err != nil {
+				return acceptResult{}, err
+			}
+			s.signal(superviseSignal{Todo: id, Kind: sigIdle, Key: "execute|" + decisionReceiptKey(askedAt), Handoff: true, Detail: detail})
+			return acceptResult{taken: true, supervisorHandled: true}, nil
+		}
+	}
 	sendCtx := withTaskDecisionSend(ctx, a.AskedAt)
 	// Only the original recorded answer selects a successor, even on a later retry.
 	sendCtx = context.WithValue(sendCtx, successorRuntimeKey{}, receipt.SuccessorRuntime)

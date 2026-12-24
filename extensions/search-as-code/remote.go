@@ -288,6 +288,9 @@ type fleet struct {
 	known    []hubMachine
 	knownAt  time.Time
 
+	// pacer gives way to the host's foreground in the periodic sync loop (pressure.go); nil: no hub, L0.
+	pacer *hostPacer
+
 	cacheMu sync.Mutex
 	syncMu  sync.Mutex
 }
@@ -891,16 +894,31 @@ func (f *fleet) saveCache(c *machineCache) error {
 
 // syncAll brings the synced index of every picked computer that is online up to date (one sync at a time).
 func (f *fleet) syncAll(ctx context.Context) {
+	f.syncAllAt(ctx, pace{})
+}
+
+// syncAllAt is syncAll at the given host pressure pace: at L1 it pauses pc.SyncGap between computers.
+func (f *fleet) syncAllAt(ctx context.Context, pc pace) {
 	if !f.hasRemote() {
 		return
 	}
 	f.syncMu.Lock()
 	defer f.syncMu.Unlock()
+	synced := 0
 	for _, t := range f.targets(ctx) {
 		if t.Local || !t.Online {
 			continue
 		}
+		if synced > 0 && pc.SyncGap > 0 {
+			if err := pc.wait(ctx, pc.SyncGap); err != nil {
+				return
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
 		_ = f.syncOne(ctx, t)
+		synced++
 	}
 }
 
@@ -979,11 +997,17 @@ func (f *fleet) runSyncLoop(stop chan struct{}, first, every <-chan time.Time) {
 		select {
 		case <-stop:
 			return
+		case <-ctx.Done():
+			return
 		case <-first:
 			first = nil // a timer fires once; never select it again
 		case <-every:
 		}
-		f.syncAll(ctx)
+		pc := f.pacer.decide(ctx)
+		if pc.Skip {
+			continue // L2: skip this sync, and ask again no sooner than retry_after_ms
+		}
+		f.syncAllAt(ctx, pc)
 	}
 }
 

@@ -1826,7 +1826,7 @@ enum ReplyText {
         guard width > 0 else { return nil }
         let fontSize = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).pointSize * ReplyMetrics.table
         let m = MarkdownTableText.measure(source, fontSize: fontSize)
-        let plan = TablePlan.fit(natural: m.natural, minimum: m.minimum, whole: m.whole, available: width - TablePlan.chrome(columns: m.natural.count))
+        let plan = TablePlan.fit(m, width: width)
         // The table's style inside the theme: the nearer one wins, and the theme's own table scrolls (a renderer draws no
         // scroll views at all).
         let table = Markdown(SingleTildeEscape.apply(source))

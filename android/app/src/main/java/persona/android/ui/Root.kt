@@ -176,7 +176,8 @@ private fun PersonaRootContent(
                     LaunchedEffect(openNavigation.value, active) {
                         openNavigation.value?.invoke(router)?.let { route ->
                             if (route.key == SettingsPageRoute(SettingsPage.Diagnostics)) diagnostics = true
-                            val retainImport = ProviderImportRequests.retainProviderNavigationDuringPairing(route.key)
+                            val retainImport = ProviderImportRequests.retainProviderNavigationDuringPairing(route.key) ||
+                                (route.key == SettingsPageRoute(SettingsPage.Templates) && persona.core.designsystem.NativeTemplateRequests.pending.value != null)
                             if (route.key == PairingRoute || route.key is SettingsPageRoute && !retainImport) openNavigation.value = null
                         }
                     }
@@ -292,7 +293,9 @@ internal fun PersonaShell(session: ShellSession, openNavigation: MutableState<((
     val windowHeight = with(LocalDensity.current) { windowSize.height.toDp() }
     val regular = isRegularWindow(windowWidth.value, windowHeight.value)
     val appearance = LocalAppStyleStore.current
-    val merged = SidebarLayout.effective(appearance?.sidebarChoice?.collectAsState()?.value, regular) == SidebarLayout.Merged
+    val consoleShell = rememberAgentConsoleShellState()
+    val agentConsole = consoleShell.enabled
+    val merged = !agentConsole && SidebarLayout.effective(appearance?.sidebarChoice?.collectAsState()?.value, regular) == SidebarLayout.Merged
     val currentMerged = rememberUpdatedState(merged)
     val agentsListOwner = key(session.identity) { rememberViewModelStoreOwner() }
     // Automated captures start from each tab's root instead of whatever the previous capture left open;
@@ -339,6 +342,7 @@ internal fun PersonaShell(session: ShellSession, openNavigation: MutableState<((
     val sidebarOperations = rememberCoroutineScope()
     val sidebarState = rememberSaveableStateHolder()
     var settingsOpened by rememberSaveable { mutableStateOf(false) }
+    var consoleSettingsTab by consoleShell.settingsTabOpen
     // The sidebar's column beside the Assistant page in a regular window; its avatar hides it and shows it again.
     // Both beside-the-page column choices start from what was kept and only persist when toggled beside the page.
     val rememberColumns = !shell.automation && session.demo == null
@@ -371,6 +375,9 @@ internal fun PersonaShell(session: ShellSession, openNavigation: MutableState<((
         // The Inbox list this closed, if any, never takes its landing; the next entry opens on Needs you.
         inboxLandings.getValue(AppTab.Persona).clear()
         selected = AppTab.Persona
+    }
+    AgentConsoleModeEffects(agentConsole) {
+        settingsOpened = false; consoleSettingsTab = false; settingsSheetStack.clear(); settingsSheetStack.add(SettingsRoute); showAssistantHome()
     }
     /** Point Persona's navigator at the host now in front. */
     fun showHost(root: NavKey, next: List<NavKey>) {
@@ -594,6 +601,7 @@ internal fun PersonaShell(session: ShellSession, openNavigation: MutableState<((
         // Selection publishes a replacement session. Do not open another hub's page with the old one's assistant state.
         if (hubSelectionFrom != null && hubSelectionFrom == session.identity) return@LaunchedEffect
         settingsOpened = false
+        consoleSettingsTab = false
         sidebar.opened.value = false
         selected = openResolved(route)
         route.pairingLink?.let { link -> MainActivity.pendingPairLink.value = link }
@@ -1154,7 +1162,7 @@ internal fun PersonaShell(session: ShellSession, openNavigation: MutableState<((
         }
         val currentLeading = rememberUpdatedState(leading)
         // Only primary roots carry the shared top switcher. Secondary pages keep their own Back control.
-        val chrome = remember(style, items, selected) {
+        val chrome = remember(style, items, selected, agentConsole, badges) {
             NavEntryDecorator<NavKey> { entry ->
                 val glass = remember { HazeState() }
                 val webSheets = remember { mutableIntStateOf(0) }
@@ -1180,16 +1188,20 @@ internal fun PersonaShell(session: ShellSession, openNavigation: MutableState<((
                 val barHeight = remember { mutableIntStateOf(0) }
                 val tabSplit = LocalAgentsTabSplit.current
                 val entrySplit = rememberEntrySplitDetail(tabSplit, entry.contentKey)
+                val consoleActive = consoleShell.active.value
+                val homeChromeValue = resolveShellHomeChrome(primary, consoleActive, items, badges, selected, mergedHere, barHeight,
+                    { currentLeading.value(assistantRoot) }, { consoleSettingsTab = false; navigator.selectTab(it) }) {
+                    dismissSidebar(); if (settingsSheetStack.isEmpty()) settingsSheetStack.add(SettingsRoute); consoleSettingsTab = true
+                }
                 val page: @Composable () -> Unit = {
                     val content: @Composable () -> Unit = {
                         CompositionLocalProvider(LocalGlassSource provides glass, LocalWebSheets provides webSheets,
                             LocalGlassLevel provides if (webSheets.intValue > 0) GlassLevel.Solid else level,
+                            LocalAgentConsole provides consoleActive,
                             LocalIsSidebarRoot provides placeRoot,
                             LocalRootLeading provides if (placeRoot) { { currentLeading.value(true) } } else null,
                             LocalRootBack provides if (primary || placeRoot) null else navigator::back,
-                            LocalHomeChrome provides if (primary) HomeChrome(items, selected.name,
-                                onSelect = { navigator.selectTab(AppTab.valueOf(it)) }, barHeight = barHeight,
-                                leading = { currentLeading.value(assistantRoot) }, showSwitch = !mergedHere) else null) {
+                            LocalHomeChrome provides homeChromeValue) {
                             // Always the same Box. glassPageChrome() is identity outside Glass and under Reduce Motion, so switching
                             // style does not replace this node and drop the page's rememberSaveable state.
                             Box(Modifier.fillMaxSize().glassPageChrome()) {
@@ -1575,33 +1587,17 @@ internal fun PersonaShell(session: ShellSession, openNavigation: MutableState<((
           // "Clients"), in the Settings sheet and on each tab (a link or a readiness card opens them there): none shows one
           // assistant's settings, or sends what it holds, once another is current; the list shows the new one's.
           persona.feature.settings.CloseAssistantSettingsOnSwitch(currentAssistant.id) { listOf(settingsSheetStack) + stacks.values }
-          if (settingsOpened) {
-              val settingsNavigator = remember(navigator, settingsSheetStack) {
-                  SettingsSheetNavigator(settingsSheetStack, close = { settingsOpened = false }, outside = navigator)
-              }
-              JSettingsSheet(onDismiss = { settingsOpened = false }) {
-                CompositionLocalProvider(LocalAssistantWaiting provides waiting) {
-                  val settingsEntries = entryProvider<NavKey>(fallback = { key -> shellFallbackEntry(key, settingsNavigator) }) {
-                      entry<SettingsRoute> { ShellSettings(services.withSidebarOrganizerPages(organizerPages), settingsNavigator, shell, onClose = { settingsOpened = false }) }
-                      entry<SettingsPageRoute> { route ->
-                          if (route.page == SettingsPage.PhoneData && session.phone != null) PhoneToolsScreen(session.phone, settingsNavigator)
-                          else ShellSettings(services.withSidebarOrganizerPages(organizerPages), settingsNavigator, shell, route.page.toInitialPage())
-                      }
-                      entry<PairingRoute> { ShellSettings(services.withSidebarOrganizerPages(organizerPages), settingsNavigator, shell, "pair") }
-                      entry<PhoneToolsRoute> { session.phone?.let { PhoneToolsScreen(it, settingsNavigator) }
-                          ?: UnavailablePage(stringResource(R.string.app_unavailable_phone_tools), settingsNavigator) }
-                      assistantEntries(settingsNavigator)
-                      settingsDetailEntries(settingsNavigator, services, askSubscriptions, composeExtensions, conversationPage)
-                      registerModuleEntries(pageModules, session, settingsNavigator, shell, appContext, uriHandler)
-                  }
-                  // In a regular window the list of settings stays beside the page it opens, as on an open iPhone Duo
-                  // (its divider is not kept: the sheet starts from the usual split each time). Elsewhere one page.
-                  SettingsSheetPanes(settingsSheetStack, settingsNavigator::back, regular,
-                      if (regular) directive else directive.onePane(),
-                      adaptive.windowPosture.hingeList.filter { it.isVertical }, settingsEntries) { paneMetadata(it) }
-                }
-              }
-          }
+          if ((agentConsole && consoleSettingsTab) || settingsOpened) ShellSettingsOverlay(
+              consoleTab = agentConsole && consoleSettingsTab,
+              session = session, services = services, organizerPages = organizerPages, shell = shell,
+              navigator = navigator, settingsSheetStack = settingsSheetStack, badges = badges, waiting = waiting,
+              regular = regular, directive = directive, hinges = adaptive.windowPosture.hingeList.filter { it.isVertical },
+              askSubscriptions = askSubscriptions, composeExtensions = composeExtensions, conversationPage = conversationPage,
+              pageModules = pageModules, appContext = appContext, uriHandler = uriHandler,
+              onDismissSheet = { settingsOpened = false },
+              onCloseConsoleToTab = { tab -> consoleSettingsTab = false; navigator.selectTab(tab) },
+              fallback = ::shellFallbackEntry, paneMeta = ::paneMetadata,
+          )
         }
     }
     }
@@ -1867,7 +1863,7 @@ internal fun androidx.navigation3.runtime.EntryProviderScope<NavKey>.moduleEntri
 ) = modules.forEach { it.navEntries(this, context(it)) }
 
 /** Registers active [modules] with their shared [persona.core.moduleapi.ModuleShell] and [navigator]. */
-private fun androidx.navigation3.runtime.EntryProviderScope<NavKey>.registerModuleEntries(
+internal fun androidx.navigation3.runtime.EntryProviderScope<NavKey>.registerModuleEntries(
     modules: List<persona.core.moduleapi.PersonaModule>,
     session: ShellSession,
     navigator: Navigator,

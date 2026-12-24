@@ -52,6 +52,7 @@ class SettingsNavigationTest {
             SettingsPage.Sent to "connectors/sent",
             SettingsPage.Connectors to "connectors",
             SettingsPage.AgentSettings to "agent-settings",
+            SettingsPage.Templates to "templates",
             SettingsPage.NotificationBackground to "notification-background",
             SettingsPage.KnowledgeSelection to "knowledge-selection",
             SettingsPage.StandingAuthorizations to "standing-authorizations",
