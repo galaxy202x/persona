@@ -493,6 +493,31 @@ final class TasksStore {
         return todo.agents.isEmpty ? planError(todo) : nil
     }
 
+    /// Whether an Agent is actively being started for a to-do with no live session yet (mirrors Web's `beingStarted`
+    /// and `AssistantEntries.startInFlight`, while preserving `#40210` follow-up start diagnostics).
+    func isStarting(_ todo: TodoItem) -> Bool {
+        let view = todoStore.views[todo.id]
+        guard todo.effectiveDoneAt(view: view) == nil,
+              !todo.isCancelled,
+              sessions(todo).isEmpty,
+              todo.wait == nil,
+              todo.openAsk == nil,
+              view?.isSuperseded != true,
+              !todo.hasStartFailureDiagnostic,
+              !todo.failedToStart(view: view),
+              startFailure(todo) == nil else {
+            return false
+        }
+        if let view {
+            return view.reason == .starting
+        }
+        if todo.corePhase == "idle" { return false }
+        if let review = todo.reviewState, review != .ongoing && review != .rework {
+            return false
+        }
+        return AssistantEntries.startInFlight(todo, plans: plans)
+    }
+
     private func planError(_ todo: TodoItem) -> String? {
         guard let task = planTask(todo), !task.isCoveredOrSkipped,
               let error = task.error, !error.isEmpty else { return nil }

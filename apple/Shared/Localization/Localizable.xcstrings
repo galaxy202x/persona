@@ -335142,6 +335142,144 @@
           }
         }
       }
+    },
+    "This task was canceled. Open To-Do Details to review it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This task was canceled. Open To-Do Details to review it."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这项任务已取消。打开待办详情可查看记录。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このタスクはキャンセルされました。ToDoの詳細を開いて確認できます。"
+          }
+        }
+      }
+    },
+    "This task is complete. Open To-Do Details to review it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This task is complete. Open To-Do Details to review it."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这项任务已完成。打开待办详情可查看记录。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このタスクは完了しました。ToDoの詳細を開いて確認できます。"
+          }
+        }
+      }
+    },
+    "This task is waiting before work continues. Open To-Do Details to inspect it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This task is waiting before work continues. Open To-Do Details to inspect it."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这项任务正在等待继续条件。打开待办详情可查看等待原因。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このタスクは作業を再開する条件を待っています。ToDoの詳細を開いて確認できます。"
+          }
+        }
+      }
+    },
+    "Work is continuing in subtasks. Open To-Do Details to inspect progress.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Work is continuing in subtasks. Open To-Do Details to inspect progress."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "子任务正在推进中。打开待办详情可查看进度。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サブタスクで作業が進行中です。ToDoの詳細を開いて進捗を確認できます。"
+          }
+        }
+      }
+    },
+    "No agent is running for this task yet. Open To-Do Details to view or start it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No agent is running for this task yet. Open To-Do Details to view or start it."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这项任务还没有运行中的 Agent。打开待办详情可查看或启动。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このタスクにはまだ実行中のエージェントがありません。ToDoの詳細を開いて確認または開始できます。"
+          }
+        }
+      }
+    },
+    "Open To-Do Details to review this task or start a new agent.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open To-Do Details to review this task or start a new agent."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开待办详情可查看这项任务，或启动新的 Agent。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ToDoの詳細を開いてこのタスクを確認するか、新しいエージェントを開始できます。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
