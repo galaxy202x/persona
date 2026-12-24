@@ -377,6 +377,8 @@ type TaskSummary struct {
 	// start_error. Present only when start_error is present; absent from older managers, whose clients must retain the
 	// legacy detail fallback.
 	FailedStartSuperseded FailedStartSuperseded `json:"failed_start_superseded,omitzero"`
+	// Server close blocker; absent when completion is allowed or the task is closed.
+	CloseGuard *TodoCloseGuard `json:"close_guard,omitempty"`
 }
 
 // TaskListCounts: server-computed counts over the matching, visible tasks before pagination. Needs you is part of

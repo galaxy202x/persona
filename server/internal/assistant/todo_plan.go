@@ -775,7 +775,7 @@ func (s *Service) cancelTodo(ctx context.Context, id, reason string, expectedVer
 		return Todo{}, db.ErrTodoNotFound
 	}
 	var ow *ownerOutsideWithdrawal
-	if cur.DoneAt == nil && !cur.isConcern() {
+	if !cur.closedForGood() && !cur.isConcern() {
 		var err error
 		ow, err = s.beginOwnerOutsideWithdraw(ctx, id)
 		if err != nil {
@@ -784,26 +784,26 @@ func (s *Service) cancelTodo(ctx context.Context, id, reason string, expectedVer
 		defer ow.release()
 	}
 	s.todos.writing.Lock()
-	if base, ok := s.todoNow(id); ok && base.DoneAt == nil {
+	base, ok := s.todoNow(id)
+	if !ok {
+		s.todos.writing.Unlock()
+		return Todo{}, db.ErrTodoNotFound
+	}
+	if err := lifecycleapi.CheckPreWithdrawCAS(s.todoDB() != nil, expectedVersion, base.StateRevision); err != nil {
+		s.todos.writing.Unlock()
+		return Todo{}, err
+	}
+	if base.isConcern() && base.DoneAt == nil {
+		s.todos.writing.Unlock()
+		return Todo{}, db.ErrConcernUnreported
+	}
+	if !base.closedForGood() {
 		if err := s.receivedFindingsCancelError(ctx, base); err != nil {
 			s.todos.writing.Unlock()
 			return Todo{}, err
 		}
 	}
 	if ow != nil && ow.pending {
-		base, ok := s.todoNow(id)
-		if !ok {
-			s.todos.writing.Unlock()
-			return Todo{}, db.ErrTodoNotFound
-		}
-		if base.isConcern() && base.DoneAt == nil {
-			s.todos.writing.Unlock()
-			return Todo{}, db.ErrConcernUnreported
-		}
-		if err := lifecycleapi.CheckPreWithdrawCAS(s.todoDB() != nil, expectedVersion, base.StateRevision); err != nil {
-			s.todos.writing.Unlock()
-			return Todo{}, err
-		}
 		if err := ow.commit(ctx); err != nil {
 			s.todos.writing.Unlock()
 			return Todo{}, err

@@ -495,19 +495,11 @@ func (s *Service) investigationDecisionMatches(ctx context.Context, parent Todo,
 	if allowOpen && target.Supervision.state(target) == reviewNeedsUser && decisionOpen(&ask, target) {
 		return true
 	}
-	st := s.todoDB()
-	if ask.AcceptedAt.IsZero() || st == nil {
+	if ask.AcceptedAt.IsZero() {
 		return false
 	}
-	if projection.IsNoIO(ctx) {
-		return true
-	}
-	decisions, err := st.ListTodoDecisions(ctx, target.ID, false)
-	return err == nil && slices.ContainsFunc(decisions, func(d db.TodoDecisionRow) bool {
-		return (d.Question == f.Next || ask.Headline == f.Next && d.Question == ask.Reason) &&
-			!d.CreatedAt.Before(ask.AskedAt.Truncate(time.Microsecond)) &&
-			(d.Source == db.DecisionManual || ask.ByDefault && d.Source == db.DecisionAgent)
-	})
+	decisions, err := s.liveTodoDecisions(ctx, target.ID)
+	return err == nil && lifecycleapi.DecisionMatchesFinding(decisions, f.Next, ask.Headline, ask.Reason, ask.AskedAt, ask.ByDefault)
 }
 func findingActionMet(v *Supervision, next string) bool {
 	return v != nil && taskapp.FindingActionMet(v.Criteria, next)
@@ -526,17 +518,8 @@ func (s *Service) findingDoneCovered(parent Todo, v *Supervision, next string) b
 	return false
 }
 func (s *Service) investigationDropRecorded(ctx context.Context, id string, f recordedFinding) bool {
-	if st := s.todoDB(); st != nil {
-		if projection.IsNoIO(ctx) {
-			return true
-		}
-		if decisions, err := st.ListTodoDecisions(ctx, id, false); err == nil {
-			return slices.ContainsFunc(decisions, func(d db.TodoDecisionRow) bool {
-				return taskapp.OwnerFindingDrop(d, f.Disposition.Drop, f.ID, f.ReportedAt)
-			})
-		}
-	}
-	return false
+	decisions, err := s.liveTodoDecisions(ctx, id)
+	return err == nil && lifecycleapi.DropDecisionRecorded(decisions, f.Disposition.Drop, f.ID, f.ReportedAt)
 }
 
 // hasLaterWorkerAgent reports whether any Agent record on t (including released or
@@ -697,7 +680,7 @@ func (s *Service) findingCloseoutFacts(ctx context.Context, t Todo, v *Supervisi
 
 // investigationSupervisorName uses the ledger's supervisor and keeps the main chat label localizable by the caller.
 func (s *Service) investigationSupervisorName(ctx context.Context, v *Supervision) any {
-	if projection.IsNoIO(ctx) {
+	if lifecycleapi.IsSilentGuard(ctx) {
 		return nil
 	}
 	id := v.Supervisor
@@ -962,28 +945,40 @@ func (s *Service) reviewInvestigationFindings(ctx context.Context, t Todo, in *f
 	return closeoutgate.FindingsReviewReply(in.Version, current.DoneAt != nil), nil
 }
 
-// formatCloseoutBoundCriteria coalesces newly bound closeout criteria into a single feed summary
-// so closing a finding batch emits at most one timeline entry instead of one per criterion.
-func formatCloseoutBoundCriteria(notes []string) string {
-	var cleaned []string
-	for _, note := range notes {
-		if s := oneLine(note); s != "" {
-			cleaned = append(cleaned, s)
-		}
-	}
-	if len(cleaned) == 0 {
-		return ""
-	}
-	if len(cleaned) == 1 {
-		return clip(cleaned[0], 600)
-	}
-	return clip(fmt.Sprintf("(%d) %s", len(cleaned), strings.Join(cleaned, "; ")), 600)
-}
+func formatCloseoutBoundCriteria(notes []string) string { return lifecycleapi.FormatCloseoutBoundCriteria(notes, oneLine, clip) }
 
 type receivedFinding struct {
 	ParentID  string          `json:"parent_todo_id"`
 	FindingID string          `json:"finding_id"`
 	Finding   recordedFinding `json:"finding"`
+}
+
+func (v *Supervision) handoffOnly() *Supervision {
+	if v == nil || v.Investigation == nil {
+		return nil
+	}
+	var items []recordedFinding
+	for _, f := range v.Investigation.Items {
+		if len(f.Disposition.followUpIDs()) > 0 {
+			items = append(items, f)
+		}
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	return &Supervision{Investigation: &investigationFindings{Items: items}}
+}
+func (s *Service) visitInvestigationFindingsLocked(fn func(parentID string, items []recordedFinding)) {
+	for _, t := range s.todos.todos {
+		if t != nil && t.Supervision != nil && t.Supervision.Investigation != nil {
+			fn(t.ID, t.Supervision.Investigation.Items)
+		}
+	}
+	s.todos.history.VisitHandoffs(func(parentID string, v *Supervision) {
+		if v != nil && v.Investigation != nil {
+			fn(parentID, v.Investigation.Items)
+		}
+	})
 }
 
 // A handoff remains actionable after the parent is closed. Refuse to close its
@@ -992,16 +987,13 @@ func (s *Service) investigationReceivedFindings(id string) []receivedFinding {
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
 	var found []receivedFinding
-	for _, t := range s.todos.todos {
-		if t.Supervision != nil && t.Supervision.Investigation != nil {
-			r := t.Supervision.Investigation
-			for _, f := range r.Items {
-				if slices.Contains(f.Disposition.followUpIDs(), id) {
-					found = append(found, receivedFinding{ParentID: t.ID, FindingID: f.ID, Finding: f})
-				}
+	s.visitInvestigationFindingsLocked(func(parentID string, items []recordedFinding) {
+		for _, f := range items {
+			if slices.Contains(f.Disposition.followUpIDs(), id) {
+				found = append(found, receivedFinding{ParentID: parentID, FindingID: f.ID, Finding: f})
 			}
 		}
-	}
+	})
 	return found
 }
 func (s *Service) receivedFindingsCloseError(t Todo, checks []ReviewCheck) error {
@@ -1078,39 +1070,69 @@ func (s *Service) investigationCloseErrorWithProbe(ctx context.Context, t Todo, 
 	}
 	return s.receivedFindingsCloseError(t, currentAcceptedReviewChecks(t))
 }
-func (s *Service) receivedFindingTargets() map[string]bool {
-	s.todos.mu.RLock()
-	defer s.todos.mu.RUnlock()
-	targets := map[string]bool{}
-	for _, t := range s.todos.todos {
-		if t != nil && t.Supervision != nil && t.Supervision.Investigation != nil {
-			for _, f := range t.Supervision.Investigation.Items {
-				for _, id := range f.Disposition.followUpIDs() {
-					targets[id] = true
+func (s *Service) liveTodoDecisions(ctx context.Context, todoID string) ([]db.TodoDecisionRow, error) {
+	return lifecycleapi.LiveDecisions(ctx, s.todoDB(), todoID, errNoDecisionStore)
+}
+func (s *Service) closeGuardContext(ctx context.Context, list []listedTodo) context.Context {
+	seen, ids := map[string]bool{}, []string(nil)
+	for i := range list {
+		live, ok := s.todoNow(list[i].ID)
+		if !ok || live.DoneAt != nil || live.Supervision == nil || live.Supervision.Investigation.unreportedEmpty() {
+			continue
+		}
+		for _, f := range live.Supervision.Investigation.Items {
+			if f.Disposition.Drop != "" {
+				ids = lifecycleapi.UniqueNonEmpty(seen, ids, live.ID)
+			}
+			ids = lifecycleapi.UniqueNonEmpty(seen, ids, f.Disposition.NeedsUser)
+			for _, id := range f.Disposition.followUpIDs() {
+				if f.OwnerAbandonments[id].ID != "" {
+					ids = lifecycleapi.UniqueNonEmpty(seen, ids, id)
 				}
 			}
 		}
 	}
+	return lifecycleapi.PrefetchDecisions(ctx, s.todoDB(), ids, observeTodoListInput[map[string][]db.TodoDecisionRow], rejectTodoListCache)
+}
+func (s *Service) receivedFindingTargets() map[string]bool {
+	s.todos.mu.RLock()
+	defer s.todos.mu.RUnlock()
+	targets := map[string]bool{}
+	s.visitInvestigationFindingsLocked(func(_ string, items []recordedFinding) {
+		for _, f := range items {
+			for _, id := range f.Disposition.followUpIDs() {
+				targets[id] = true
+			}
+		}
+	})
 	return targets
 }
-func (s *Service) markCloseBlockers(f *projection.Facts, t Todo, runs todoRunInputs, received map[string]bool) {
-	if t.DoneAt != nil {
+func (s *Service) markCloseBlockers(ctx context.Context, f *projection.Facts, listed Todo, received map[string]bool) {
+	live, ok := s.todoNow(listed.ID)
+	if !ok {
+		live = listed
+	}
+	if live.DoneAt != nil {
 		return
 	}
-	if s.outsideBackingPending(t.ID) {
+	if !lifecycleapi.HasOwnerOutsideWithdraw(ctx) && s.outsideBackingPending(live.ID) {
 		f.OutsideDecisionPending = true
 		return
 	}
-	ctx := projection.WithNoIO(context.Background())
-	if v := t.Supervision; v != nil && !v.Investigation.unreportedEmpty() {
-		gone := projection.StaleWorkersStopped(f.Agents, runs.sessions, runs.failed, switchStopped)
-		if err := s.investigationTransitionErrorWithProbe(ctx, t, v, nil, activeTodoAgents(t), gone); err != nil {
+	if v := live.Supervision; v != nil && !v.Investigation.unreportedEmpty() {
+		var checked []TodoAgent
+		var gone bool
+		if confirmedStaleFindingsEligible(live, v, v.Investigation) {
+			rejectTodoListCache(ctx)
+			checked, gone = s.probeConfirmedStaleWorkers(ctx, live)
+		}
+		if err := s.investigationTransitionErrorWithProbe(ctx, live, v, nil, checked, gone); err != nil {
 			f.MarkInvestigationCloseGuard(lifecycleapi.InvestigationGuardKey(err))
 			return
 		}
 	}
-	if received[t.ID] {
-		if err := s.receivedFindingsCloseError(t, currentAcceptedReviewChecks(t)); err != nil {
+	if received[live.ID] {
+		if err := s.receivedFindingsCloseError(live, currentAcceptedReviewChecks(live)); err != nil {
 			f.MarkInvestigationCloseGuard(lifecycleapi.InvestigationGuardKey(err))
 		}
 	}

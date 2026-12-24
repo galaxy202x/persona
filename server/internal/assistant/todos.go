@@ -572,6 +572,7 @@ func (s *Service) loadTodosLocked(ctx context.Context) error {
 	b.childrenByTodo, b.closedByRelation, b.byWorkIdentity = nil, nil, nil
 	for _, todo := range tmap {
 		if todo.closedForGood() && b.history.Index(todo.ID, *todo.DoneAt) {
+			b.history.SetHandoff(todo.ID, todo.Supervision.handoffOnly())
 			todo.Notes, todo.Supervision = "", todo.Supervision.header()
 		}
 		b.indexTodoLocked(todo, true)
@@ -1329,6 +1330,8 @@ func hubClosedTask(t *Todo) bool {
 
 var errTodosUnavailable = errors.New("todos service unavailable")
 
+func ownerReadCloseCtx(ctx context.Context, r *http.Request) context.Context { return lifecycleapi.OwnerReadCloseCtx(ctx, r) }
+
 func (s *Service) todoRoutes() {
 	s.parkWatchRoutes()
 	s.criterionEvidenceRefreshRoutes()
@@ -1426,7 +1429,7 @@ func (s *Service) todoRoutes() {
 			revision := s.trevision.listRevision()
 			w.Header().Set(assistantwire.TodoWriteSeqHeader, strconv.FormatUint(revision.rows, 10))
 			isExtension := r.Header.Get(RoleHeader) == roleExtension
-			snapshot, err := s.readTodoList(ctx, true)
+			snapshot, err := s.readTodoList(ownerReadCloseCtx(ctx, r), true)
 			if err != nil {
 				apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
 				return

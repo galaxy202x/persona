@@ -160,3 +160,28 @@ func TestTodoHistoryIndependentRowWrite(t *testing.T) {
 		t.Fatal("edit lost on promotion", err)
 	}
 }
+
+func TestTodoHistoryRetainsAndClearsColdHandoffs(t *testing.T) {
+	store := &todoDetailStore{}
+	h := newHistory(store)
+	h.Index("parent", time.Time{})
+	rec := &db.TodoSupervisionRow{TodoID: "parent"}
+	h.SetHandoff("parent", rec)
+
+	var seen []string
+	h.VisitHandoffs(func(parentID string, v *db.TodoSupervisionRow) {
+		if v == rec {
+			seen = append(seen, parentID)
+		}
+	})
+	if len(seen) != 1 || seen[0] != "parent" {
+		t.Fatalf("expected retained cold handoff for parent, got %v", seen)
+	}
+
+	h.Promote("parent")
+	seen = nil
+	h.VisitHandoffs(func(parentID string, _ *db.TodoSupervisionRow) { seen = append(seen, parentID) })
+	if len(seen) != 0 {
+		t.Fatalf("expected Promote to clear cold handoff, got %v", seen)
+	}
+}

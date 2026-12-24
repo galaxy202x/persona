@@ -71,7 +71,7 @@ func (s *Service) readTaskList(w http.ResponseWriter, r *http.Request) {
 		apierr.WriteCode(w, http.StatusBadRequest, assistantwire.TaskPageErrorCode(err), err)
 		return
 	}
-	ctx, role := assistantwire.WithOwnerRows(r.Context(), page.OwnerRows()), r.Header.Get(RoleHeader)
+	ctx, role := ownerReadCloseCtx(assistantwire.WithOwnerRows(r.Context(), page.OwnerRows()), r), r.Header.Get(RoleHeader)
 	ext := role == roleExtension
 	cards := fullRole(r) // also when this page has not asked: the list is kept for the ones that do (TaskPage.CacheKey)
 	var partial bool

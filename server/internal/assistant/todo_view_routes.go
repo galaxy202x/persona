@@ -435,7 +435,7 @@ func (s *Service) todoViewRoutes() {
 			f(id)
 		}
 		ext := r.Header.Get(RoleHeader) == roleExtension
-		t, sessions, found, err := s.viewedTodoRuns(r.Context(), id, ext, true)
+		t, sessions, found, err := s.viewedTodoRuns(ownerReadCloseCtx(r.Context(), r), id, ext, true)
 		switch {
 		case err != nil:
 			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)

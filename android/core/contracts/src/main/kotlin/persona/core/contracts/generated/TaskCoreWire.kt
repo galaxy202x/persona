@@ -440,6 +440,10 @@ data class TaskSummary(
      * the legacy detail fallback.
      */
     @SerialName("failed_start_superseded") val failedStartSuperseded: Boolean? = null,
+    /**
+     * Server close blocker; absent when completion is allowed or the task is closed.
+     */
+    @SerialName("close_guard") val closeGuard: TodoCloseGuard? = null,
 )
 
 /**

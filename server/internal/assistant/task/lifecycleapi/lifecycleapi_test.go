@@ -218,3 +218,61 @@ func TestEvaluateManualCloseModes(t *testing.T) {
 		}
 	})
 }
+
+type stubBatchDecisionStore struct {
+	batchCalls int
+	single     int
+	rows       map[string][]db.TodoDecisionRow
+	err        error
+}
+
+func (s *stubBatchDecisionStore) ListTodoDecisions(_ context.Context, todoID string, _ bool) ([]db.TodoDecisionRow, error) {
+	s.single++
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.rows[todoID], nil
+}
+
+func (s *stubBatchDecisionStore) ListTodoDecisionsByTodos(_ context.Context, todoIDs []string) (map[string][]db.TodoDecisionRow, error) {
+	s.batchCalls++
+	if s.err != nil {
+		return nil, s.err
+	}
+	out := make(map[string][]db.TodoDecisionRow, len(todoIDs))
+	for _, id := range todoIDs {
+		out[id] = s.rows[id]
+	}
+	return out, nil
+}
+
+func TestOwnerReadCloseCtxAndDecisionSnapshot(t *testing.T) {
+	fullReq := httptest.NewRequest(http.MethodGet, "/api/v1/todos", nil)
+	if !lifecycleapi.HasOwnerOutsideWithdraw(lifecycleapi.OwnerReadCloseCtx(context.Background(), fullReq)) {
+		t.Fatal("expected full-role read to carry owner outside-withdraw flag")
+	}
+	extReq := httptest.NewRequest(http.MethodGet, "/api/v1/todos", nil)
+	extReq.Header.Set(assistantwire.RoleHeader, "extension")
+	if lifecycleapi.HasOwnerOutsideWithdraw(lifecycleapi.OwnerReadCloseCtx(context.Background(), extReq)) {
+		t.Fatal("expected extension read not to carry owner outside-withdraw flag")
+	}
+
+	st := &stubBatchDecisionStore{rows: map[string][]db.TodoDecisionRow{
+		"t1": {{ID: "d1", TodoID: "t1", Source: db.DecisionManual, Choice: "Drop"}},
+	}}
+	observed := false
+	ctx := lifecycleapi.PrefetchDecisions(context.Background(), st, []string{"t1", "t2"},
+		func(_ context.Context, _ map[string][]db.TodoDecisionRow, _ func(context.Context) map[string][]db.TodoDecisionRow) {
+			observed = true
+		}, nil)
+	if st.batchCalls != 1 || st.single != 0 || !observed {
+		t.Fatalf("expected single batch decision query + observe, got batch=%d single=%d observed=%v", st.batchCalls, st.single, observed)
+	}
+	if !lifecycleapi.IsSilentGuard(ctx) {
+		t.Fatal("expected PrefetchDecisions to set silent guard")
+	}
+	got, err := lifecycleapi.LiveDecisions(ctx, st, "t1", nil)
+	if err != nil || len(got) != 1 || got[0].ID != "d1" || st.single != 0 {
+		t.Fatalf("expected cached decision snapshot hit, got %+v err=%v single=%d", got, err, st.single)
+	}
+}

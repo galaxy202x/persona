@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -14,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/task/routes"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/todo/closeguard"
 	"github.com/nwverse/persona/server/internal/assistant/todo/closeguard/closeguardadapt"
 	"github.com/nwverse/persona/server/internal/assistant/tododir"
@@ -38,6 +41,193 @@ func WithOwnerOutsideWithdraw(ctx context.Context) context.Context {
 func HasOwnerOutsideWithdraw(ctx context.Context) bool {
 	v, _ := ctx.Value(ownerOutsideWithdrawKey{}).(bool)
 	return v
+}
+
+// OwnerReadCloseCtx attaches WithOwnerOutsideWithdraw for owner HTTP reads so close_guard
+// matches PATCH {done: true}'s role-scoped outside-decision withdrawal semantics.
+func OwnerReadCloseCtx(ctx context.Context, r *http.Request) context.Context {
+	if requestrole.Full(r) {
+		return WithOwnerOutsideWithdraw(ctx)
+	}
+	return ctx
+}
+
+// LatestOwnerDecisionID returns the most recent owner-authored decision ID in rows.
+func LatestOwnerDecisionID(rows []db.TodoDecisionRow) string {
+	for i := len(rows) - 1; i >= 0; i-- {
+		if rows[i].Source == db.DecisionManual || rows[i].Source == db.DecisionCard || rows[i].Source == db.DecisionThread {
+			return rows[i].ID
+		}
+	}
+	return ""
+}
+
+// OwnerAbandonmentMatches verifies that recorded owner abandonment d still exists as an active decision in rows.
+func OwnerAbandonmentMatches(rows []db.TodoDecisionRow, d db.TodoDecisionRow) bool {
+	if d.Source == db.DecisionManual && d.SourceMachine != "" && d.SourceSession != "" && LatestOwnerDecisionID(rows) != d.ID {
+		return false
+	}
+	return slices.ContainsFunc(rows, func(current db.TodoDecisionRow) bool {
+		current.CreatedAt = current.CreatedAt.UTC()
+		return reflect.DeepEqual(current, d) && current.SupersededBy == ""
+	})
+}
+
+// DecisionMatchesFinding reports whether any active decision in rows answers a NeedsUser finding ask.
+func DecisionMatchesFinding(rows []db.TodoDecisionRow, next, headline, reason string, askedAt time.Time, byDefault bool) bool {
+	return slices.ContainsFunc(rows, func(d db.TodoDecisionRow) bool {
+		return (d.Question == next || headline == next && d.Question == reason) &&
+			!d.CreatedAt.Before(askedAt.Truncate(time.Microsecond)) &&
+			(d.Source == db.DecisionManual || byDefault && d.Source == db.DecisionAgent)
+	})
+}
+
+// DropDecisionRecorded reports whether any active decision in rows authorizes dropping findingID.
+func DropDecisionRecorded(rows []db.TodoDecisionRow, dropID, findingID string, reportedAt time.Time) bool {
+	return slices.ContainsFunc(rows, func(d db.TodoDecisionRow) bool {
+		return taskapp.OwnerFindingDrop(d, dropID, findingID, reportedAt)
+	})
+}
+
+// FormatCloseoutBoundCriteria coalesces newly bound closeout criteria into a single feed summary.
+func FormatCloseoutBoundCriteria(notes []string, oneLine func(string) string, clip func(string, int) string) string {
+	var cleaned []string
+	for _, note := range notes {
+		if s := oneLine(note); s != "" {
+			cleaned = append(cleaned, s)
+		}
+	}
+	switch len(cleaned) {
+	case 0:
+		return ""
+	case 1:
+		return clip(cleaned[0], 600)
+	default:
+		return clip(fmt.Sprintf("(%d) %s", len(cleaned), strings.Join(cleaned, "; ")), 600)
+	}
+}
+
+type silentGuardKey struct{}
+
+// WithSilentGuard marks ctx so guard checks skip cosmetic supervisor-name lookups
+// when only the machine-readable guard code is needed.
+func WithSilentGuard(ctx context.Context) context.Context {
+	return context.WithValue(ctx, silentGuardKey{}, true)
+}
+
+// IsSilentGuard reports whether ctx carries WithSilentGuard.
+func IsSilentGuard(ctx context.Context) bool {
+	v, _ := ctx.Value(silentGuardKey{}).(bool)
+	return v
+}
+
+type decisionSnapshotKey struct{}
+
+type decisionSnapshot struct {
+	rows map[string][]db.TodoDecisionRow
+	err  error
+}
+
+// WithDecisionSnapshot attaches a pre-fetched map (or error) of live decisions per todo ID.
+func WithDecisionSnapshot(ctx context.Context, rows map[string][]db.TodoDecisionRow, err error) context.Context {
+	return context.WithValue(ctx, decisionSnapshotKey{}, decisionSnapshot{rows: rows, err: err})
+}
+
+// DecisionSnapshot returns the pre-fetched live decisions (or batch error) for todoID if present on ctx.
+func DecisionSnapshot(ctx context.Context, todoID string) ([]db.TodoDecisionRow, error, bool) {
+	snap, ok := ctx.Value(decisionSnapshotKey{}).(decisionSnapshot)
+	if !ok {
+		return nil, nil, false
+	}
+	if snap.err != nil {
+		return nil, snap.err, true
+	}
+	rows, found := snap.rows[todoID]
+	return rows, nil, found
+}
+
+type todoDecisionBatchLister interface {
+	ListTodoDecisionsByTodos(ctx context.Context, todoIDs []string) (map[string][]db.TodoDecisionRow, error)
+}
+
+// BatchListDecisions loads non-superseded decisions for every id in ids in one DB query when supported,
+// falling back to per-todo ListTodoDecisions for stores without batch support.
+func BatchListDecisions(ctx context.Context, store interface {
+	ListTodoDecisions(ctx context.Context, todoID string, all bool) ([]db.TodoDecisionRow, error)
+}, ids []string) (map[string][]db.TodoDecisionRow, error) {
+	if len(ids) == 0 || store == nil {
+		return nil, nil
+	}
+	if batch, ok := store.(todoDecisionBatchLister); ok {
+		return batch.ListTodoDecisionsByTodos(ctx, ids)
+	}
+	out := make(map[string][]db.TodoDecisionRow, len(ids))
+	for _, id := range ids {
+		rows, err := store.ListTodoDecisions(ctx, id, false)
+		if err != nil {
+			return nil, err
+		}
+		out[id] = rows
+	}
+	return out, nil
+}
+
+// PrefetchDecisions loads non-superseded decisions for ids, observes them on ctx when observe != nil,
+// rejects cache on error when reject != nil, and attaches the snapshot to ctx.
+func PrefetchDecisions(
+	ctx context.Context,
+	store interface {
+		ListTodoDecisions(ctx context.Context, todoID string, all bool) ([]db.TodoDecisionRow, error)
+	},
+	ids []string,
+	observe func(context.Context, map[string][]db.TodoDecisionRow, func(context.Context) map[string][]db.TodoDecisionRow),
+	reject func(context.Context),
+) context.Context {
+	ctx = WithSilentGuard(ctx)
+	if len(ids) == 0 || store == nil {
+		return ctx
+	}
+	rows, err := BatchListDecisions(ctx, store, ids)
+	if err != nil {
+		if reject != nil {
+			reject(ctx)
+		}
+		return WithDecisionSnapshot(ctx, nil, err)
+	}
+	if observe != nil {
+		observe(ctx, rows, func(ctx context.Context) map[string][]db.TodoDecisionRow {
+			cur, err := BatchListDecisions(ctx, store, ids)
+			if err != nil {
+				return nil
+			}
+			return cur
+		})
+	}
+	return WithDecisionSnapshot(ctx, rows, nil)
+}
+
+// UniqueNonEmpty appends non-empty deduplicated strings from add into dst using seen.
+func UniqueNonEmpty(seen map[string]bool, dst []string, values ...string) []string {
+	for _, id := range values {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			dst = append(dst, id)
+		}
+	}
+	return dst
+}
+
+// LiveDecisions resolves live decisions from ctx's pre-fetched snapshot or falls back to store.
+func LiveDecisions(ctx context.Context, store interface {
+	ListTodoDecisions(ctx context.Context, todoID string, all bool) ([]db.TodoDecisionRow, error)
+}, todoID string, noStoreErr error) ([]db.TodoDecisionRow, error) {
+	if rows, err, ok := DecisionSnapshot(ctx, todoID); ok {
+		return rows, err
+	}
+	if store == nil {
+		return nil, noStoreErr
+	}
+	return store.ListTodoDecisions(ctx, todoID, false)
 }
 
 // CheckPreWithdrawCAS rejects known-stale expected_version values before committing an outside-decision withdrawal.

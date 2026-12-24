@@ -108,18 +108,18 @@ export default function TaskPanelDetails({ todo, verification = false, hideOrigi
           version={todo.updated_at} hideWhenEmpty compactEmpty />
       </ExternalSourcesEntry>
       <div className="space-y-2">
-        {!verification && open && todo.view?.close_guard && (
+        {!verification && open && closeGuardOf(todo) && (
           <p
             data-testid="task-panel-close-guard"
-            data-close-guard-code={todo.view.close_guard.code}
+            data-close-guard-code={closeGuardOf(todo)!.code}
             className="flex items-start gap-1.5 text-meta text-ink-2"
           >
             <Icon name="triangle-alert" size={13} stroke={2} className="mt-0.5 shrink-0 text-orange" />
-            <span>{t(closeGuardMessageKey(todo.view.close_guard.code))}</span>
+            <span>{t(closeGuardMessageKey(closeGuardOf(todo)!.code))}</span>
           </p>
         )}
         <div className="flex flex-wrap gap-2">
-          {!verification && (!open || (todo.kind !== "concern" && !todo.view?.close_guard)) && (
+          {!verification && (!open || todo.kind !== "concern") && (!open || !closeGuardOf(todo)) && (
             <Button size="sm" className="touch-hit" icon={open ? "check" : "undo"} onClick={() => void toggleDone(todo, open)}>
               {t(open ? "todos.complete" : "todos.reopen")}
             </Button>
@@ -131,6 +131,10 @@ export default function TaskPanelDetails({ todo, verification = false, hideOrigi
       </div>
     </div>
   );
+}
+
+function closeGuardOf(todo: Todo) {
+  return todo.close_guard ?? todo.view?.close_guard;
 }
 
 function closeGuardMessageKey(code: string): string {

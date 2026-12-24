@@ -29,6 +29,7 @@ func Summary(manager assistantwire.TaskManagerID, facts *todoview.Facts, view as
 		AskPending:             facts.Ask != nil,
 		Quiet:                  facts.Quiet,
 		Priority:               priorityOf(facts.Priority),
+		CloseGuard:             view.CloseGuard,
 	}
 	if startFailed(facts) {
 		task.FailedStartSuperseded = assistantwire.FailedStartSupersededFalse

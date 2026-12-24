@@ -119,7 +119,7 @@ func (s *Service) extensionTaskAllowed(w http.ResponseWriter, r *http.Request, t
 }
 
 func (s *Service) readTaskDetail(w http.ResponseWriter, r *http.Request) {
-	ctx, id := r.Context(), r.PathValue("id")
+	ctx, id := ownerReadCloseCtx(r.Context(), r), r.PathValue("id")
 	ext := r.Header.Get(RoleHeader) == roleExtension
 	t, sessions, found, err := s.viewedTodoRuns(ctx, id, ext, false)
 	if err != nil {

@@ -73,6 +73,37 @@ func (d *DB) ListTodoDecisions(ctx context.Context, todoID string, all bool) ([]
 	return listTodoDecisions(ctx, d.pool, todoID, all)
 }
 
+// ListTodoDecisionsByTodos returns the decisions in effect (non-superseded) for every id in todoIDs in one query.
+func (d *DB) ListTodoDecisionsByTodos(ctx context.Context, todoIDs []string) (map[string][]TodoDecisionRow, error) {
+	out := make(map[string][]TodoDecisionRow, len(todoIDs))
+	if len(todoIDs) == 0 {
+		return out, nil
+	}
+	for _, id := range todoIDs {
+		out[id] = []TodoDecisionRow{}
+	}
+	rows, err := d.pool.Query(ctx, `SELECT d.id, d.todo_id, d.question, d.choice, d.reason, d.source, d.source_machine,
+			d.source_session, d.source_message, COALESCE(d.ask_id, ''), COALESCE(d.supersedes_id, ''), '',
+			d.created_at, d.grants_execute, d.execution_mode, d.execution_source, d.execution_workspace, d.execution_role_id, d.execution_launcher, d.execution_host, d.execution_agent, d.drops_findings
+		FROM todo_decisions d
+		WHERE d.todo_id = ANY($1) AND NOT EXISTS (SELECT 1 FROM todo_decisions n WHERE n.supersedes_id = d.id)
+		ORDER BY d.todo_id, d.created_at, d.id`, todoIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r TodoDecisionRow
+		if err := rows.Scan(&r.ID, &r.TodoID, &r.Question, &r.Choice, &r.Reason, &r.Source, &r.SourceMachine,
+			&r.SourceSession, &r.SourceMessage, &r.AskID, &r.SupersedesID, &r.SupersededBy, &r.CreatedAt, &r.GrantsExecute,
+			&r.ExecutionMode, &r.ExecutionSource, &r.ExecutionWorkspace, &r.ExecutionRole, &r.ExecutionLauncher, &r.ExecutionHost, &r.ExecutionAgent, &r.DropsFindings); err != nil {
+			return nil, err
+		}
+		out[r.TodoID] = append(out[r.TodoID], r)
+	}
+	return out, rows.Err()
+}
+
 // ListTodoDecisionsTx reads the decisions in the caller's transaction.
 func ListTodoDecisionsTx(ctx context.Context, tx pgx.Tx, todoID string) ([]TodoDecisionRow, error) {
 	return listTodoDecisions(ctx, tx, todoID, false)

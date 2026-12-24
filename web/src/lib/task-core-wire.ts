@@ -4,6 +4,7 @@
 import type { ConversationID, MachineID } from "./ids-wire";
 import type { TaskExternalRun } from "./task-external-run-wire";
 import type { CoreTaskWait } from "./task-wait-wire";
+import type { TodoCloseGuard } from "./todo-view-wire";
 
 /** Called with a closed enum's name and the raw value each time a parse function with x-unknown
  * "count" meets a value this app does not know. null: nothing is called. */
@@ -285,6 +286,8 @@ export interface TaskSummary {
    * legacy detail fallback.
    */
   failed_start_superseded?: boolean;
+  /** Server close blocker; absent when completion is allowed or the task is closed. */
+  close_guard?: TodoCloseGuard;
 }
 
 /**

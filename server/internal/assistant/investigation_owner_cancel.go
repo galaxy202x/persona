@@ -4,12 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
+	"github.com/nwverse/persona/server/internal/assistant/task/lifecycleapi"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -47,14 +46,7 @@ func (s *Service) ownerCancellationDecision(ctx context.Context, t Todo, id stri
 		if d.Source == db.DecisionManual && d.SourceMachine != "" && d.SourceSession != "" {
 			// Only an owner decision can replace owner intent; Agent notes
 			// cannot manufacture consent or revoke the owner's recorded choice.
-			latest := ""
-			for i := len(rows) - 1; i >= 0; i-- {
-				if rows[i].Source == db.DecisionManual || rows[i].Source == db.DecisionCard || rows[i].Source == db.DecisionThread {
-					latest = rows[i].ID
-					break
-				}
-			}
-			if latest == d.ID && s.verifiedChatCancellation(ctx, t, d) {
+			if lifecycleapi.LatestOwnerDecisionID(rows) == d.ID && s.verifiedChatCancellation(ctx, t, d) {
 				return d, nil
 			}
 			continue
@@ -84,32 +76,11 @@ func (s *Service) ownerAbandonedFollowUp(ctx context.Context, target Todo, f rec
 	if !ok || d.ID == "" || d.CreatedAt.Before(f.ReportedAt.Truncate(time.Microsecond)) {
 		return false
 	}
-	if target.ReopenedAt != nil && d.CreatedAt.Before(target.ReopenedAt.Truncate(time.Microsecond)) || s.todoDB() == nil {
+	if target.ReopenedAt != nil && d.CreatedAt.Before(target.ReopenedAt.Truncate(time.Microsecond)) {
 		return false
 	}
-	if projection.IsNoIO(ctx) {
-		return true
-	}
-	rows, err := s.todoDB().ListTodoDecisions(ctx, target.ID, false)
-	if err != nil {
-		return false
-	}
-	if d.Source == db.DecisionManual && d.SourceMachine != "" && d.SourceSession != "" {
-		latest := ""
-		for i := len(rows) - 1; i >= 0; i-- {
-			if rows[i].Source == db.DecisionManual || rows[i].Source == db.DecisionCard || rows[i].Source == db.DecisionThread {
-				latest = rows[i].ID
-				break
-			}
-		}
-		if latest != d.ID {
-			return false
-		}
-	}
-	return slices.ContainsFunc(rows, func(current db.TodoDecisionRow) bool {
-		current.CreatedAt = current.CreatedAt.UTC()
-		return reflect.DeepEqual(current, d) && current.SupersededBy == ""
-	})
+	rows, err := s.liveTodoDecisions(ctx, target.ID)
+	return err == nil && lifecycleapi.OwnerAbandonmentMatches(rows, d)
 }
 
 // recordFollowUpAbandonment persists the owner's choice on each source finding

@@ -5,7 +5,7 @@ import { formatDate, t } from "../i18n";
 import { acceptanceStands, decisionDismissed, linkedParkInteraction, linkedParkOwnerAsk, parkInteractionID, reviewState, type Supervision } from "./supervision";
 import type { LineageStep, TaskBrief } from "./brief";
 import type { TodoPrimaryWait, TodoWait } from "./todo-wait-wire";
-import { TODO_LIST_SECTIONS, TODO_PHASES, TODO_REASONS, type TodoSummary } from "./todo-view-wire";
+import { TODO_LIST_SECTIONS, TODO_PHASES, TODO_REASONS, type TodoCloseGuard, type TodoSummary } from "./todo-view-wire";
 import type {
   RepoGate as TodoRepoGate,
   TodoActiveBlocker,
@@ -317,6 +317,8 @@ export interface Todo {
   /** The hub's view of the row (#10226, docs/assistant/todo-status-sop.md "The hub's view"): read only behind
    *  Developing Persona's switches for now (features/tasks/todo-view-gates.ts). Unset from managers without `todo_view`. */
   view?: TodoSummary;
+  /** Server close blocker carried on Core Task summaries and details (schema/wire/task-core.schema.json). */
+  close_guard?: TodoCloseGuard;
   /** Server-computed weakest-link Target Repo delivery gate summary, populated only when todos_v2 === true (#15699). */
   repo_gate?: TodoRepoGate;
   /** Active persistent blocker edges blocking this to-do, populated only when todos_v2 === true (#16135, #16138). */

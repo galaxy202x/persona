@@ -665,7 +665,7 @@ func (s *Service) todoFactsOf(ctx context.Context, list []listedTodo, loc *time.
 		rejectTodoListCache(ctx)
 		return nil, err
 	}
-	facts := s.todoFactsWithRuns(list, loc, runs)
+	facts := s.todoFactsWithRuns(ctx, list, loc, runs)
 	if err := s.projectRolePipelines(ctx, list, facts, runs, now); err != nil {
 		rejectTodoListCache(ctx)
 		return nil, err
@@ -701,14 +701,15 @@ func (s *Service) todoRunsForRows(ctx context.Context, list []listedTodo) todoRu
 	return runs
 }
 
-func (s *Service) todoFactsWithRuns(list []listedTodo, loc *time.Location, runs todoRunInputs) []projection.Facts {
+func (s *Service) todoFactsWithRuns(ctx context.Context, list []listedTodo, loc *time.Location, runs todoRunInputs) []projection.Facts {
 	facts := make([]projection.Facts, len(list))
 	received := s.receivedFindingTargets()
+	guardCtx := s.closeGuardContext(ctx, list)
 	for i := range list {
 		t := &list[i]
 		linked := hasParkInteractionLink(t.Supervision)
 		facts[i] = projectionFacts(*t, runs.sessions, loc)
-		s.markCloseBlockers(&facts[i], t.Todo, runs, received)
+		s.markCloseBlockers(guardCtx, &facts[i], t.Todo, received)
 		if t.DoneAt != nil && t.StartError == "" {
 			continue
 		}

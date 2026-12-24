@@ -133,7 +133,8 @@
         "ask_pending": {"type": "boolean", "description": "Whether the task currently has an open ask awaiting the owner."},
         "quiet": {"type": "boolean", "description": "Whether the task is muted from supervision and digest nudges, aligned with PUT /api/v1/tasks/{id}/quiet and the committed TaskWritten.Quiet; absent when the task is not quiet."},
         "priority": {"$ref": "#/$defs/CoreTaskPriority", "description": "The task's priority level; absent when no priority is stored (the normal default is the empty stored value). The projection maps the stored vocabulary to the closed CoreTaskPriority set instead of passing a bare string through."},
-        "failed_start_superseded": {"$ref": "#/$defs/FailedStartSuperseded", "description": "Authoritative superseded state for an uncancelled failed-start row, including a cold row with both done_at and start_error. Present only when start_error is present; absent from older managers, whose clients must retain the legacy detail fallback."}
+        "failed_start_superseded": {"$ref": "#/$defs/FailedStartSuperseded", "description": "Authoritative superseded state for an uncancelled failed-start row, including a cold row with both done_at and start_error. Present only when start_error is present; absent from older managers, whose clients must retain the legacy detail fallback."},
+        "close_guard": {"$ref": "todo-view.schema.json#/$defs/TodoCloseGuard", "description": "Server close blocker; absent when completion is allowed or the task is closed."}
       }
     },
     "TaskListCounts": {

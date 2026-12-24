@@ -81,7 +81,7 @@ func (s *Service) todoRoundsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	sessions := s.todoFactsWithRuns(list, s.location(ctx), s.todoRunsForRows(ctx, list))[0].Sessions
+	sessions := s.todoFactsWithRuns(ctx, list, s.location(ctx), s.todoRunsForRows(ctx, list))[0].Sessions
 	list[0].Todo = s.withBrief(list[0].Todo) // as the item route lists it
 	raw, err := json.Marshal(list[0])
 	if err != nil {

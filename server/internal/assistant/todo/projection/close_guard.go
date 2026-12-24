@@ -1,11 +1,9 @@
 package projection
 
 import (
-	"context"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // NormalizeRepoGateURL canonicalizes a repository or pull-request URL for delivery-gate matching.
@@ -40,19 +38,6 @@ func ProjectSlugs(facts []Facts) map[string]bool {
 	return projects
 }
 
-type noIOKey struct{}
-
-// WithNoIO marks ctx for pure in-memory projection reads that must not perform DB or network I/O.
-func WithNoIO(ctx context.Context) context.Context {
-	return context.WithValue(ctx, noIOKey{}, true)
-}
-
-// IsNoIO reports whether ctx is marked by WithNoIO.
-func IsNoIO(ctx context.Context) bool {
-	v, _ := ctx.Value(noIOKey{}).(bool)
-	return v
-}
-
 // ApplySLA applies owner-priority and SLA settings to f.
 func (f *Facts) ApplySLA(prioritizeOwner bool, pendingReviewHours, canWaitHours int) {
 	f.PrioritizeOwnerRequests = prioritizeOwner
@@ -78,24 +63,6 @@ func (f *Facts) MarkInvestigationCloseGuard(key string) {
 	case "assistant-tasks.investigation_handoff_open":
 		f.InvestigationHandoffOpen = true
 	}
-}
-
-// StaleWorkersStopped reports whether every active agent session in the current read snapshot
-// is confirmed stopped or archived without any unreachable machine.
-func StaleWorkersStopped(agents []Agent, sessions map[[2]string]proto.Session, failed map[string]bool, stopped func(proto.Session) bool) bool {
-	for _, a := range agents {
-		if a.ReleasedAt != nil || a.DismissedAt != nil {
-			continue
-		}
-		if failed[a.MachineID] {
-			return false
-		}
-		c, ok := sessions[[2]string{a.MachineID, a.SessionID}]
-		if !ok || (!c.Archived && (stopped == nil || !stopped(c))) {
-			return false
-		}
-	}
-	return true
 }
 
 // closeGuard projects the highest-priority deterministic close blocker for an open to-do,
