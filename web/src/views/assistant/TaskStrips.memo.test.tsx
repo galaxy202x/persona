@@ -146,6 +146,10 @@ describe("the task strips above a Persona conversation's composer", () => {
       updated_at: later,
       agents: [{ machine_id: "m1", session_id: "s-dir-2" }],
     };
+    act(() => {
+      upsertSession(session("s-dir-1") as unknown as Session);
+      upsertSession({ ...session("s-dir-2"), state: "working", status: "working" } as unknown as Session);
+    });
     hub = {
       todos: [bareDirTodo, mainOriginDirTodo],
       sessions: [session("s-dir-1"), { ...session("s-dir-2"), state: "working", status: "working" }],
