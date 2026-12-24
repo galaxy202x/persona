@@ -35,6 +35,17 @@
     <string name="agents_tasks_kernel_idle_stopped">已停止</string>
     <string name="agents_tasks_kernel_idle_computer_offline">电脑离线</string>
 
+    <string name="agents_tasks_kernel_needs_decision">待你决定</string>
+    <string name="agents_tasks_kernel_needs_verify">待你验收</string>
+    <string name="agents_tasks_kernel_needs_signin">重新登录</string>
+    <string name="agents_tasks_kernel_needs_steps_proposed">确认步骤</string>
+    <string name="agents_tasks_kernel_needs_duplicate">确认是否重复</string>
+    <string name="agents_tasks_kernel_needs_question">回答问题</string>
+    <string name="agents_tasks_kernel_needs_plan">批准计划</string>
+    <string name="agents_tasks_kernel_needs_tool">批准操作</string>
+    <string name="agents_tasks_kernel_needs_secret">填写密码或密钥</string>
+    <string name="agents_tasks_kernel_needs_form">填写表单</string>
+
     <string name="agents_tasks_kernel_blocked_by_single">被「%1$s」挡住</string>
     <string name="agents_tasks_kernel_blocked_by_more">被「%1$s」等 %2$d 项阻塞</string>
     <string name="agents_tasks_kernel_wait_user">等待你回复</string>

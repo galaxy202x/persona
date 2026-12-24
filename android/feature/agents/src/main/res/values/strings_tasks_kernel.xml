@@ -35,6 +35,17 @@
     <string name="agents_tasks_kernel_idle_stopped">Stopped</string>
     <string name="agents_tasks_kernel_idle_computer_offline">Computer offline</string>
 
+    <string name="agents_tasks_kernel_needs_decision">Make a decision</string>
+    <string name="agents_tasks_kernel_needs_verify">Ready to check</string>
+    <string name="agents_tasks_kernel_needs_signin">Sign in again</string>
+    <string name="agents_tasks_kernel_needs_steps_proposed">Confirm steps</string>
+    <string name="agents_tasks_kernel_needs_duplicate">Check duplicate</string>
+    <string name="agents_tasks_kernel_needs_question">Answer question</string>
+    <string name="agents_tasks_kernel_needs_plan">Approve plan</string>
+    <string name="agents_tasks_kernel_needs_tool">Approve action</string>
+    <string name="agents_tasks_kernel_needs_secret">Password or key</string>
+    <string name="agents_tasks_kernel_needs_form">Fill in form</string>
+
     <string name="agents_tasks_kernel_blocked_by_single">Blocked by %1$s</string>
     <string name="agents_tasks_kernel_blocked_by_more">Blocked by %1$s (+%2$d more)</string>
     <string name="agents_tasks_kernel_wait_user">Waiting on you</string>

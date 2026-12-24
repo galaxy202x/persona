@@ -51,6 +51,7 @@ export function TaskListRowContent({
   statusText,
   statusTone,
   phase = "active",
+  scopeLabel,
   waitText,
   agentCountText,
   managerLabel,
@@ -61,6 +62,7 @@ export function TaskListRowContent({
   statusText: string;
   statusTone: string;
   phase?: string;
+  scopeLabel?: string;
   waitText?: string;
   agentCountText?: string;
   managerLabel?: string;
@@ -88,6 +90,14 @@ export function TaskListRowContent({
           <span className="tasks-core-status-dot" aria-hidden="true" />
           <span>{statusText}</span>
         </span>
+        {scopeLabel && (
+          <>
+            <span className="tasks-core-meta-sep" aria-hidden="true">·</span>
+            <span className="min-w-0 truncate text-ink-3" title={scopeLabel} data-testid="task-row-scope">
+              {scopeLabel}
+            </span>
+          </>
+        )}
         {waitText && (
           <>
             <span className="tasks-core-meta-sep" aria-hidden="true">·</span>

@@ -5,7 +5,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearTaskCache, getCachedTaskList } from "../../features/tasks";
-import { t } from "../../i18n";
+import { formatDate, t } from "../../i18n";
+import { ago } from "../../lib/format";
 import { SIDEBAR_DEFAULT } from "../../lib/layout";
 import { chooseManager, MANAGER_HEADER, resetManagerChoice } from "../../lib/manager-choice";
 import { resetRoster, setRoster } from "../../lib/managers";
@@ -1266,6 +1267,72 @@ describe("TasksBasicPage", () => {
     expect(host.querySelector('[data-testid="tasks-toggle-rail"]')).toBeNull();
     expect(host.querySelector('[data-testid="task-detail-sticky-bar"]')?.textContent).toContain(t("tasks-core.back_to_list"));
     vi.stubGlobal("matchMedia", origMatchMedia);
+  });
+
+  it("renders direction/project scope labels, needs.kind status refinement, and phase activity timestamps with N-1 fallbacks (#40184)", async () => {
+    const needsSince = "2026-11-10T09:00:00Z";
+    const workingSince = "2026-11-12T10:00:00Z";
+    const legacyUpdated = "2026-11-15T11:00:00Z";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string) => {
+        const url = String(input);
+        if (url === "/api/v1/managers") {
+          return json({
+            default: "assistant",
+            managers: [{ id: "assistant", name: "Default", online: true, tasks_contracts_v1: true, tasks_write_routes_v1: true }],
+          });
+        }
+        return json({
+          tasks: [
+            {
+              id: "todo_meta_direction",
+              manager: "assistant",
+              title: "Approve migration plan",
+              phase: "needs_you",
+              needs: { kind: "plan", since: needsSince },
+              effective_direction_name: "Core Platform",
+              project: "api",
+              updated_at: "2026-12-01T12:00:00Z",
+            },
+            {
+              id: "todo_meta_project",
+              manager: "assistant",
+              title: "Build dashboard",
+              phase: "working",
+              working: { reason: "starting", since: workingSince },
+              project: "web-app",
+              updated_at: "2026-12-01T12:00:00Z",
+            },
+            {
+              id: "todo_meta_legacy",
+              manager: "assistant",
+              title: "Older manager task",
+              phase: "needs_you",
+              updated_at: legacyUpdated,
+            },
+          ],
+          counts: { open: 3, closed: 0, needs_you: 2 },
+        });
+      }),
+    );
+
+    act(() => root.render(<TasksBasicPage />));
+    await flush();
+
+    const dirRow = host.querySelector<HTMLElement>('[data-task-row="todo_meta_direction"]')!;
+    expect(dirRow.querySelector('[data-testid="task-row-scope"]')?.textContent).toBe("Core Platform");
+    expect(dirRow.querySelector(".tasks-core-status")?.textContent).toBe(t("task-glance.needs_plan"));
+    expect(dirRow.querySelector(".tasks-core-row-time")?.textContent).toBe(ago(needsSince) || formatDate(needsSince));
+
+    const projRow = host.querySelector<HTMLElement>('[data-task-row="todo_meta_project"]')!;
+    expect(projRow.querySelector('[data-testid="task-row-scope"]')?.textContent).toBe("web-app");
+    expect(projRow.querySelector(".tasks-core-row-time")?.textContent).toBe(ago(workingSince) || formatDate(workingSince));
+
+    const legacyRow = host.querySelector<HTMLElement>('[data-task-row="todo_meta_legacy"]')!;
+    expect(legacyRow.querySelector('[data-testid="task-row-scope"]')).toBeNull();
+    expect(legacyRow.querySelector(".tasks-core-status")?.textContent).toBe(t("tasks-core.phase_needs_you"));
+    expect(legacyRow.querySelector(".tasks-core-row-time")?.textContent).toBe(ago(legacyUpdated) || formatDate(legacyUpdated));
   });
 });
 

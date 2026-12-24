@@ -464,7 +464,8 @@ private fun CoreTaskListRow(
     val status = TasksKernelFormat.phaseStatus(row.phase)
     val terminal = TasksKernelFormat.isTerminal(row.phase)
     val waitText = TasksKernelFormat.waitSummary(row.wait)?.text()
-    val updated = TasksKernelFormat.formatTimestamp(row.updatedAt)
+    val scopeLabel = TasksKernelFormat.scopeLabel(row)
+    val updated = TasksKernelFormat.formatTimestamp(TasksKernelFormat.activityTimestamp(row))
     val statusLabel = TasksKernelFormat.statusText(row).text()
     val direct = openPlacement == UIPlacementVisibility.Pinned
     JRow(
@@ -514,6 +515,18 @@ private fun CoreTaskListRow(
                     horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
                 ) {
                     JTag(text = statusLabel, status = status)
+                    if (scopeLabel != null) {
+                        Text(
+                            text = scopeLabel,
+                            style = PersonaTheme.type.micro,
+                            color = palette.ink2,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .testTag("core-task-row-scope-${row.id.raw}"),
+                        )
+                    }
                     if (updated.isNotEmpty()) {
                         Text(
                             text = updated,

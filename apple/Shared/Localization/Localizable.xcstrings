@@ -33369,6 +33369,29 @@
       },
       "extractionState": "manual"
     },
+    "Answer question [Tasks Kernel]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Answer question"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "質問に回答"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回答问题"
+          }
+        }
+      }
+    },
     "Answer questions and approvals with a number or text": {
       "localizations": {
         "en": {
@@ -35618,6 +35641,29 @@
         }
       }
     },
+    "Approve action [Tasks Kernel]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Approve action"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "操作の承認"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "批准操作"
+          }
+        }
+      }
+    },
     "Approve it by tapping on screen": {
       "localizations": {
         "en": {
@@ -35683,6 +35729,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "用精确回复批准当前展示的一批操作，不授予持续权限。"
+          }
+        }
+      }
+    },
+    "Approve plan [Tasks Kernel]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Approve plan"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "計画の承認"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "批准计划"
           }
         }
       }
@@ -45262,6 +45331,29 @@
         }
       }
     },
+    "Check duplicate [Tasks Kernel]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check duplicate"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重複の確認"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认是否重复"
+          }
+        }
+      }
+    },
     "Check progress [Supervision Activity]": {
       "localizations": {
         "en": {
@@ -45899,6 +45991,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "该模式来自更新版本的助手。在上方选择任意模式即可更改。"
+          }
+        }
+      }
+    },
+    "Confirm steps [Tasks Kernel]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirm steps"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手順の確認"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认步骤"
           }
         }
       }
@@ -97574,6 +97689,29 @@
       },
       "extractionState": "manual"
     },
+    "Fill in form [Tasks Kernel]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fill in form"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フォーム入力"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "填写表单"
+          }
+        }
+      }
+    },
     "Fold Background Updates": {
       "extractionState": "manual",
       "localizations": {
@@ -130665,6 +130803,29 @@
         }
       }
     },
+    "Make a decision [Tasks Kernel]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Make a decision"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "判断が必要"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待你决定"
+          }
+        }
+      }
+    },
     "Make sure it's on and Persona Link is running, then reconnect": {
       "localizations": {
         "en": {
@@ -137839,6 +138000,29 @@
         }
       }
     },
+    "Password or key [Tasks Kernel]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Password or key"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "パスワード・キー入力"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "填写密码或密钥"
+          }
+        }
+      }
+    },
     "Past the agreed time [Supervision Trigger]": {
       "localizations": {
         "en": {
@@ -138282,6 +138466,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "等待验收"
+          }
+        }
+      }
+    },
+    "Ready to check [Tasks Kernel]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ready to check"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "検収待ち"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待你验收"
           }
         }
       }
@@ -138826,6 +139033,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "边看边聊"
+          }
+        }
+      }
+    },
+    "Sign in again [Tasks Kernel]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in again"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再ログイン"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新登录"
           }
         }
       }

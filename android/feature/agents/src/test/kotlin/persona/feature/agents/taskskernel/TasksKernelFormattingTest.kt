@@ -9,9 +9,15 @@ import org.junit.Test
 import persona.core.contracts.api.CoreTaskGate
 import persona.core.contracts.api.PersonalTodoItem
 import persona.core.contracts.api.PersonalTodoPage
+import persona.core.contracts.generated.CoreTaskIdle
+import persona.core.contracts.generated.CoreTaskIdleReason
+import persona.core.contracts.generated.CoreTaskNeeds
+import persona.core.contracts.generated.CoreTaskNeedsKind
 import persona.core.contracts.generated.CoreTaskPhase
 import persona.core.contracts.generated.CoreTaskPrerequisite
 import persona.core.contracts.generated.CoreTaskWait
+import persona.core.contracts.generated.CoreTaskWorking
+import persona.core.contracts.generated.CoreTaskWorkingReason
 import persona.core.contracts.generated.TaskID
 import persona.core.contracts.generated.TaskManagerID
 import persona.core.contracts.generated.TaskSummary
@@ -174,5 +180,131 @@ class TasksKernelFormattingTest {
         assertTrue(month.showDone)
 
         assertEquals(LocalDate.of(2026, 12, 16), shiftCalendarAnchor(anchor, CalendarMode.Week, 1))
+    }
+
+    @Test
+    fun statusTextRefinesNeedsYouByNeedsKindAndFallsBackForUnknownOrOlderManagers() {
+        val expectedByKind = listOf(
+            CoreTaskNeedsKind.Decision to R.string.agents_tasks_kernel_needs_decision,
+            CoreTaskNeedsKind.Verify to R.string.agents_tasks_kernel_needs_verify,
+            CoreTaskNeedsKind.Retry to R.string.agents_tasks_kernel_idle_start_failed,
+            CoreTaskNeedsKind.Signin to R.string.agents_tasks_kernel_needs_signin,
+            CoreTaskNeedsKind.StepsProposed to R.string.agents_tasks_kernel_needs_steps_proposed,
+            CoreTaskNeedsKind.Duplicate to R.string.agents_tasks_kernel_needs_duplicate,
+            CoreTaskNeedsKind.Question to R.string.agents_tasks_kernel_needs_question,
+            CoreTaskNeedsKind.Plan to R.string.agents_tasks_kernel_needs_plan,
+            CoreTaskNeedsKind.Tool to R.string.agents_tasks_kernel_needs_tool,
+            CoreTaskNeedsKind.Secret to R.string.agents_tasks_kernel_needs_secret,
+            CoreTaskNeedsKind.Form to R.string.agents_tasks_kernel_needs_form,
+        )
+        for ((kind, expectedRes) in expectedByKind) {
+            val row = summary("t-${kind.raw}", "Task", CoreTaskPhase.NeedsYou).copy(needs = CoreTaskNeeds(kind = kind))
+            assertEquals(UiText.Res(expectedRes), TasksKernelFormat.statusText(row))
+        }
+
+        val missingNeeds = summary("t-missing", "Task", CoreTaskPhase.NeedsYou)
+        assertEquals(UiText.Res(R.string.agents_tasks_kernel_phase_needs_you), TasksKernelFormat.statusText(missingNeeds))
+
+        val unknownKind = summary("t-unknown", "Task", CoreTaskPhase.NeedsYou)
+            .copy(needs = CoreTaskNeeds(kind = CoreTaskNeedsKind.Unknown("future_kind")))
+        assertEquals(UiText.Res(R.string.agents_tasks_kernel_phase_needs_you), TasksKernelFormat.statusText(unknownKind))
+
+        val otherPhase = summary("t-working", "Task", CoreTaskPhase.Working)
+            .copy(needs = CoreTaskNeeds(kind = CoreTaskNeedsKind.Plan))
+        assertEquals(UiText.Res(R.string.agents_tasks_kernel_phase_working), TasksKernelFormat.statusText(otherPhase))
+    }
+
+    @Test
+    fun scopeLabelPrefersDirectionAndFallsBackToProject() {
+        val both = summary("t-1", "Task").copy(effectiveDirectionName = "  Core Platform  ", project = "api")
+        assertEquals("Core Platform", TasksKernelFormat.scopeLabel(both))
+
+        val projectOnly = summary("t-2", "Task").copy(effectiveDirectionName = "   ", project = "  android-app  ")
+        assertEquals("android-app", TasksKernelFormat.scopeLabel(projectOnly))
+
+        val legacy = summary("t-3", "Task")
+        assertNull(TasksKernelFormat.scopeLabel(legacy))
+
+        val blanks = summary("t-4", "Task").copy(effectiveDirectionName = "", project = "   ")
+        assertNull(TasksKernelFormat.scopeLabel(blanks))
+    }
+
+    @Test
+    fun activityTimestampPrefersPhaseTimestampAndFallsBackToUpdatedAt() {
+        val updated = "2026-12-09T10:00:00Z"
+
+        assertEquals(
+            "2026-12-09T09:30:00Z",
+            TasksKernelFormat.activityTimestamp(
+                summary("c-1", "Cancelled", CoreTaskPhase.Cancelled).copy(
+                    cancelledAt = "2026-12-09T09:30:00Z",
+                    doneAt = "2026-12-09T09:00:00Z",
+                ),
+            ),
+        )
+        assertEquals(
+            "2026-12-09T09:00:00Z",
+            TasksKernelFormat.activityTimestamp(
+                summary("c-2", "Cancelled", CoreTaskPhase.Cancelled).copy(doneAt = "2026-12-09T09:00:00Z"),
+            ),
+        )
+        assertEquals(
+            updated,
+            TasksKernelFormat.activityTimestamp(summary("c-3", "Cancelled", CoreTaskPhase.Cancelled)),
+        )
+        assertEquals(
+            "2026-12-09T08:45:00Z",
+            TasksKernelFormat.activityTimestamp(
+                summary("d-1", "Done", CoreTaskPhase.Done).copy(doneAt = "2026-12-09T08:45:00Z"),
+            ),
+        )
+        assertEquals(
+            updated,
+            TasksKernelFormat.activityTimestamp(summary("d-2", "Done", CoreTaskPhase.Done)),
+        )
+        assertEquals(
+            "2026-12-09T08:30:00Z",
+            TasksKernelFormat.activityTimestamp(
+                summary("n-1", "Needs you", CoreTaskPhase.NeedsYou).copy(
+                    needs = CoreTaskNeeds(kind = CoreTaskNeedsKind.Plan, since = "2026-12-09T08:30:00Z"),
+                ),
+            ),
+        )
+        assertEquals(
+            updated,
+            TasksKernelFormat.activityTimestamp(summary("n-2", "Needs you", CoreTaskPhase.NeedsYou)),
+        )
+        assertEquals(
+            "2026-12-09T08:15:00Z",
+            TasksKernelFormat.activityTimestamp(
+                summary("w-1", "Working", CoreTaskPhase.Working).copy(
+                    working = CoreTaskWorking(reason = CoreTaskWorkingReason.Starting, since = "2026-12-09T08:15:00Z"),
+                ),
+            ),
+        )
+        assertEquals(
+            updated,
+            TasksKernelFormat.activityTimestamp(summary("w-2", "Working", CoreTaskPhase.Working)),
+        )
+        assertEquals(
+            "2026-12-09T08:00:00Z",
+            TasksKernelFormat.activityTimestamp(
+                summary("i-1", "Idle", CoreTaskPhase.Idle).copy(
+                    idle = CoreTaskIdle(reason = CoreTaskIdleReason.Stopped, since = "2026-12-09T08:00:00Z"),
+                ),
+            ),
+        )
+        assertEquals(
+            updated,
+            TasksKernelFormat.activityTimestamp(summary("i-2", "Idle", CoreTaskPhase.Idle)),
+        )
+        assertEquals(
+            updated,
+            TasksKernelFormat.activityTimestamp(summary("wait-1", "Waiting", CoreTaskPhase.Waiting)),
+        )
+        assertEquals(
+            updated,
+            TasksKernelFormat.activityTimestamp(summary("rev-1", "Review", CoreTaskPhase.PendingReview)),
+        )
     }
 }

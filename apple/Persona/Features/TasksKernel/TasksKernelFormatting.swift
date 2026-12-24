@@ -179,18 +179,82 @@ nonisolated enum TasksKernelFormat {
         }
     }
 
-    /// The status chip's words (#24266): why an idle task is idle when the hub says, so work an Agent already did does
-    /// not read "Idle"; else the phase. A task nobody has started, an older hub (no `idle`) and a reason this build does
-    /// not know keep the phase's word. Each reason uses the words iOS already has for it.
+    static func needsKindTitle(_ kind: CoreTaskNeedsKind) -> String? {
+        switch kind {
+        case .decision: return String(localized: "Make a decision [Tasks Kernel]")
+        case .verify: return String(localized: "Ready to check [Tasks Kernel]")
+        case .retry: return String(localized: "Didn't Start")
+        case .signin: return String(localized: "Sign in again [Tasks Kernel]")
+        case .stepsProposed: return String(localized: "Confirm steps [Tasks Kernel]")
+        case .duplicate: return String(localized: "Check duplicate [Tasks Kernel]")
+        case .question: return String(localized: "Answer question [Tasks Kernel]")
+        case .plan: return String(localized: "Approve plan [Tasks Kernel]")
+        case .tool: return String(localized: "Approve action [Tasks Kernel]")
+        case .secret: return String(localized: "Password or key [Tasks Kernel]")
+        case .form: return String(localized: "Fill in form [Tasks Kernel]")
+        case .unknown: return nil
+        }
+    }
+
+    /// The status chip's words (#24266): why an idle task is idle or what a needs-you task asks when the hub says;
+    /// else the phase. A task nobody has started, an older hub (no `idle`/`needs`) and a value this build does not
+    /// know keep the phase's word.
     static func statusTitle(_ summary: TaskSummary) -> String {
-        guard summary.phase == .idle, let idle = summary.idle else { return phaseTitle(summary.phase) }
-        switch idle.reason {
-        case .queued: return String(localized: "Queued [Tasks Kernel]")
-        case .startFailed: return String(localized: "Didn't Start")
-        case .finished: return StateName.followUp.text
-        case .stopped: return String(localized: "Nobody is working on this")
-        case .computerOffline: return String(localized: "Computer Offline [Tasks Kernel]")
-        case .notStarted, .unknown: return phaseTitle(summary.phase)
+        switch summary.phase {
+        case .idle:
+            guard let idle = summary.idle else { return phaseTitle(summary.phase) }
+            switch idle.reason {
+            case .queued: return String(localized: "Queued [Tasks Kernel]")
+            case .startFailed: return String(localized: "Didn't Start")
+            case .finished: return StateName.followUp.text
+            case .stopped: return String(localized: "Nobody is working on this")
+            case .computerOffline: return String(localized: "Computer Offline [Tasks Kernel]")
+            case .notStarted, .unknown: return phaseTitle(summary.phase)
+            }
+        case .needsYou:
+            if let kind = summary.needs?.kind, let title = needsKindTitle(kind) {
+                return title
+            }
+            return phaseTitle(summary.phase)
+        default:
+            return phaseTitle(summary.phase)
+        }
+    }
+
+    /// Direction or project label for a Core Task row: prefers `effectiveDirectionName`, falls back to `project`.
+    static func scopeLabel(_ summary: TaskSummary) -> String? {
+        if let direction = summary.effectiveDirectionName?.trimmingCharacters(in: .whitespacesAndNewlines), !direction.isEmpty {
+            return direction
+        }
+        if let project = summary.project?.trimmingCharacters(in: .whitespacesAndNewlines), !project.isEmpty {
+            return project
+        }
+        return nil
+    }
+
+    private static func nonEmptyTimestamp(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    /// Phase-relevant activity timestamp for a Core Task row, falling back to `updatedAt` on older managers or missing
+    /// phase timestamps.
+    static func activityTimestamp(_ summary: TaskSummary) -> String {
+        switch summary.phase {
+        case .cancelled:
+            return nonEmptyTimestamp(summary.cancelledAt) ?? nonEmptyTimestamp(summary.doneAt) ?? summary.updatedAt
+        case .done:
+            return nonEmptyTimestamp(summary.doneAt) ?? summary.updatedAt
+        case .needsYou:
+            return nonEmptyTimestamp(summary.needs?.since) ?? summary.updatedAt
+        case .working:
+            return nonEmptyTimestamp(summary.working?.since) ?? summary.updatedAt
+        case .idle:
+            return nonEmptyTimestamp(summary.idle?.since) ?? summary.updatedAt
+        case .waiting, .pendingReview, .unknown:
+            return summary.updatedAt
         }
     }
 

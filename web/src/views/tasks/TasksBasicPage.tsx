@@ -43,8 +43,10 @@ import {
   setCachedTaskList,
   shouldContinueTaskPaging,
   subscribeTaskCache,
+  taskActivityTime,
   taskCompositeKey,
   taskListApiFilter,
+  taskScopeLabel,
   taskStatusLabel,
   tasksSearchOnHub,
   taskPhaseTone,
@@ -845,6 +847,8 @@ export function TasksBasicPage({ selectedId, manager: routeManager, standalone, 
                         const isTerminal = isTerminalTaskPhase(task.phase);
                         const statusTone = isTerminal ? "muted" : taskPhaseTone(task.phase);
                         const statusText = taskStatusLabel(task);
+                        const scopeLabel = taskScopeLabel(task);
+                        const activityTime = taskActivityTime(task);
                         const rawWaitText = waitSummary(task);
                         const waitText = rawWaitText && rawWaitText !== statusText ? rawWaitText : "";
                         const cachedDetail = getCachedTaskDetail(task.manager, task.id);
@@ -871,10 +875,11 @@ export function TasksBasicPage({ selectedId, manager: routeManager, standalone, 
                             >
                               <TaskListRowContent
                                 title={task.title}
-                                timeText={ago(task.updated_at) || formatDate(task.updated_at)}
+                                timeText={ago(activityTime) || formatDate(activityTime)}
                                 statusText={statusText}
                                 statusTone={statusTone}
                                 phase={typeof parsedPhase === "string" ? parsedPhase : "unknown"}
+                                scopeLabel={scopeLabel}
                                 waitText={waitText || undefined}
                                 agentCountText={agentCount > 0 ? t("tasks-core.agent_count", { count: agentCount }) : undefined}
                                 managerLabel={managerLabel || undefined}

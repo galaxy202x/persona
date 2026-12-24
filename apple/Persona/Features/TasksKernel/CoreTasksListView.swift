@@ -479,7 +479,8 @@ private struct CoreTaskRow: View, Equatable {
     var body: some View {
         let tone = TasksKernelFormat.phaseTone(row.phase)
         let waitText = TasksKernelFormat.waitSummary(row.wait)
-        let updatedText = TasksKernelFormat.shortTimestamp(row.updatedAt)
+        let scopeLabel = TasksKernelFormat.scopeLabel(row)
+        let updatedText = TasksKernelFormat.shortTimestamp(TasksKernelFormat.activityTimestamp(row))
 
         HStack(alignment: .top, spacing: Theme.Space.m) {
             ThemedIcon(TasksKernelFormat.phaseSymbol(row.phase))
@@ -507,6 +508,9 @@ private struct CoreTaskRow: View, Equatable {
                         look: .tone(tone),
                         compact: true
                     )
+                    if let scopeLabel {
+                        Chip(text: scopeLabel, look: .neutral, compact: true)
+                    }
                     if let managerLabel, !managerLabel.isEmpty {
                         Chip(text: managerLabel, symbol: Theme.Icon.person, look: .neutral, compact: true)
                     }

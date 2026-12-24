@@ -35,6 +35,17 @@
     <string name="agents_tasks_kernel_idle_stopped">停止</string>
     <string name="agents_tasks_kernel_idle_computer_offline">コンピューターがオフライン</string>
 
+    <string name="agents_tasks_kernel_needs_decision">判断が必要</string>
+    <string name="agents_tasks_kernel_needs_verify">検収待ち</string>
+    <string name="agents_tasks_kernel_needs_signin">再ログイン</string>
+    <string name="agents_tasks_kernel_needs_steps_proposed">手順の確認</string>
+    <string name="agents_tasks_kernel_needs_duplicate">重複の確認</string>
+    <string name="agents_tasks_kernel_needs_question">質問に回答</string>
+    <string name="agents_tasks_kernel_needs_plan">計画の承認</string>
+    <string name="agents_tasks_kernel_needs_tool">操作の承認</string>
+    <string name="agents_tasks_kernel_needs_secret">パスワード・キー入力</string>
+    <string name="agents_tasks_kernel_needs_form">フォーム入力</string>
+
     <string name="agents_tasks_kernel_blocked_by_single">「%1$s」にブロックされています</string>
     <string name="agents_tasks_kernel_blocked_by_more">「%1$s」ほか %2$d 件にブロックされています</string>
     <string name="agents_tasks_kernel_wait_user">あなたの回答待ち</string>

@@ -10,6 +10,7 @@ import persona.core.contracts.api.PersonalTodoItem
 import persona.core.contracts.api.PersonalTodoPage
 import persona.core.contracts.api.PersonalTodoPriority
 import persona.core.contracts.generated.CoreTaskIdleReason
+import persona.core.contracts.generated.CoreTaskNeedsKind
 import persona.core.contracts.generated.CoreTaskPhase
 import persona.core.contracts.generated.CoreTaskWait
 import persona.core.contracts.generated.TaskID
@@ -119,13 +120,52 @@ object TasksKernelFormat {
         is CoreTaskIdleReason.Unknown -> null
     }
 
-    /** Status pill text for a Core Task row: prefers specific idle reason when idle, otherwise phase label. */
+    @StringRes
+    fun needsKindLabelRes(kind: CoreTaskNeedsKind): Int? = when (kind) {
+        CoreTaskNeedsKind.Decision -> R.string.agents_tasks_kernel_needs_decision
+        CoreTaskNeedsKind.Verify -> R.string.agents_tasks_kernel_needs_verify
+        CoreTaskNeedsKind.Retry -> R.string.agents_tasks_kernel_idle_start_failed
+        CoreTaskNeedsKind.Signin -> R.string.agents_tasks_kernel_needs_signin
+        CoreTaskNeedsKind.StepsProposed -> R.string.agents_tasks_kernel_needs_steps_proposed
+        CoreTaskNeedsKind.Duplicate -> R.string.agents_tasks_kernel_needs_duplicate
+        CoreTaskNeedsKind.Question -> R.string.agents_tasks_kernel_needs_question
+        CoreTaskNeedsKind.Plan -> R.string.agents_tasks_kernel_needs_plan
+        CoreTaskNeedsKind.Tool -> R.string.agents_tasks_kernel_needs_tool
+        CoreTaskNeedsKind.Secret -> R.string.agents_tasks_kernel_needs_secret
+        CoreTaskNeedsKind.Form -> R.string.agents_tasks_kernel_needs_form
+        is CoreTaskNeedsKind.Unknown -> null
+    }
+
+    /** Status pill text for a Core Task row: prefers specific idle reason or needs kind when present, otherwise phase label. */
     fun statusText(row: TaskSummary): UiText {
         if (row.phase == CoreTaskPhase.Idle) {
             val idleRes = row.idle?.reason?.let(::idleReasonLabelRes)
             if (idleRes != null) return UiText.Res(idleRes)
         }
+        if (row.phase == CoreTaskPhase.NeedsYou) {
+            val needsRes = row.needs?.kind?.let(::needsKindLabelRes)
+            if (needsRes != null) return UiText.Res(needsRes)
+        }
         return UiText.Res(phaseLabelRes(row.phase))
+    }
+
+    /** Direction or project label for a Core Task row: prefers [TaskSummary.effectiveDirectionName], falls back to [TaskSummary.project]. */
+    fun scopeLabel(row: TaskSummary): String? =
+        row.effectiveDirectionName?.trim()?.takeIf(String::isNotEmpty)
+            ?: row.project?.trim()?.takeIf(String::isNotEmpty)
+
+    /** Phase-relevant activity timestamp for a Core Task row, falling back to [TaskSummary.updatedAt] on older managers or missing timestamps. */
+    fun activityTimestamp(row: TaskSummary): String {
+        val preferred = when (row.phase) {
+            CoreTaskPhase.Cancelled -> row.cancelledAt?.trim()?.takeIf(String::isNotEmpty)
+                ?: row.doneAt?.trim()?.takeIf(String::isNotEmpty)
+            CoreTaskPhase.Done -> row.doneAt?.trim()?.takeIf(String::isNotEmpty)
+            CoreTaskPhase.NeedsYou -> row.needs?.since?.trim()?.takeIf(String::isNotEmpty)
+            CoreTaskPhase.Working -> row.working?.since?.trim()?.takeIf(String::isNotEmpty)
+            CoreTaskPhase.Idle -> row.idle?.since?.trim()?.takeIf(String::isNotEmpty)
+            CoreTaskPhase.Waiting, CoreTaskPhase.PendingReview, is CoreTaskPhase.Unknown -> null
+        }
+        return preferred ?: row.updatedAt
     }
 
     @StringRes

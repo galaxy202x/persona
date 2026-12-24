@@ -2,7 +2,13 @@
 // work an Agent already did does not read "not started". An older hub sends no `idle`: the phase alone, as before.
 import { t } from "../../i18n";
 import { stateName } from "../../lib/state-labels";
-import { parseCoreTaskIdleReason, parseCoreTaskPhase, type CoreTaskIdleReason } from "../../lib/task-core-wire";
+import {
+  parseCoreTaskIdleReason,
+  parseCoreTaskNeedsKind,
+  parseCoreTaskPhase,
+  type CoreTaskIdleReason,
+  type CoreTaskNeedsKind,
+} from "../../lib/task-core-wire";
 import { parseTaskWaitKind, type CoreTaskWait } from "../../lib/task-wait-wire";
 import type { TaskSummary } from "./types";
 
@@ -25,6 +31,34 @@ function idleWords(reason: CoreTaskIdleReason): string {
   }
 }
 
+/** The words for what a needs_you task asks of the owner, reusing the shared task-glance and state-label copy. */
+function needsWords(kind: CoreTaskNeedsKind): string {
+  switch (kind) {
+    case "decision":
+      return t("task-glance.needs_decision");
+    case "verify":
+      return t("task-glance.verify");
+    case "retry":
+      return stateName("failed");
+    case "signin":
+      return t("task-glance.needs_signin");
+    case "steps_proposed":
+      return t("task-glance.needs_steps_proposed");
+    case "duplicate":
+      return t("task-glance.needs_duplicate");
+    case "question":
+      return t("task-glance.needs_question");
+    case "plan":
+      return t("task-glance.needs_plan");
+    case "tool":
+      return t("task-glance.needs_tool");
+    case "secret":
+      return t("task-glance.needs_secret");
+    case "form":
+      return t("task-glance.needs_form");
+  }
+}
+
 /** Why an idle task is idle, in words; undefined for any other phase, a hub that does not say, or a reason this build
  *  does not know. */
 export function taskIdleText(task: Pick<TaskSummary, "phase" | "idle">): string | undefined {
@@ -33,12 +67,56 @@ export function taskIdleText(task: Pick<TaskSummary, "phase" | "idle">): string 
   return typeof reason === "string" ? idleWords(reason) : undefined;
 }
 
-/** The task's status label: why it is idle when the hub says, else its phase. */
-export function taskStatusLabel(task: Pick<TaskSummary, "phase" | "idle">): string {
+/** What a needs_you task asks of the owner, in words; undefined for any other phase, a hub that does not say, or a
+ *  kind this build does not know. */
+export function taskNeedsText(task: Pick<TaskSummary, "phase" | "needs">): string | undefined {
+  if (task.phase !== "needs_you" || !task.needs) return undefined;
+  const kind = parseCoreTaskNeedsKind(task.needs.kind);
+  return typeof kind === "string" ? needsWords(kind) : undefined;
+}
+
+/** The task's status label: why it is idle or what it needs from you when the hub says, else its phase. */
+export function taskStatusLabel(task: Pick<TaskSummary, "phase" | "idle" | "needs">): string {
   const idle = taskIdleText(task);
   if (idle) return idle;
+  const needs = taskNeedsText(task);
+  if (needs) return needs;
   const phase = parseCoreTaskPhase(task.phase);
   return typeof phase === "string" ? t(`tasks-core.phase_${phase}`) : t("tasks-core.phase_unknown");
+}
+
+/** Direction or project label for a task list row: prefers effective_direction_name, falls back to project. */
+export function taskScopeLabel(task: Pick<TaskSummary, "effective_direction_name" | "project">): string | undefined {
+  const direction = task.effective_direction_name?.trim();
+  if (direction) return direction;
+  const project = task.project?.trim();
+  return project || undefined;
+}
+
+function nonEmptyTime(value?: string): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed || undefined;
+}
+
+/** Phase-relevant activity timestamp for a task list row, falling back to updated_at when absent or from older
+ *  managers. */
+export function taskActivityTime(
+  task: Pick<TaskSummary, "phase" | "updated_at" | "cancelled_at" | "done_at" | "needs" | "working" | "idle">,
+): string {
+  switch (parseCoreTaskPhase(task.phase)) {
+    case "cancelled":
+      return nonEmptyTime(task.cancelled_at) ?? nonEmptyTime(task.done_at) ?? task.updated_at;
+    case "done":
+      return nonEmptyTime(task.done_at) ?? task.updated_at;
+    case "needs_you":
+      return nonEmptyTime(task.needs?.since) ?? task.updated_at;
+    case "working":
+      return nonEmptyTime(task.working?.since) ?? task.updated_at;
+    case "idle":
+      return nonEmptyTime(task.idle?.since) ?? task.updated_at;
+    default:
+      return task.updated_at;
+  }
 }
 
 /** A second line for a row whose status the row does not spell out (the workspace rail): why it is idle, except
