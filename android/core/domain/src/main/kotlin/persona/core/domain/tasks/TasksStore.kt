@@ -23,6 +23,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import persona.core.contracts.AgentState
@@ -88,6 +89,8 @@ import persona.core.domain.views.AssistantViewStore
  * The to-dos last read from this pairing's hub, kept on the phone (iOS TodoStore's StateCache): a cold start or an open
  * without the hub shows them instead of "No to-dos" until the hub answers.
  */
+private val staleDraftJson = Json { ignoreUnknownKeys = true }
+
 /** A brief row's durable action result, shared by every copy of the same round in the conversation. */
 enum class BriefOutcome {
     Taken,
@@ -2395,8 +2398,21 @@ class TasksStore(
         val latest = _feeds.value[card.conversation]?.firstOrNull { it.id == card.id } ?: card
         val original = card.field("draft") ?: return
         if (latest.kind != "message" || !latest.canSend || latest.field("draft") != original) return
+        val beforeVersion = synchronized(feedLock) { feedVersions[card.id] }
         act(card.id, onError) {
-            val dismissal = api.dismissMessage(card.id, original)
+            val dismissal = try {
+                api.dismissMessage(card.id, original)
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                val coded = hubCodedFailure(error)
+                if (coded?.status == 409 && coded.code == "task_draft_stale") {
+                    val updated = parseStaleDraftItem(coded.rawBody, card) ?: refreshStaleMessageCard(card)
+                    if (updated != null) applyStaleDraftCard(card, beforeVersion, updated)
+                    val now = _feeds.value[card.conversation]?.firstOrNull { it.id == card.id } ?: card
+                    if (!now.canSend) return@act
+                }
+                throw error
+            }
             check(dismissal.item.id == card.id && dismissal.item.conversation == card.conversation)
             synchronized(feedLock) {
                 val current = _feeds.value[card.conversation]?.firstOrNull { it.id == card.id } ?: card
@@ -2412,8 +2428,18 @@ class TasksStore(
         val card = dismissal.item
         val captured = _feeds.value[card.conversation]?.firstOrNull { it.id == card.id } ?: return
         if (captured.field("dismissal_id") != dismissal.dismissalId || captured.sent != null || captured.filedAt != null) return
+        val beforeVersion = synchronized(feedLock) { feedVersions[card.id] }
         act(card.id, onError) {
-            val restored = api.undoDismissMessage(card.id, dismissal.dismissalId)
+            val restored = try {
+                api.undoDismissMessage(card.id, dismissal.dismissalId)
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                val coded = hubCodedFailure(error)
+                if (coded?.status == 409 && coded.code == "task_draft_stale") {
+                    parseStaleDraftItem(coded.rawBody, card)?.let { applyStaleDraftCard(card, beforeVersion, it) }
+                }
+                throw error
+            }
             check(restored.id == card.id && restored.conversation == card.conversation)
             synchronized(feedLock) {
                 val current = _feeds.value[card.conversation]?.firstOrNull { it.id == card.id }
@@ -2421,6 +2447,28 @@ class TasksStore(
                     later.update { it - card.id }
                     received(listOf(restored))
                 }
+            }
+        }
+    }
+
+    private fun parseStaleDraftItem(rawBody: String?, card: FeedItem): FeedItem? {
+        if (rawBody.isNullOrBlank()) return null
+        val obj = runCatching { staleDraftJson.parseToJsonElement(rawBody) as? JsonObject }.getOrNull() ?: return null
+        val elem = obj["item"] ?: return null
+        val item = runCatching { staleDraftJson.decodeFromJsonElement(FeedItem.serializer(), elem) }.getOrNull() ?: return null
+        return item.takeIf { it.id == card.id && it.conversation == card.conversation }
+    }
+
+    private suspend fun refreshStaleMessageCard(card: FeedItem): FeedItem? {
+        if (card.conversation.isBlank()) return null
+        val since = card.at?.let { runCatching { Instant.parse(it).minusSeconds(1).toString() }.getOrNull() } ?: return null
+        return runCatching { readFeedPages(card.conversation, since) }.getOrNull()?.items?.firstOrNull { it.id == card.id }
+    }
+
+    private fun applyStaleDraftCard(card: FeedItem, beforeVersion: Long?, updated: FeedItem) {
+        synchronized(feedLock) {
+            if (feedVersions[card.id] == beforeVersion) {
+                received(listOf(updated))
             }
         }
     }

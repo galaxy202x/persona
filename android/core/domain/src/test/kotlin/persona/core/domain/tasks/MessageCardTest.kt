@@ -450,4 +450,97 @@ class MessageCardTest {
         assertTrue(api.replies.isEmpty())
         assertTrue(errors.single().message.orEmpty().contains("【预计今晚 / 几点前】"))
     }
+
+    private class StaleDraftError(
+        override val rawBody: String?,
+    ) : RuntimeException("Draft changed"), persona.core.contracts.api.HubCodedFailure {
+        override val status: Int = 409
+        override val code: String = "task_draft_stale"
+    }
+
+    @Test fun dismissReconcilesInline409FiledItemSilently() = kotlinx.coroutines.test.runTest {
+        val original = card(extra = mapOf("draft" to "Original draft"))
+        val filed = card(extra = mapOf("draft" to "Original draft", "filed_at" to "2026-12-25T05:36:20Z"))
+        val api = Api(CompletableDeferred(Unit), listOf(original))
+        val store = TasksStore(api, Connection(), backgroundScope)
+        store.load("c1"); runCurrent()
+        val body = kotlinx.serialization.json.Json.encodeToString(
+            JsonObject.serializer(),
+            buildJsonObject {
+                put("code", "task_draft_stale")
+                put("item", kotlinx.serialization.json.Json.encodeToJsonElement(FeedItem.serializer(), filed))
+            },
+        )
+        api.dismissError = StaleDraftError(body)
+        val errors = mutableListOf<Throwable>()
+        var dismissed = false
+        store.dismissMessage(original, { errors += it }) { dismissed = true }
+        runCurrent()
+        assertTrue(errors.isEmpty())
+        assertFalse(dismissed)
+        assertEquals("2026-12-25T05:36:20Z", store.feeds.value["c1"]!!.single().filedAt)
+        assertFalse(store.feeds.value["c1"]!!.single().canSend)
+        assertTrue(store.busy.value.isEmpty())
+    }
+
+    @Test fun dismissUpdatesDraftAndReportsErrorWhen409CardRemainsOpen() = kotlinx.coroutines.test.runTest {
+        val original = card(extra = mapOf("draft" to "Original draft"))
+        val updated = card(extra = mapOf("draft" to "Updated draft"))
+        val api = Api(CompletableDeferred(Unit), listOf(original))
+        val store = TasksStore(api, Connection(), backgroundScope)
+        store.load("c1"); runCurrent()
+        val body = kotlinx.serialization.json.Json.encodeToString(
+            JsonObject.serializer(),
+            buildJsonObject {
+                put("code", "task_draft_stale")
+                put("item", kotlinx.serialization.json.Json.encodeToJsonElement(FeedItem.serializer(), updated))
+            },
+        )
+        api.dismissError = StaleDraftError(body)
+        val errors = mutableListOf<Throwable>()
+        store.dismissMessage(original, { errors += it }) { error("should not dismiss") }
+        runCurrent()
+        assertEquals(1, errors.size)
+        assertEquals("Updated draft", store.feeds.value["c1"]!!.single().field("draft"))
+        assertTrue(store.feeds.value["c1"]!!.single().canSend)
+    }
+
+    @Test fun dismissFallsBackToTargetedRefreshWhenOlderHub409OmitsItem() = kotlinx.coroutines.test.runTest {
+        val original = card(extra = mapOf("draft" to "Original draft"))
+        val filed = card(extra = mapOf("draft" to "Original draft", "filed_at" to "2026-12-25T05:36:20Z"))
+        val api = Api(CompletableDeferred(Unit), listOf(original))
+        val store = TasksStore(api, Connection(), backgroundScope)
+        store.load("c1"); runCurrent()
+        api.items = listOf(filed)
+        api.dismissError = StaleDraftError("""{"code":"task_draft_stale","error":"Draft changed"}""")
+        val errors = mutableListOf<Throwable>()
+        store.dismissMessage(original, { errors += it }) { error("should not dismiss") }
+        runCurrent()
+        assertTrue(errors.isEmpty())
+        assertEquals("2026-12-25T05:36:20Z", store.feeds.value["c1"]!!.single().filedAt)
+        assertFalse(store.feeds.value["c1"]!!.single().canSend)
+    }
+
+    @Test fun undoDismissReconcilesInline409ItemBeforeReportingError() = kotlinx.coroutines.test.runTest {
+        val original = card(extra = mapOf("draft" to "Original draft"))
+        val filed = card(extra = mapOf("draft" to "Original draft", "filed_at" to "2026-12-25T05:36:20Z"))
+        val api = Api(CompletableDeferred(Unit), listOf(original))
+        val store = TasksStore(api, Connection(), backgroundScope)
+        store.load("c1"); runCurrent()
+        var receipt: persona.core.contracts.api.MessageDraftDismissal? = null
+        store.dismissMessage(original, { throw it }) { receipt = it }; runCurrent()
+        val body = kotlinx.serialization.json.Json.encodeToString(
+            JsonObject.serializer(),
+            buildJsonObject {
+                put("code", "task_draft_stale")
+                put("item", kotlinx.serialization.json.Json.encodeToJsonElement(FeedItem.serializer(), filed))
+            },
+        )
+        api.undoError = StaleDraftError(body)
+        val errors = mutableListOf<Throwable>()
+        store.undoDismissMessage(receipt!!, { errors += it })
+        runCurrent()
+        assertEquals(1, errors.size)
+        assertEquals("2026-12-25T05:36:20Z", store.feeds.value["c1"]!!.single().filedAt)
+    }
 }
