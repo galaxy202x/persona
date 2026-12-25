@@ -213,7 +213,7 @@ func TestMessageDraftDecisionValidation(t *testing.T) {
 	}
 	// Filing the inbox item broadcasts a live card update and 409 dismiss carries the projected filed_at item.
 	eventsBefore := len(strings.Fields(h.f.eventTypes()))
-	if code, out := inboxCall(t, h.Service, http.MethodPost, "/api/v1/inbox/example:1/done", `{}`); code != 200 {
+	if code, out := inboxCall(t, h.Service, http.MethodPost, "/api/v1/inbox/example:1/done", `{"done":true}`); code != 200 {
 		t.Fatalf("done: %d %v", code, out)
 	}
 	if !strings.Contains(strings.Join(strings.Fields(h.f.eventTypes())[eventsBefore:], " "), "assistant_feed") {
