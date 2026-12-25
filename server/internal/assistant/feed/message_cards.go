@@ -25,7 +25,51 @@ type MessageCardSyncer struct {
 }
 
 type cardSyncLane struct {
-	again bool
+	active  bool
+	again   bool
+	waiters int
+	execMu  sync.Mutex
+}
+
+// WithRef runs fn under ref's serialization lane so card writes and broadcasts for ref cannot interleave with
+// live filing/reopening projections from SyncRefs.
+func (m *MessageCardSyncer) WithRef(ref string, fn func()) {
+	if fn == nil {
+		return
+	}
+	if ref == "" {
+		fn()
+		return
+	}
+	lane := m.enterExec(ref)
+	defer m.leaveExec(ref, lane)
+	fn()
+}
+
+func (m *MessageCardSyncer) enterExec(ref string) *cardSyncLane {
+	m.mu.Lock()
+	if m.lanes == nil {
+		m.lanes = map[string]*cardSyncLane{}
+	}
+	lane := m.lanes[ref]
+	if lane == nil {
+		lane = &cardSyncLane{}
+		m.lanes[ref] = lane
+	}
+	lane.waiters++
+	m.mu.Unlock()
+	lane.execMu.Lock()
+	return lane
+}
+
+func (m *MessageCardSyncer) leaveExec(ref string, lane *cardSyncLane) {
+	lane.execMu.Unlock()
+	m.mu.Lock()
+	lane.waiters--
+	if lane.waiters == 0 && !lane.active && m.lanes[ref] == lane {
+		delete(m.lanes, ref)
+	}
+	m.mu.Unlock()
 }
 
 // SyncInboxRows broadcasts live filing/reopening projections for saved inbox rows that have unsent message cards.
@@ -103,47 +147,61 @@ func (m *MessageCardSyncer) syncOne(
 	if m.lanes == nil {
 		m.lanes = map[string]*cardSyncLane{}
 	}
-	if lane, ok := m.lanes[ref]; ok {
+	lane := m.lanes[ref]
+	if lane == nil {
+		lane = &cardSyncLane{}
+		m.lanes[ref] = lane
+	}
+	if lane.active {
 		lane.again = true
 		m.mu.Unlock()
 		return
 	}
-	lane := &cardSyncLane{}
-	m.lanes[ref] = lane
+	lane.active = true
 	m.mu.Unlock()
 
 	defer func() {
 		m.mu.Lock()
-		if m.lanes[ref] == lane {
+		lane.active = false
+		if lane.waiters == 0 && m.lanes[ref] == lane {
 			delete(m.lanes, ref)
 		}
 		m.mu.Unlock()
 	}()
 
 	for {
-		cards, ok := read([]string{ref})
-		if ok && len(cards) > 0 {
-			ids := unsentCardRefs(cards)
-			if len(ids) > 0 {
-				sent := done(ctx, ids, true)
-				filed := done(ctx, ids, false)
-				for _, it := range cards {
-					if it.Kind != feedMessage || cardSentAt(it) != nil {
-						continue
-					}
-					if at, ok := sent[it.Ref]; ok && !at.Before(it.At) {
-						continue
-					}
-					if at, ok := filed[it.Ref]; ok {
-						it = patchMessageCard(it, "filed_at", at.UTC())
-					}
-					broadcast(ctx, it.Conversation, it)
-				}
+		lane.execMu.Lock()
+		func() {
+			defer lane.execMu.Unlock()
+			cards, ok := read([]string{ref})
+			if !ok || len(cards) == 0 {
+				return
 			}
-		}
+			ids := unsentCardRefs(cards)
+			if len(ids) == 0 {
+				return
+			}
+			sent := done(ctx, ids, true)
+			filed := done(ctx, ids, false)
+			for _, it := range cards {
+				if it.Kind != feedMessage || cardSentAt(it) != nil {
+					continue
+				}
+				if at, ok := sent[it.Ref]; ok && !at.Before(it.At) {
+					continue
+				}
+				if at, ok := filed[it.Ref]; ok {
+					it = patchMessageCard(it, "filed_at", at.UTC())
+				}
+				broadcast(ctx, it.Conversation, it)
+			}
+		}()
 		m.mu.Lock()
 		if !lane.again {
-			delete(m.lanes, ref)
+			lane.active = false
+			if lane.waiters == 0 && m.lanes[ref] == lane {
+				delete(m.lanes, ref)
+			}
 			m.mu.Unlock()
 			return
 		}

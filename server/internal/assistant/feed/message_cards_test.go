@@ -230,3 +230,132 @@ func TestMessageCardSyncerSerializesConcurrentArchiveThenReopen(t *testing.T) {
 		t.Fatalf("broadcast filed_at sequence = %+v, want [filedAt, nil]", events)
 	}
 }
+
+func TestMessageCardSyncerSerializesWithConcurrentCardWrite(t *testing.T) {
+	at := time.Date(2026, 12, 25, 5, 0, 0, 0, time.UTC)
+	filedAt := at.Add(time.Minute)
+	var storeMu sync.Mutex
+	cardBody := json.RawMessage(`{"draft":"reply"}`)
+	kept := func(refs []string) []assistantwire.FeedItem {
+		storeMu.Lock()
+		defer storeMu.Unlock()
+		if !slices.Contains(refs, "item-1") {
+			return nil
+		}
+		return []assistantwire.FeedItem{{
+			ID: "card-1", Conversation: "conv-1", At: at, Kind: feedMessage, Ref: "item-1",
+			Body: append([]byte(nil), cardBody...),
+		}}
+	}
+
+	var syncer MessageCardSyncer
+	syncEntered := make(chan struct{})
+	releaseSync := make(chan struct{})
+	var enteredOnce sync.Once
+	done := func(_ context.Context, _ []string, sentOnly bool) map[string]time.Time {
+		if sentOnly {
+			enteredOnce.Do(func() {
+				close(syncEntered)
+				<-releaseSync
+			})
+			return nil
+		}
+		return map[string]time.Time{"item-1": filedAt}
+	}
+
+	var eventsMu sync.Mutex
+	var events []string
+	record := func(body json.RawMessage) {
+		eventsMu.Lock()
+		events = append(events, string(body))
+		eventsMu.Unlock()
+	}
+	broadcast := func(_ context.Context, _ string, it assistantwire.FeedItem) {
+		record(it.Body)
+	}
+
+	// Case 1: SyncRefs reads first and pauses before broadcast; concurrent dismiss via WithRef must wait
+	// until SyncRefs finishes broadcasting so the dismissed state is emitted last and never overwritten.
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		syncer.SyncInboxRows(t.Context(), []db.InboxRow{{ID: "item-1"}}, nil, nil, kept, done, broadcast)
+	}()
+
+	<-syncEntered
+	dismissed := make(chan struct{})
+	go func() {
+		defer close(dismissed)
+		syncer.WithRef("item-1", func() {
+			storeMu.Lock()
+			cardBody = json.RawMessage(`{"draft":"reply","dismissed_at":"2026-12-25T05:02:00Z"}`)
+			body := append([]byte(nil), cardBody...)
+			storeMu.Unlock()
+			record(body)
+		})
+	}()
+
+	// Give WithRef time to block on the lane; it must not overtake SyncRefs.
+	select {
+	case <-dismissed:
+		t.Fatal("WithRef completed before SyncRefs released the ref lane")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(releaseSync)
+	wg.Wait()
+	<-dismissed
+
+	if len(events) != 2 {
+		t.Fatalf("events = %v, want 2 ordered broadcasts", events)
+	}
+	if !bytes.Contains([]byte(events[0]), []byte(`"filed_at"`)) || bytes.Contains([]byte(events[0]), []byte(`"dismissed_at"`)) {
+		t.Fatalf("first event = %s, want pre-dismiss filed sync", events[0])
+	}
+	if !bytes.Contains([]byte(events[1]), []byte(`"dismissed_at"`)) {
+		t.Fatalf("second event = %s, want dismissed write last", events[1])
+	}
+
+	// Case 2: WithRef marks the card sent first; SyncRefs arriving mid-write waits and sees sent_at, so it skips broadcasting.
+	events = nil
+	writeEntered := make(chan struct{})
+	releaseWrite := make(chan struct{})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		syncer.WithRef("item-1", func() {
+			close(writeEntered)
+			<-releaseWrite
+			storeMu.Lock()
+			cardBody = json.RawMessage(`{"draft":"reply","sent_at":"2026-12-25T05:03:00Z"}`)
+			body := append([]byte(nil), cardBody...)
+			storeMu.Unlock()
+			record(body)
+		})
+	}()
+
+	<-writeEntered
+	syncDone := make(chan struct{})
+	go func() {
+		defer close(syncDone)
+		syncer.SyncInboxRows(t.Context(), []db.InboxRow{{ID: "item-1"}}, nil, nil, kept, func(_ context.Context, _ []string, sentOnly bool) map[string]time.Time {
+			if sentOnly {
+				return nil
+			}
+			return map[string]time.Time{"item-1": filedAt}
+		}, broadcast)
+	}()
+
+	select {
+	case <-syncDone:
+		t.Fatal("SyncRefs completed while WithRef still held the ref lane")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(releaseWrite)
+	wg.Wait()
+	<-syncDone
+
+	if len(events) != 1 || !bytes.Contains([]byte(events[0]), []byte(`"sent_at"`)) {
+		t.Fatalf("events after concurrent send = %v, want single sent_at broadcast with stale sync skipped", events)
+	}
+}

@@ -2462,7 +2462,13 @@ class TasksStore(
     private suspend fun refreshStaleMessageCard(card: FeedItem): FeedItem? {
         if (card.conversation.isBlank()) return null
         val since = card.at?.let { runCatching { Instant.parse(it).minusSeconds(1).toString() }.getOrNull() } ?: return null
-        return runCatching { readFeedPages(card.conversation, since) }.getOrNull()?.items?.firstOrNull { it.id == card.id }
+        return try {
+            readFeedPages(card.conversation, since).items.firstOrNull { it.id == card.id }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun applyStaleDraftCard(card: FeedItem, beforeVersion: Long?, updated: FeedItem) {

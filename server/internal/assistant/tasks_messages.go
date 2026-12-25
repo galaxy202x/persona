@@ -95,43 +95,45 @@ func (s *Service) markCardsSent(ctx context.Context, itemID string, at time.Time
 		Sent   string    `json:"sent,omitempty"`
 	}{at, text})
 	var out []FeedItem
-	if st := s.store(); st == nil {
-		s.tasks.mu.Lock()
-		for c, list := range s.tasks.feed {
-			for i, it := range list {
-				if it.Kind != feedMessage || it.Ref != itemID || it.At.After(at) || cardSentAt(it) != nil {
-					continue
+	s.inbox.cardSync.WithRef(itemID, func() {
+		if st := s.store(); st == nil {
+			s.tasks.mu.Lock()
+			for c, list := range s.tasks.feed {
+				for i, it := range list {
+					if it.Kind != feedMessage || it.Ref != itemID || it.At.After(at) || cardSentAt(it) != nil {
+						continue
+					}
+					var body map[string]json.RawMessage
+					_ = json.Unmarshal(it.Body, &body)
+					if body == nil {
+						body = map[string]json.RawMessage{}
+					}
+					var p map[string]json.RawMessage
+					_ = json.Unmarshal(patch, &p)
+					for k, v := range p {
+						body[k] = v
+					}
+					it.Body, _ = json.Marshal(body)
+					s.tasks.feed[c][i] = it
+					out = append(out, it)
 				}
-				var body map[string]json.RawMessage
-				_ = json.Unmarshal(it.Body, &body)
-				if body == nil {
-					body = map[string]json.RawMessage{}
-				}
-				var p map[string]json.RawMessage
-				_ = json.Unmarshal(patch, &p)
-				for k, v := range p {
-					body[k] = v
-				}
-				it.Body, _ = json.Marshal(body)
-				s.tasks.feed[c][i] = it
-				out = append(out, it)
+			}
+			s.tasks.mu.Unlock()
+		} else {
+			rows, err := st.MarkFeedSent(ctx, feedMessage, itemID, at, patch)
+			if err != nil {
+				s.logf("inbox %s: mark the cards sent: %v", itemID, err)
+			}
+			for _, r := range rows {
+				out = append(out, FeedItem{ID: r.ID, Conversation: r.Conversation, At: r.At, Kind: r.Kind, Ref: r.Ref, Body: r.Body})
 			}
 		}
-		s.tasks.mu.Unlock()
-	} else {
-		rows, err := st.MarkFeedSent(ctx, feedMessage, itemID, at, patch)
-		if err != nil {
-			s.logf("inbox %s: mark the cards sent: %v", itemID, err)
+		if tell {
+			for _, it := range out {
+				s.broadcastFeedItem(ctx, it.Conversation, it)
+			}
 		}
-		for _, r := range rows {
-			out = append(out, FeedItem{ID: r.ID, Conversation: r.Conversation, At: r.At, Kind: r.Kind, Ref: r.Ref, Body: r.Body})
-		}
-	}
-	if tell {
-		for _, it := range out {
-			s.broadcastFeedItem(ctx, it.Conversation, it)
-		}
-	}
+	})
 	return out
 }
 

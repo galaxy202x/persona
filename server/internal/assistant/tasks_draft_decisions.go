@@ -171,15 +171,21 @@ func (s *Service) decideDraft(ctx context.Context, id string, draft *string, und
 		}
 		body["dismissal_updated_at"], _ = json.Marshal(at)
 		raw, _ := json.Marshal(body)
-		changed, err := s.applyDraftDecision(ctx, *card, raw, decision, at)
+		var changed bool
+		var err error
+		s.inbox.cardSync.WithRef(card.Ref, func() {
+			changed, err = s.applyDraftDecision(ctx, *card, raw, decision, at)
+			if err == nil && changed {
+				card.Body = raw
+				s.broadcastFeedItem(ctx, card.Conversation, *card)
+			}
+		})
 		if err != nil {
 			return FeedItem{}, err
 		}
 		if !changed {
 			continue
 		}
-		card.Body = raw
-		s.broadcastFeedItem(ctx, card.Conversation, *card)
 		s.decisionsChanged(ctx, b.TodoID, at)
 		return *card, nil
 	}
