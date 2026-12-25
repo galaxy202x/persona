@@ -4,10 +4,153 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 )
+
+// unsentMessageFeedStore is the optional DB query reading unsent message cards by inbox ref via assistant_feed_unsent.
+type unsentMessageFeedStore interface {
+	UnsentMessageFeedByRefs(context.Context, []string) ([]db.FeedRow, error)
+}
+
+// MessageCardSyncer serializes live filing/reopening broadcasts of unsent message cards per inbox ref.
+// The zero value is ready to use.
+type MessageCardSyncer struct {
+	mu    sync.Mutex
+	lanes map[string]*cardSyncLane
+}
+
+type cardSyncLane struct {
+	again bool
+}
+
+// SyncInboxRows broadcasts live filing/reopening projections for saved inbox rows that have unsent message cards.
+func (m *MessageCardSyncer) SyncInboxRows(
+	ctx context.Context,
+	rows []db.InboxRow,
+	failed map[string]bool,
+	st any,
+	kept func([]string) []assistantwire.FeedItem,
+	done CardDoneAt,
+	broadcast func(context.Context, string, assistantwire.FeedItem),
+) {
+	refs := make([]string, 0, len(rows))
+	for _, r := range rows {
+		if !failed[r.ID] && !slices.Contains(refs, r.ID) {
+			refs = append(refs, r.ID)
+		}
+	}
+	m.SyncRefs(ctx, refs, st, kept, done, broadcast)
+}
+
+// SyncRefs broadcasts live filing/reopening projections for unsent message cards belonging to refs.
+// Each ref runs single-flight on live state with a detached context so rapid archive/reopen transitions never arrive
+// out of order, and cards with a recorded send are skipped so markCardsSent remains the only broadcaster of sent text.
+func (m *MessageCardSyncer) SyncRefs(
+	ctx context.Context,
+	refs []string,
+	st any,
+	kept func([]string) []assistantwire.FeedItem,
+	done CardDoneAt,
+	broadcast func(context.Context, string, assistantwire.FeedItem),
+) {
+	if len(refs) == 0 || done == nil || broadcast == nil {
+		return
+	}
+	bgCtx := context.WithoutCancel(ctx)
+	read := func(ids []string) ([]assistantwire.FeedItem, bool) {
+		if st != nil {
+			us, ok := st.(unsentMessageFeedStore)
+			if !ok {
+				return nil, false
+			}
+			rows, err := us.UnsentMessageFeedByRefs(bgCtx, ids)
+			if err != nil {
+				return nil, false
+			}
+			out := make([]assistantwire.FeedItem, 0, len(rows))
+			for _, r := range rows {
+				out = append(out, feedwindow.FeedItemOfRow(r))
+			}
+			return out, true
+		}
+		if kept == nil {
+			return nil, false
+		}
+		return kept(ids), true
+	}
+	probe, ok := read(refs)
+	if !ok {
+		return
+	}
+	for _, ref := range unsentCardRefs(probe) {
+		m.syncOne(bgCtx, ref, read, done, broadcast)
+	}
+}
+
+func (m *MessageCardSyncer) syncOne(
+	ctx context.Context,
+	ref string,
+	read func([]string) ([]assistantwire.FeedItem, bool),
+	done CardDoneAt,
+	broadcast func(context.Context, string, assistantwire.FeedItem),
+) {
+	m.mu.Lock()
+	if m.lanes == nil {
+		m.lanes = map[string]*cardSyncLane{}
+	}
+	if lane, ok := m.lanes[ref]; ok {
+		lane.again = true
+		m.mu.Unlock()
+		return
+	}
+	lane := &cardSyncLane{}
+	m.lanes[ref] = lane
+	m.mu.Unlock()
+
+	defer func() {
+		m.mu.Lock()
+		if m.lanes[ref] == lane {
+			delete(m.lanes, ref)
+		}
+		m.mu.Unlock()
+	}()
+
+	for {
+		cards, ok := read([]string{ref})
+		if ok && len(cards) > 0 {
+			ids := unsentCardRefs(cards)
+			if len(ids) > 0 {
+				sent := done(ctx, ids, true)
+				filed := done(ctx, ids, false)
+				for _, it := range cards {
+					if it.Kind != feedMessage || cardSentAt(it) != nil {
+						continue
+					}
+					if at, ok := sent[it.Ref]; ok && !at.Before(it.At) {
+						continue
+					}
+					if at, ok := filed[it.Ref]; ok {
+						it = patchMessageCard(it, "filed_at", at.UTC())
+					}
+					broadcast(ctx, it.Conversation, it)
+				}
+			}
+		}
+		m.mu.Lock()
+		if !lane.again {
+			delete(m.lanes, ref)
+			m.mu.Unlock()
+			return
+		}
+		lane.again = false
+		m.mu.Unlock()
+	}
+}
 
 // CardDoneAt is the inbox's read-only completion lookup for message cards: sentOnly selects a recorded reply that
 // went out from the card, otherwise the item's filing time. The root supplies it; the feed never writes a row here.

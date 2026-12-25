@@ -240,6 +240,29 @@ export async function sendMessage(card: FeedItem, text: string, selectedSender?:
   }
 }
 
+function isFeedItem(v: unknown, id: string): v is FeedItem {
+  return !!v && typeof v === "object"
+    && (v as FeedItem).id === id
+    && typeof (v as FeedItem).conversation === "string"
+    && typeof (v as FeedItem).at === "string"
+    && typeof (v as FeedItem).kind === "string";
+}
+
+// Fallback for older hubs that return 409 task_draft_stale without an inline item:
+// read one page starting just before the card's timestamp so PresentMessageCards projects filed_at/sent_at.
+async function refreshStaleCard(card: FeedItem, beforeBody: FeedItem["body"], headers: Record<string, string>, alive: () => boolean) {
+  const atMs = Date.parse(card.at);
+  if (!card.conversation || !Number.isFinite(atMs)) return;
+  const since = new Date(atMs - 1000).toISOString();
+  const res = await api<{ items?: FeedItem[] }>(
+    `/assistant/conversations/${enc(card.conversation)}/feed?paginate=1&since=${enc(since)}`,
+    { headers },
+  ).catch(() => undefined);
+  if (!alive()) return;
+  const latest = res?.items?.find((it) => it.id === card.id);
+  if (latest) applyDraftReceipt(card, beforeBody, latest, headers[MANAGER_HEADER]);
+}
+
 /** Resolve only this draft on the hub. Send and dismiss share a synchronous admission guard. */
 export async function dismissMessage(card: FeedItem): Promise<string | undefined> {
   const owner = credentialOwner(), alive = () => owner === credentialOwner();
@@ -255,6 +278,20 @@ export async function dismissMessage(card: FeedItem): Promise<string | undefined
     if (!alive()) return undefined;
     applyDraftReceipt(card, beforeBody, result.item, headers[MANAGER_HEADER]);
     return result.dismissal_id;
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 409 && err.code === "task_draft_stale") {
+      if (!alive()) return undefined;
+      const bodyItem = err.body.item;
+      if (isFeedItem(bodyItem, card.id)) {
+        applyDraftReceipt(card, beforeBody, bodyItem, headers[MANAGER_HEADER]);
+      } else {
+        await refreshStaleCard(card, beforeBody, headers, alive);
+      }
+      if (!alive()) return undefined;
+      const now = currentCard(card);
+      if (cardSent(now) || cardFiled(now) || cardDismissed(now)) return undefined;
+    }
+    throw err;
   } finally {
     if (alive()) setFeedActionBusy(card.id, false);
   }
@@ -275,6 +312,11 @@ export async function undoDismissMessage(card: FeedItem, dismissalId: string): P
     applyDraftReceipt(card, beforeBody, result.item, headers[MANAGER_HEADER]);
     const now = currentCard(card);
     return !cardDismissed(now) && !cardSent(now) && !cardFiled(now);
+  } catch (err) {
+    if (alive() && err instanceof ApiError && err.status === 409 && err.code === "task_draft_stale" && isFeedItem(err.body.item, card.id)) {
+      applyDraftReceipt(card, beforeBody, err.body.item, headers[MANAGER_HEADER]);
+    }
+    throw err;
   } finally {
     if (alive()) setFeedActionBusy(card.id, false);
   }

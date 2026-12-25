@@ -118,25 +118,21 @@ func TestInboxGroupPutEventDoesNotReopenMergedMember(t *testing.T) {
 	}
 }
 
-// A merged member has no filing timestamp of its own. Asking for message-card filing times must not dereference its
-// nil DoneAt; genuinely filed rows still report their timestamp.
-func TestInboxFiledAtSkipsMergedMember(t *testing.T) {
+// An unfinished merged member has nil DoneAt yet rejects Send/Dismiss: filing lookup marks it deterministically; sent-only skips it.
+func TestInboxFiledAtMarksMergedMemberWithoutNilDeref(t *testing.T) {
 	h, _ := admitHub(t, nil)
 	h.collectInbox(context.Background(), roundPoll)
 	doneAt := time.Now().Add(-time.Hour)
 	h.Service.inbox.mu.Lock()
-	for _, item := range []*InboxItem{
-		{ID: "survivor"},
-		{ID: "member", MergedInto: "survivor"},
-		{ID: "done", DoneAt: &doneAt},
-		{ID: "open"},
-	} {
+	for _, item := range []*InboxItem{{ID: "survivor"}, {ID: "member", MergedInto: "survivor"}, {ID: "done", DoneAt: &doneAt}, {ID: "open"}} {
 		h.Service.inbox.items[item.ID] = item
 	}
 	h.Service.inbox.mu.Unlock()
-
 	got := h.Service.inboxFiledAt(context.Background(), []string{"member", "done", "open", "missing"})
-	if len(got) != 1 || !got["done"].Equal(doneAt) {
-		t.Fatalf("filed times %v, want only done at %v", got, doneAt)
+	if len(got) != 2 || !got["done"].Equal(doneAt) || !got["member"].Equal(time.Unix(0, 0).UTC()) {
+		t.Fatalf("filed times %v, want member epoch and done at %v", got, doneAt)
+	}
+	if sent := h.Service.inboxSentAt(context.Background(), []string{"member"}); len(sent) != 0 {
+		t.Fatalf("sent times for merged member = %v, want empty", sent)
 	}
 }

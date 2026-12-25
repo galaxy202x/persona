@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/feed"
 	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxread"
@@ -63,7 +64,8 @@ type inboxBook struct {
 	folderCfg             InboxFolderConfig
 	folderCfgMu           sync.Mutex // one read-change-save of the folder settings at a time (inbox_folders.go)
 	foldering             sync.Mutex // one folder pass at a time
-	cardSends             cardLocks  // a message card's id → the lock its "Send" holds (sendFromCard)
+	cardSends             cardLocks              // a message card's id → the lock its "Send" holds (sendFromCard)
+	cardSync              feed.MessageCardSyncer // per-ref single-flight live filing/reopening card broadcasts
 	// translation is the translation component (internal/assistant/inboxtranslate), with the translations made and the
 	// replies being translated: inboxtranslate() reads it and makes it at its first use (inbox_hub.go).
 	translation atomic.Pointer[inboxtranslate.Component]

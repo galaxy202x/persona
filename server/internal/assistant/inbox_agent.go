@@ -1171,7 +1171,7 @@ func (s *Service) inboxSentAt(ctx context.Context, ids []string) map[string]time
 	return s.inboxCardDoneAt(ctx, ids, true)
 }
 
-// inboxFiledAt finds each item's own filing time. An unfinished merged member has none, even when it is not open.
+// inboxFiledAt finds each non-open item's filing time (including unfinished merged members, whose cards reject Send/Dismiss).
 func (s *Service) inboxFiledAt(ctx context.Context, ids []string) map[string]time.Time {
 	return s.inboxCardDoneAt(ctx, ids, false)
 }
@@ -1192,8 +1192,15 @@ func (s *Service) inboxCardDoneAt(ctx context.Context, ids []string, sentOnly bo
 	record := func(it *InboxItem) {
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		if it.DoneAt != nil && (!sentOnly || it.DoneBy == "replied" && it.hasChainEventAt(ChainSent, *it.DoneAt)) {
+		switch {
+		case it.DoneAt != nil && (!sentOnly || it.DoneBy == "replied" && it.hasChainEventAt(ChainSent, *it.DoneAt)):
 			out[it.ID] = *it.DoneAt
+		case !sentOnly && it.MergedInto != "":
+			at := it.UpdatedAt
+			if at.IsZero() {
+				at = time.Unix(0, 0).UTC()
+			}
+			out[it.ID] = at
 		}
 	}
 	if err := inboxreconcile.ResolveCachedOrStored(ids, lookup, record,

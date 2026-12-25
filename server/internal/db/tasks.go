@@ -724,6 +724,24 @@ const feedConversationsSQL = `SELECT DISTINCT ref, conversation FROM assistant_f
 	WHERE kind = ANY($1) AND ref = ANY($2) AND NOT body ? 'sent_at'
 	ORDER BY ref, conversation`
 
+// unsentMessageFeedByRefsSQL matches the partial index assistant_feed_unsent (migrations/0392):
+// it reads only unsent message cards about refs so live filing/reopening sync never scans sent history.
+const unsentMessageFeedByRefsSQL = `SELECT id, conversation, at, kind, ref, body FROM assistant_feed
+	WHERE kind = 'message' AND ref = ANY($1) AND NOT body ? 'sent_at'
+	ORDER BY at ASC, id ASC`
+
+// UnsentMessageFeedByRefs lists unsent message cards about refs across all conversations.
+func (d *DB) UnsentMessageFeedByRefs(ctx context.Context, refs []string) ([]FeedRow, error) {
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	rows, err := d.pool.Query(ctx, unsentMessageFeedByRefsSQL, refs)
+	if err != nil {
+		return nil, err
+	}
+	return scanFeed(rows)
+}
+
 // FeedConversations are the conversations the items of kinds about each of refs are in, by ref, each once and in
 // order; a ref with none is left out (#10941: whose words a to-do's history may hold, every item counted, not only the
 // newest FeedByRef reads). It refuses the message kind as FeedByRef does.

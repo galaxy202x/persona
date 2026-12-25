@@ -318,6 +318,7 @@ func (s *Service) saveInboxRows(ctx context.Context, changed, silent []*InboxIte
 		b.mu.Unlock()
 	}
 	b.saving.Unlock()
+	s.inbox.cardSync.SyncInboxRows(ctx, rows, failed, s.store(), s.keptUnsentMessageCards, s.inboxCardDoneAt, s.broadcastFeedItem)
 	if len(plans) > 0 {
 		go executeInboxHardBrakes(context.WithoutCancel(ctx), s, plans)
 	}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/feed"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -68,7 +69,11 @@ func (s *Service) draftDecisionRoutes() {
 			case errors.Is(err, errDraftNotFound), errors.Is(err, db.ErrTodoNotFound):
 				apierr.Write(w, http.StatusNotFound, err)
 			case errors.Is(err, errDraftStale):
-				apierr.WriteBody(w, http.StatusConflict, map[string]any{"code": "task_draft_stale", "error": i18n.T(i18n.OfWriter(w), "assistant-tasks.draft_changed")})
+				body := map[string]any{"code": "task_draft_stale", "error": i18n.T(i18n.OfWriter(w), "assistant-tasks.draft_changed")}
+				if item.ID != "" {
+					body["item"] = item
+				}
+				apierr.WriteBody(w, http.StatusConflict, body)
 			case err != nil:
 				apierr.Write(w, http.StatusServiceUnavailable, err)
 			default:
@@ -106,7 +111,7 @@ func (s *Service) decideDraft(ctx context.Context, id string, draft *string, und
 			return FeedItem{}, errDraftNotFound
 		}
 		if draft != nil && *draft != b.Draft {
-			return FeedItem{}, errDraftStale
+			return feed.PresentMessageCards(ctx, []FeedItem{*card}, s.inboxCardDoneAt)[0], errDraftStale
 		}
 		s.inbox.mu.Lock()
 		it := s.inbox.items[card.Ref]
@@ -117,7 +122,7 @@ func (s *Service) decideDraft(ctx context.Context, id string, draft *string, und
 		}
 		s.inbox.mu.Unlock()
 		if cardSentAt(*card) != nil || filed {
-			return FeedItem{}, errDraftStale
+			return feed.PresentMessageCards(ctx, []FeedItem{*card}, s.inboxCardDoneAt)[0], errDraftStale
 		}
 		var body map[string]json.RawMessage
 		if err := json.Unmarshal(card.Body, &body); err != nil {
@@ -128,7 +133,7 @@ func (s *Service) decideDraft(ctx context.Context, id string, draft *string, und
 			return *card, nil
 		}
 		if undoID != "" && active != undoID {
-			return FeedItem{}, errDraftStale
+			return feed.PresentMessageCards(ctx, []FeedItem{*card}, s.inboxCardDoneAt)[0], errDraftStale
 		}
 		at := decisionNow()
 		todo, ok, err := s.todo(ctx, b.TodoID)
@@ -177,6 +182,9 @@ func (s *Service) decideDraft(ctx context.Context, id string, draft *string, und
 		s.broadcastFeedItem(ctx, card.Conversation, *card)
 		s.decisionsChanged(ctx, b.TodoID, at)
 		return *card, nil
+	}
+	if latest, _ := s.feedItem(ctx, id); latest != nil && latest.Kind == feedMessage {
+		return feed.PresentMessageCards(ctx, []FeedItem{*latest}, s.inboxCardDoneAt)[0], errDraftStale
 	}
 	return FeedItem{}, errDraftStale
 }

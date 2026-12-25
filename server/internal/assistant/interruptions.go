@@ -469,7 +469,7 @@ func (s *Service) shownFeed(ctx context.Context, conversation string, items []Fe
 		items[i] = s.presentFeedItem(ctx, readTaskNotice(item), nil)
 	}
 	s.settleCards(ctx, items)
-	s.fileCards(ctx, items)
+	feed.PresentMessageCards(ctx, items, s.inboxCardDoneAt)
 	return s.logicalHistory().FilterArchivedFeed(ctx, conversation, items)
 }
 

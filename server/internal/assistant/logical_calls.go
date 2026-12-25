@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
+	"github.com/nwverse/persona/server/internal/assistant/feed"
 	"github.com/nwverse/persona/server/internal/assistant/histguard"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
 	"github.com/nwverse/persona/server/internal/assistant/larkagentmodel"
@@ -1161,7 +1162,7 @@ func (s *Service) logicalHistory() *logicalhistory.Component {
 				items[i] = s.presentFeedItem(ctx, readTaskNotice(item), nil)
 			}
 			s.settleCards(ctx, items)
-			s.fileCards(ctx, items)
+			feed.PresentMessageCards(ctx, items, s.inboxCardDoneAt)
 		},
 		RawFeed: s.rawFeed,
 		ReadPhysical: func(ctx context.Context, machine string, method string, params any) (json.RawMessage, error) {

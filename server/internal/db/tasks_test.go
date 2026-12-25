@@ -326,6 +326,60 @@ func TestFeedConversationsUsesUnsentIndex(t *testing.T) {
 	}
 }
 
+// UnsentMessageFeedByRefs reads only unsent message cards through assistant_feed_unsent.
+func TestUnsentMessageFeedByRefsUsesUnsentIndex(t *testing.T) {
+	ctx := context.Background()
+	d, err := Open(ctx, migratedDatabase(t, AllSets), AllSets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+	base := time.Now().UTC().Add(-3 * time.Hour)
+	if _, err := d.pool.Exec(ctx, `INSERT INTO assistant_feed (id, conversation, at, kind, ref, body, sent_at)
+		SELECT 'f' || n, 'c' || n % 20, $1::timestamptz + n * interval '1 second',
+			(ARRAY['message', 'task', 'routed', 'receipt'])[1 + n % 4], 'item_' || n / 4,
+			CASE WHEN n % 8 = 0 THEN jsonb_build_object('sent_at', $1::timestamptz) ELSE jsonb_build_object('draft', 'hi') END,
+			CASE WHEN n % 8 = 0 THEN $1::timestamptz END
+		FROM generate_series(0, 7999) n`, base); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.pool.Exec(ctx, `ANALYZE assistant_feed`); err != nil {
+		t.Fatal(err)
+	}
+	// item_0 has a sent message card (n=0), item_1 has an unsent message card (n=4), item_3 has an unsent one (n=12).
+	got, err := d.UnsentMessageFeedByRefs(ctx, []string{"item_0", "item_1", "item_3"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ID != "f4" || got[1].ID != "f12" {
+		t.Fatalf("UnsentMessageFeedByRefs = %+v, want [f4 f12]", got)
+	}
+	conn, err := d.pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, `PREPARE unsent_msg_by_refs (text[]) AS `+unsentMessageFeedByRefsSQL); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+		if _, err := conn.Exec(ctx, `SET plan_cache_mode = `+mode); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := conn.Query(ctx, `EXPLAIN EXECUTE unsent_msg_by_refs ('{item_1,item_3}')`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(strings.Join(plan, "\n"), "assistant_feed_unsent") {
+			t.Fatalf("%s: UnsentMessageFeedByRefs does not use assistant_feed_unsent:\n%s", mode, strings.Join(plan, "\n"))
+		}
+	}
+}
+
 // feedIDs is the ids Feed lists for c1 since since, at most limit.
 func feedIDs(t *testing.T, d *DB, since time.Time, limit int) []string {
 	t.Helper()
