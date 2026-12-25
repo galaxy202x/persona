@@ -160,9 +160,14 @@ func (m *MessageCardSyncer) syncOne(
 	lane.active = true
 	m.mu.Unlock()
 
+	released := false
 	defer func() {
+		if released {
+			return
+		}
 		m.mu.Lock()
 		lane.active = false
+		lane.again = false
 		if lane.waiters == 0 && m.lanes[ref] == lane {
 			delete(m.lanes, ref)
 		}
@@ -199,6 +204,7 @@ func (m *MessageCardSyncer) syncOne(
 		m.mu.Lock()
 		if !lane.again {
 			lane.active = false
+			released = true
 			if lane.waiters == 0 && m.lanes[ref] == lane {
 				delete(m.lanes, ref)
 			}
@@ -208,6 +214,16 @@ func (m *MessageCardSyncer) syncOne(
 		lane.again = false
 		m.mu.Unlock()
 	}
+}
+
+// WaitersForTest reports the number of goroutines currently inside or queued on WithRef for ref.
+func (m *MessageCardSyncer) WaitersForTest(ref string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if lane := m.lanes[ref]; lane != nil {
+		return lane.waiters
+	}
+	return 0
 }
 
 // CardDoneAt is the inbox's read-only completion lookup for message cards: sentOnly selects a recorded reply that

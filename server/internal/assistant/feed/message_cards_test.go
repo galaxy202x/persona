@@ -359,3 +359,95 @@ func TestMessageCardSyncerSerializesWithConcurrentCardWrite(t *testing.T) {
 		t.Fatalf("events after concurrent send = %v, want single sent_at broadcast with stale sync skipped", events)
 	}
 }
+
+func TestMessageCardSyncerConcurrentLaneLifecycleAndPanicRecovery(t *testing.T) {
+	at := time.Date(2026, 12, 25, 6, 0, 0, 0, time.UTC)
+	filedAt := at.Add(time.Minute)
+	var syncer MessageCardSyncer
+
+	kept := func(refs []string) []assistantwire.FeedItem {
+		if !slices.Contains(refs, "item-1") {
+			return nil
+		}
+		return []assistantwire.FeedItem{card("c1", feedMessage, "item-1", at, map[string]string{"draft": "reply"})}
+	}
+	done := func(_ context.Context, _ []string, sentOnly bool) map[string]time.Time {
+		if sentOnly {
+			return nil
+		}
+		return map[string]time.Time{"item-1": filedAt}
+	}
+
+	// Concurrent SyncRefs and WithRef on the same ref must never overlap or split across two lanes.
+	var inFlight atomic.Int32
+	var overlap atomic.Bool
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for range 60 {
+				syncer.WithRef("item-1", func() {
+					if inFlight.Add(1) != 1 {
+						overlap.Store(true)
+					}
+					time.Sleep(20 * time.Microsecond)
+					inFlight.Add(-1)
+				})
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for range 60 {
+				syncer.SyncInboxRows(t.Context(), []db.InboxRow{{ID: "item-1"}}, nil, nil, kept, done, func(_ context.Context, _ string, _ assistantwire.FeedItem) {
+					if inFlight.Add(1) != 1 {
+						overlap.Store(true)
+					}
+					time.Sleep(20 * time.Microsecond)
+					inFlight.Add(-1)
+				})
+			}
+		}()
+	}
+	wg.Wait()
+	if overlap.Load() {
+		t.Fatal("concurrent SyncRefs and WithRef overlapped on the same ref lane")
+	}
+	syncer.mu.Lock()
+	remaining := len(syncer.lanes)
+	syncer.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("leaked %d sync lanes after idle", remaining)
+	}
+
+	// A panic inside SyncRefs must release execMu, clear active/again, and remove the idle lane.
+	var panicked bool
+	func() {
+		defer func() {
+			if recover() != nil {
+				panicked = true
+			}
+		}()
+		syncer.SyncInboxRows(t.Context(), []db.InboxRow{{ID: "item-1"}}, nil, nil, kept, done, func(_ context.Context, _ string, _ assistantwire.FeedItem) {
+			panic("boom")
+		})
+	}()
+	if !panicked {
+		t.Fatal("expected panic from broadcast")
+	}
+	syncer.mu.Lock()
+	remaining = len(syncer.lanes)
+	syncer.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("leaked %d sync lanes after panic", remaining)
+	}
+
+	var ranWithRef, ranSync bool
+	syncer.WithRef("item-1", func() { ranWithRef = true })
+	syncer.SyncInboxRows(t.Context(), []db.InboxRow{{ID: "item-1"}}, nil, nil, kept, done, func(_ context.Context, _ string, _ assistantwire.FeedItem) {
+		ranSync = true
+	})
+	if !ranWithRef || !ranSync {
+		t.Fatalf("post-panic recovery failed: ranWithRef=%v ranSync=%v", ranWithRef, ranSync)
+	}
+}

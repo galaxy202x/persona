@@ -245,7 +245,7 @@ func TestMessageDraftUndoConcurrentFilingReturnsStaleWithoutResurrecting(t *test
 	eventsBefore := len(strings.Fields(h.f.eventTypes()))
 
 	// Hold the ref lane while undo passes the pre-lock open check and blocks on WithRef;
-	// file the inbox item before releasing the lane so undo must re-verify under the lane and return 409.
+	// wait deterministically for the second waiter before filing so undo must re-verify under the lane and return 409.
 	h.Service.inbox.cardSync.WithRef(card.Ref, func() {
 		go func() {
 			raw, _ := json.Marshal(map[string]string{"dismissal_id": dismissalID})
@@ -256,7 +256,18 @@ func TestMessageDraftUndoConcurrentFilingReturnsStaleWithoutResurrecting(t *test
 			_ = json.Unmarshal(w.Body.Bytes(), &out)
 			undoRes <- undoResult{code: w.Code, out: out}
 		}()
-		time.Sleep(30 * time.Millisecond)
+		deadline := time.Now().Add(2 * time.Second)
+		for h.Service.inbox.cardSync.WaitersForTest(card.Ref) < 2 {
+			select {
+			case early := <-undoRes:
+				t.Fatalf("undo returned before reaching WithRef barrier: %d %v", early.code, early.out)
+			default:
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("undo did not reach WithRef barrier; waiters=%d", h.Service.inbox.cardSync.WaitersForTest(card.Ref))
+			}
+			time.Sleep(time.Millisecond)
+		}
 		h.Service.inbox.mu.Lock()
 		h.Service.inbox.items[card.Ref].done(time.Now().UTC(), "done")
 		h.Service.inbox.mu.Unlock()
