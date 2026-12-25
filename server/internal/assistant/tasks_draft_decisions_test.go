@@ -226,3 +226,52 @@ func TestMessageDraftDecisionValidation(t *testing.T) {
 		t.Fatalf("filed dismiss 409 = %d %v, want projected filed_at item", code, stale)
 	}
 }
+
+func TestMessageDraftUndoConcurrentFilingReturnsStaleWithoutResurrecting(t *testing.T) {
+	h, _, _ := cardHub(t)
+	draft(t, h, "A synthetic pending reply.")
+	card := cards(t, h, time.Time{})[0]
+	code, dismissed := draftAction(t, h, card, "dismiss", map[string]string{"draft": "A synthetic pending reply."})
+	if code != 200 {
+		t.Fatalf("dismiss: %d %v", code, dismissed)
+	}
+	dismissalID := dismissed["dismissal_id"].(string)
+
+	type undoResult struct {
+		code int
+		out  map[string]any
+	}
+	undoRes := make(chan undoResult, 1)
+	eventsBefore := len(strings.Fields(h.f.eventTypes()))
+
+	// Hold the ref lane while undo passes the pre-lock open check and blocks on WithRef;
+	// file the inbox item before releasing the lane so undo must re-verify under the lane and return 409.
+	h.Service.inbox.cardSync.WithRef(card.Ref, func() {
+		go func() {
+			raw, _ := json.Marshal(map[string]string{"dismissal_id": dismissalID})
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/feed/"+card.ID+"/undo-dismiss", strings.NewReader(string(raw)))
+			w := httptest.NewRecorder()
+			h.Service.ServeHTTP(w, req)
+			var out map[string]any
+			_ = json.Unmarshal(w.Body.Bytes(), &out)
+			undoRes <- undoResult{code: w.Code, out: out}
+		}()
+		time.Sleep(30 * time.Millisecond)
+		h.Service.inbox.mu.Lock()
+		h.Service.inbox.items[card.Ref].done(time.Now().UTC(), "done")
+		h.Service.inbox.mu.Unlock()
+	})
+
+	res := <-undoRes
+	item, _ := res.out["item"].(map[string]any)
+	body, _ := item["body"].(map[string]any)
+	if res.code != 409 || res.out["code"] != "task_draft_stale" || body["filed_at"] == nil {
+		t.Fatalf("concurrent undo after filing = %d %v, want 409 task_draft_stale with filed_at", res.code, res.out)
+	}
+	if body["dismissed_at"] == nil {
+		t.Fatalf("concurrent undo cleared dismissed_at on filed card: %v", body)
+	}
+	if strings.Contains(strings.Join(strings.Fields(h.f.eventTypes())[eventsBefore:], " "), "assistant_feed") {
+		t.Fatalf("stale undo broadcast assistant_feed: %s", h.f.eventTypes())
+	}
+}
