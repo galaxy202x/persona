@@ -43,8 +43,8 @@ func TestMessageDraftDismissUndo(t *testing.T) {
 	if code, replay := draftAction(t, h, card, "dismiss", map[string]string{"draft": original}); code != 200 || replay["dismissal_id"] != id {
 		t.Fatalf("dismiss replay: %d %v", code, replay)
 	}
-	if code, _ := draftAction(t, h, card, "dismiss", map[string]string{"draft": "A stale edited draft"}); code != 409 {
-		t.Fatalf("stale draft: %d", code)
+	if code, stale := draftAction(t, h, card, "dismiss", map[string]string{"draft": "A stale edited draft"}); code != 409 || stale["code"] != "task_draft_stale" || stale["item"] == nil {
+		t.Fatalf("stale draft: %d %v", code, stale)
 	}
 	send, _ := json.Marshal(map[string]string{"card": card.ID, "text": original})
 	if code, out := inboxCall(t, h.Service, "POST", "/api/v1/inbox/example:1/reply", string(send)); code != 409 || out["code"] != "task_draft_dismissed" {
@@ -210,5 +210,19 @@ func TestMessageDraftDecisionValidation(t *testing.T) {
 	// The exact card is still pending, not rewritten by an invalid request.
 	if got, err := h.Service.feedItem(context.Background(), card.ID); err != nil || cardDismissalID(*got) != "" {
 		t.Fatalf("invalid request mutated card: %+v %v", got, err)
+	}
+	// Filing the inbox item broadcasts a live card update and 409 dismiss carries the projected filed_at item.
+	eventsBefore := len(strings.Fields(h.f.eventTypes()))
+	if code, out := inboxCall(t, h.Service, http.MethodPost, "/api/v1/inbox/example:1/done", `{}`); code != 200 {
+		t.Fatalf("done: %d %v", code, out)
+	}
+	if !strings.Contains(strings.Join(strings.Fields(h.f.eventTypes())[eventsBefore:], " "), "assistant_feed") {
+		t.Fatalf("filing inbox item did not broadcast assistant_feed: %s", h.f.eventTypes())
+	}
+	code, stale := draftAction(t, h, card, "dismiss", map[string]string{"draft": "A synthetic pending reply."})
+	item, _ := stale["item"].(map[string]any)
+	body, _ := item["body"].(map[string]any)
+	if code != 409 || stale["code"] != "task_draft_stale" || body["filed_at"] == nil {
+		t.Fatalf("filed dismiss 409 = %d %v, want projected filed_at item", code, stale)
 	}
 }

@@ -56,7 +56,7 @@ describe("dismissMessage 409 task_draft_stale reconciliation", () => {
 
     const receipt = await dismissMessage(initial);
     expect(receipt).toBeUndefined();
-    expect(cardFiled(currentCard(initial))).toBe(filedAt);
+    expect(cardFiled(currentCard(initial))?.at).toBe(filedAt);
     expect(getFeedState().busy[initial.id]).toBeFalsy();
   });
 
@@ -97,7 +97,7 @@ describe("dismissMessage 409 task_draft_stale reconciliation", () => {
     expect(requests[1].pathname).toBe(`/api/v1/assistant/conversations/${conversation}/feed`);
     expect(requests[1].searchParams.get("paginate")).toBe("1");
     expect(requests[1].searchParams.get("since")).toBe(new Date(Date.parse(cardAt) - 1000).toISOString());
-    expect(cardFiled(currentCard(initial))).toBe(filedAt);
+    expect(cardFiled(currentCard(initial))?.at).toBe(filedAt);
   });
 
   it("reconciles inline 409 item on undoDismissMessage before rethrowing", async () => {
@@ -112,6 +112,6 @@ describe("dismissMessage 409 task_draft_stale reconciliation", () => {
     })));
 
     await expect(undoDismissMessage(dismissed, "dec-1")).rejects.toBeInstanceOf(ApiError);
-    expect(cardFiled(currentCard(dismissed))).toBe(filedAt);
+    expect(cardFiled(currentCard(dismissed))?.at).toBe(filedAt);
   });
 });
