@@ -314,8 +314,8 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	stageSt := buildFastStagingStore(base, now)
 	stageSrc := c.Src
 	var stageCollect Collector
-	if wrapped, ok := c.Src.(*srcs.Source); ok {
-		cloned := wrapped.CloneForFast()
+	if src := c.agentSource(); src != nil {
+		cloned := src.CloneForFast()
 		stageSrc = cloned
 		stageCollect = cloned
 	}

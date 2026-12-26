@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/hubapi"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	srcs "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/sources"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stub"
 )
@@ -128,6 +129,66 @@ func TestAgentSourceSettings(t *testing.T) {
 			})
 			if !slices.Equal(fast, tc.fast) {
 				t.Errorf("fast asked %v, want %v", fast, tc.fast)
+			}
+		})
+	}
+}
+
+// Under the recording source of a trial the settings hold too, and the signals still take what the pass has read: each
+// session is asked for once.
+func TestDryRunSourceKeepsAgentSettingsAndSharing(t *testing.T) {
+	day := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		raw         string
+		daily, fast []string
+	}{
+		{`{}`, []string{"m1 0", "m2 0"}, []string{"m1 0", "m2 0"}},
+		{`{"sources":{"agents":false}}`, nil, nil},
+		{`{"fast_include_agents":false}`, []string{"m1 0", "m2 0"}, nil},
+		{`{"include_machines":["m1"]}`, []string{"m1 0"}, []string{"m1 0"}},
+		{`{"exclude_machines":["m1"]}`, []string{"m2 0"}, []string{"m2 0"}},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			curator := func() (*Curator, *itemsHub, *[]string) {
+				h := &itemsHub{sessions: []hubapi.Session{daySession("m1", day), daySession("m2", day)}, items: []hubapi.Item{
+					{Seq: 1, At: day, Kind: hubapi.KindUser, Text: "build project-x"},
+				}}
+				c, log := withItemsHub(t, h)
+				cfg, err := ParseConfig([]byte(tc.raw))
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg.Mode, cfg.AdmitAllBelowTokens = c.Cfg.Mode, c.Cfg.AdmitAllBelowTokens
+				c.Cfg = cfg
+				c.Src = &kbsrc.DryRun{Source: c.Src}
+				return c, h, log
+			}
+
+			c, h, log := curator()
+			if _, err := c.RunDaily(context.Background(), "2026-11-03", false); err != nil {
+				t.Fatal(err)
+			}
+			slices.Sort(h.asked)
+			if !slices.Equal(h.asked, tc.daily) {
+				t.Errorf("daily asked %v, want %v", h.asked, tc.daily)
+			}
+			var want []string
+			if n := len(tc.daily); n > 0 {
+				want = []string{fmt.Sprintf("session items daily 2026-11-03: reads=%d raw_bytes=%d", n, 100*n)}
+			}
+			if got := itemLogs(*log); !slices.Equal(got, want) {
+				t.Errorf("daily log %v, want %v", got, want)
+			}
+
+			c, h, _ = curator()
+			c.Model = &stub.Model{}
+			c.Now = func() time.Time { return day.Add(2 * time.Hour) }
+			if _, err := c.RunFast(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			slices.Sort(h.asked)
+			if !slices.Equal(h.asked, tc.fast) {
+				t.Errorf("fast asked %v, want %v", h.asked, tc.fast)
 			}
 		})
 	}

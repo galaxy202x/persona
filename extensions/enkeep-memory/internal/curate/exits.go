@@ -15,7 +15,6 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/readings"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/signals"
-	srcs "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/sources"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -51,7 +50,7 @@ func (c *Curator) afterDailyCheckpointed(ctx context.Context, m model.Model, day
 	so := signals.Options{Hub: c.Hub, Model: m, Tier: tier(c.Config().DailyTier),
 		Lang: c.language(), Loc: c.Loc, Now: c.now, Dir: sideDir, Observe: c.Observe, Run: run.ID, Logf: c.logf, Workers: c.Workers,
 		Unlocked: sio.do, Agents: c.Config().AgentFilter()}
-	if src, ok := c.Src.(*srcs.Source); ok {
+	if src := c.agentSource(); src != nil {
 		so.Items = src.SessionItems()
 	}
 	if cp != nil {
