@@ -1365,6 +1365,10 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		cf.ModelLongAbove = cfg.ModelLongAbove
 		cf.ModelTimeout = cfg.ModelTimeout
 		cf.ModelEffort = cfg.ModelEffort
+		cf.Sources = cfg.Sources
+		cf.FastIncludeAgents = cfg.FastIncludeAgents
+		cf.IncludeMachines = cfg.IncludeMachines
+		cf.ExcludeMachines = cfg.ExcludeMachines
 	})
 	if timezoneChanged {
 		a.readLoc.Store(readLoc)

@@ -97,6 +97,9 @@ type ItemsQuery struct {
 	From    int // from_seq
 	Through int // through_seq
 	Limit   int
+	// Split, with a folded forward read, ends the stretch of work open at this seq: what was done after it is a fold
+	// of its own (0: none).
+	Split int
 }
 
 // Item kinds as the curator sees them. The hub's items have role and kind (text, thinking, tool_use, tool_result,

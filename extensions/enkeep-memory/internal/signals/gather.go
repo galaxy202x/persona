@@ -49,7 +49,7 @@ func (s *session) inDay(it hubapi.Item) bool { return !it.At.Before(s.start) && 
 func sessionRef(s hubapi.Session) string { return "agents/" + s.Machine + "/" + s.ID }
 
 // contextSeqs: how far before the last day's end a folded page is read again, for the words around early hits.
-const contextSeqs = 60
+const contextSeqs = sources.LeadSeqs
 
 // gathered is a day's material: sessions with their folded pages, ask_user cards, to-dos.
 type gathered struct {
@@ -71,9 +71,8 @@ type gathered struct {
 
 	// Content-free pagination diagnostics populated only when o.Hub implements
 	// hubapi.ItemsPagedHub (0 means unavailable or zero pages read). Never persisted.
-	rawItemsBytes   int
+	reads           sources.ItemsStats
 	maxSessRawBytes int
-	maxPageRawBytes int
 }
 
 // gather reads the day from the hub: the sessions active that day, each as a folded page (fold_work=1: words, and
@@ -152,7 +151,7 @@ func gather(ctx context.Context, o Options, day string, sd *side) (*gathered, er
 		sort.Slice(sessions, func(i, j int) bool { return sessions[i].Started.Before(sessions[j].Started) })
 		now := o.now()
 		for _, s := range sessions {
-			if s.Updated.Before(g.Start) || !s.Started.Before(g.End) {
+			if s.Updated.Before(g.Start) || !s.Started.Before(g.End) || (!s.Assistant && !o.Agents.Allows(s.Machine)) {
 				continue
 			}
 			ref := sessionRef(s)
@@ -173,26 +172,14 @@ func gather(ctx context.Context, o Options, day string, sd *side) (*gathered, er
 			if err := pressure.Step(ctx); err != nil {
 				return nil, err
 			}
-			q := hubapi.ItemsQuery{Fold: true}
+			q := sources.ItemsRead{By: sources.ReadSignals, Machine: s.Machine, Session: s.ID, Updated: s.Updated}
 			if c, ok := sd.Read[ref]; ok && c.Day < day {
 				q.After = max(0, c.Seq-contextSeqs) // read on from the last day, with some words before for context
 			}
-			var items []hubapi.Item
-			var err error
-			if ph, ok := o.Hub.(hubapi.ItemsPagedHub); ok {
-				var p hubapi.ItemsPage
-				p, err = ph.ItemsPaged(ctx, s.Machine, s.ID, q)
-				items = p.Items
-				g.rawItemsBytes += p.RawBytes
-				if p.RawBytes > g.maxSessRawBytes {
-					g.maxSessRawBytes = p.RawBytes
-				}
-				if p.MaxPageBytes > g.maxPageRawBytes {
-					g.maxPageRawBytes = p.MaxPageBytes
-				}
-			} else {
-				items, err = o.Hub.Items(ctx, s.Machine, s.ID, q)
-			}
+			v, err := o.Items.Read(ctx, o.Hub, q)
+			items := v.Items
+			g.reads.Add(v.Stats)
+			g.maxSessRawBytes = max(g.maxSessRawBytes, v.Stats.RawBytes)
 			if err != nil {
 				if ctx.Err() != nil {
 					return nil, ctx.Err()

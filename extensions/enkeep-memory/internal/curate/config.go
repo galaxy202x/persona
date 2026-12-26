@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
+	srcs "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/sources"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/triage"
 )
 
@@ -138,6 +139,14 @@ type Config struct {
 	ResidentBytes int `json:"resident_bytes"` // 1400
 	// FastMinutes is how often the correction fast path looks at today's assistant conversations (RunFast); 0: off.
 	FastMinutes int `json:"fast_minutes"` // 10
+	// FastIncludeAgents: the fast path looks at the other agents' sessions (S3) too; nil: true.
+	FastIncludeAgents *bool `json:"fast_include_agents,omitempty"`
+
+	// Sources turns the hub's sources off; IncludeMachines and ExcludeMachines (machine ids) pick the computers whose
+	// agent sessions (S3) are read: every one when IncludeMachines is empty, never one in ExcludeMachines.
+	Sources         SourcesConfig `json:"sources"`
+	IncludeMachines []string      `json:"include_machines"`
+	ExcludeMachines []string      `json:"exclude_machines"`
 
 	// The model route (0.2.0-beta.30, docs/model-routes.md): "chain" tries ModelPrimary in order, then ModelLong for
 	// a call estimated above ModelLongAbove tokens (input and room for the answer), else ModelShort, then ModelFallback
@@ -159,6 +168,21 @@ type Config struct {
 	// HistoryLane is the configuration block for the opt-in KB history backfill lane
 	// (default disabled; see history_config.go and docs/extensions/enkeep-memory.md).
 	HistoryLane HistoryLaneConfig `json:"history_lane"`
+}
+
+// SourcesConfig says which of the hub's sources are read.
+type SourcesConfig struct {
+	Agents *bool `json:"agents,omitempty"` // the other agents' sessions (S3); nil: true
+}
+
+// AgentFilter is which other agents' sessions (S3) are read.
+func (c Config) AgentFilter() srcs.AgentFilter {
+	return srcs.AgentFilter{Off: c.Sources.Agents != nil && !*c.Sources.Agents, Include: c.IncludeMachines, Exclude: c.ExcludeMachines}
+}
+
+// FastAgentsOn says whether the fast path reads the other agents' sessions.
+func (c Config) FastAgentsOn() bool {
+	return c.FastIncludeAgents == nil || *c.FastIncludeAgents
 }
 
 // ValidModelEffort reports whether e is an accepted main-route effort hint.

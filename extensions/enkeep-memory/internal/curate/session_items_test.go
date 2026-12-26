@@ -1,0 +1,183 @@
+package curate
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/hubapi"
+	srcs "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/sources"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stub"
+)
+
+// itemsHub answers a session's items after a seq with the transcript's version, and records what was asked.
+type itemsHub struct {
+	hubapi.None
+	sessions []hubapi.Session
+	items    []hubapi.Item
+	asked    []string // "<machine> <after_seq>"
+}
+
+func (h *itemsHub) Sessions(context.Context, time.Time) ([]hubapi.Session, error) {
+	return h.sessions, nil
+}
+
+func (h *itemsHub) ItemsPaged(_ context.Context, machine, _ string, q hubapi.ItemsQuery) (hubapi.ItemsPage, error) {
+	h.asked = append(h.asked, fmt.Sprintf("%s %d", machine, q.After))
+	p := hubapi.ItemsPage{History: "v1"}
+	for _, it := range h.items {
+		if it.Seq > q.After {
+			p.Items = append(p.Items, it)
+			p.RawBytes += 100
+		}
+	}
+	return p, nil
+}
+
+// withItemsHub is a curator without a model over the sample and h, with its log.
+func withItemsHub(t *testing.T, h *itemsHub) (*Curator, *[]string) {
+	t.Helper()
+	c, fx := newCurator(t, nil, "shadow")
+	var mu sync.Mutex
+	var log []string
+	logf := func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		log = append(log, fmt.Sprintf(format, args...))
+	}
+	src := srcs.With(fx, h, time.UTC)
+	src.Logf = logf
+	c.Src, c.Collect, c.Hub, c.Logf = src, src, h, logf
+	return c, &log
+}
+
+func itemLogs(log []string) []string {
+	return slices.DeleteFunc(slices.Clone(log), func(l string) bool { return !strings.HasPrefix(l, "session items ") })
+}
+
+func daySession(machine string, day time.Time) hubapi.Session {
+	return hubapi.Session{Machine: machine, ID: "s1", Title: "garden plan", Started: day, Updated: day.Add(time.Hour)}
+}
+
+// The signals of a daily pass take the agent sessions the pass has read: one read of the hub for both.
+func TestRunDailyReadsSessionItemsOnce(t *testing.T) {
+	day := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
+	h := &itemsHub{sessions: []hubapi.Session{daySession("m1", day)}, items: []hubapi.Item{
+		{Seq: 1, At: day, Kind: hubapi.KindUser, Text: "build project-x"},
+		{Seq: 2, At: day.Add(time.Minute), Kind: hubapi.KindAgent, Text: "done"},
+	}}
+	c, log := withItemsHub(t, h)
+	if _, err := c.RunDaily(context.Background(), "2026-11-03", false); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(h.asked, []string{"m1 0"}) {
+		t.Fatalf("items asked: %v", h.asked)
+	}
+	if got := itemLogs(*log); !slices.Equal(got, []string{"session items daily 2026-11-03: reads=1 raw_bytes=200"}) {
+		t.Fatalf("log: %v", got)
+	}
+}
+
+func TestAgentSourceSettings(t *testing.T) {
+	day := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		raw         string
+		daily, fast []string
+	}{
+		{`{}`, []string{"m1 0", "m2 0"}, []string{"m1 0", "m2 0"}},
+		{`{"sources":{}}`, []string{"m1 0", "m2 0"}, []string{"m1 0", "m2 0"}},
+		{`{"sources":{"agents":false}}`, nil, nil},
+		{`{"fast_include_agents":false}`, []string{"m1 0", "m2 0"}, nil},
+		{`{"include_machines":["m1"]}`, []string{"m1 0"}, []string{"m1 0"}},
+		{`{"exclude_machines":["m1"]}`, []string{"m2 0"}, []string{"m2 0"}},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			run := func(pass func(*Curator) error) []string {
+				h := &itemsHub{sessions: []hubapi.Session{daySession("m1", day), daySession("m2", day)}, items: []hubapi.Item{
+					{Seq: 1, At: day, Kind: hubapi.KindUser, Text: "build project-x"},
+				}}
+				c, _ := withItemsHub(t, h)
+				cfg, err := ParseConfig([]byte(tc.raw))
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg.Mode, cfg.AdmitAllBelowTokens = c.Cfg.Mode, c.Cfg.AdmitAllBelowTokens
+				c.Cfg = cfg
+				if err := pass(c); err != nil {
+					t.Fatal(err)
+				}
+				slices.Sort(h.asked)
+				return h.asked
+			}
+			daily := run(func(c *Curator) error {
+				_, err := c.RunDaily(context.Background(), "2026-11-03", false)
+				return err
+			})
+			if !slices.Equal(daily, tc.daily) {
+				t.Errorf("daily asked %v, want %v", daily, tc.daily)
+			}
+			fast := run(func(c *Curator) error {
+				c.Model = &stub.Model{}
+				c.Now = func() time.Time { return day.Add(2 * time.Hour) }
+				_, err := c.RunFast(context.Background())
+				return err
+			})
+			if !slices.Equal(fast, tc.fast) {
+				t.Errorf("fast asked %v, want %v", fast, tc.fast)
+			}
+		})
+	}
+}
+
+// The second look of the fast path asks only for what came after the first, and still numbers the day's lines from
+// its start: the new correction is seen, and nothing is seen twice.
+func TestRunFastReadsOnlyNewItems(t *testing.T) {
+	day := time.Date(2026, 11, 9, 9, 0, 0, 0, time.UTC)
+	now := day.Add(time.Hour)
+	const correction = "不是说过了吗，以后精装本别再和平装本混放。"
+	h := &itemsHub{sessions: []hubapi.Session{daySession("m1", day)}, items: []hubapi.Item{
+		{Seq: 1, At: day, Kind: hubapi.KindUser, Text: "把这批旧书按出版年份先排好放到二号书架上。"},
+		{Seq: 2, At: day.Add(time.Minute), Kind: hubapi.KindAgent, Text: "请问要先排精装本还是全部一起排？"},
+		{Seq: 3, At: day.Add(2 * time.Minute), Kind: hubapi.KindUser, Text: correction},
+	}}
+	c, log := withItemsHub(t, h)
+	c.Model = &stub.Model{}
+	c.Now = func() time.Time { return now }
+	seen := func() int {
+		key := "agents/m1/s1@2026-11-09"
+		overlay, _ := c.St.FastSeenOverlay()
+		return max(overlay[key], c.St.S.FastSeen[key])
+	}
+	if n, err := c.RunFast(context.Background()); err != nil || n != 1 || seen() != 3 {
+		t.Fatalf("first look: n=%d err=%v seen=%d", n, err, seen())
+	}
+
+	now = now.Add(10 * time.Minute)
+	h.items = append(h.items,
+		hubapi.Item{Seq: 4, At: day.Add(65 * time.Minute), Kind: hubapi.KindAgent, Text: "好的，已经分开放了。"},
+		hubapi.Item{Seq: 5, At: day.Add(66 * time.Minute), Kind: hubapi.KindUser, Text: correction},
+	)
+	h.sessions[0].Updated = day.Add(66 * time.Minute)
+	if n, err := c.RunFast(context.Background()); err != nil || n != 1 || seen() != 5 {
+		t.Fatalf("second look: n=%d err=%v seen=%d", n, err, seen())
+	}
+	now = now.Add(10 * time.Minute)
+	if n, err := c.RunFast(context.Background()); err != nil || n != 0 || seen() != 5 {
+		t.Fatalf("nothing new: n=%d err=%v seen=%d", n, err, seen())
+	}
+	if !slices.Equal(h.asked, []string{"m1 0", "m1 3", "m1 5"}) {
+		t.Fatalf("items asked: %v", h.asked)
+	}
+	want := []string{
+		"session items fast 2026-11-09: reads=1 raw_bytes=300",
+		"session items fast 2026-11-09: reads=1 raw_bytes=200",
+		"session items fast 2026-11-09: reads=1 raw_bytes=0",
+	}
+	if got := itemLogs(*log); !slices.Equal(got, want) {
+		t.Fatalf("log: %v", got)
+	}
+}

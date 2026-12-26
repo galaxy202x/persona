@@ -1,0 +1,267 @@
+package sources
+
+import (
+	"context"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/hubapi"
+)
+
+// ItemsReader is the pass an items read is for; what is read is counted under it.
+type ItemsReader string
+
+const (
+	ReadFast    ItemsReader = "fast"
+	ReadDaily   ItemsReader = "daily"
+	ReadSignals ItemsReader = "signals"
+)
+
+// LeadSeqs is how far before a cursor a session is read again, for the words around the first new ones.
+const LeadSeqs = 60
+
+// maxItemsCacheBytes bounds what ItemsCache keeps: past it the sessions read longest ago go.
+const maxItemsCacheBytes = 32 << 20
+
+// ItemsStats counts reads of session items from the hub.
+type ItemsStats struct {
+	Reads        int
+	RawBytes     int // response bytes; 0 from a hub client that does not say
+	MaxPageBytes int
+}
+
+// Add adds o to t.
+func (t *ItemsStats) Add(o ItemsStats) {
+	t.Reads += o.Reads
+	t.RawBytes += o.RawBytes
+	t.MaxPageBytes = max(t.MaxPageBytes, o.MaxPageBytes)
+}
+
+// Log writes the counts of a pass, without any content; nothing read writes nothing.
+func (t ItemsStats) Log(logf func(format string, args ...any), by ItemsReader, day string) {
+	if t.Reads > 0 {
+		logf("session items %s %s: reads=%d raw_bytes=%d", by, day, t.Reads, t.RawBytes)
+	}
+}
+
+// ItemsRead asks for a session's folded items after a seq.
+type ItemsRead struct {
+	By      ItemsReader
+	Machine string
+	Session string
+	Updated time.Time // the session's last activity, as listed
+	After   int
+	Cursor  string // the committed cursor the read goes on from
+}
+
+// ItemsView is a session's folded items. Items is the caller's to change (not the folds in it); Fresh is not.
+type ItemsView struct {
+	Base      int // the seq Items starts after; 0: the session's start
+	After     int // the seq asked for
+	Items     []hubapi.Item
+	Fresh     []hubapi.Item // what this read got from the hub
+	Truncated bool
+	Stats     ItemsStats
+}
+
+// ItemsCache keeps the sessions' folded items between passes, so that a pass reads from the hub only what came after
+// the last read. It has its own lock, never held during a read: the fast path and the daily pass share it without
+// waiting for each other. What it keeps is never changed in place. A nil cache reads everything from the hub.
+type ItemsCache struct {
+	mu       sync.Mutex
+	sessions map[string]*cachedItems
+	size     int
+	tick     uint64
+}
+
+// NewItemsCache is an empty cache.
+func NewItemsCache() *ItemsCache { return &ItemsCache{sessions: map[string]*cachedItems{}} }
+
+type cachedItems struct {
+	base, top int // the items after base, through top
+	items     []hubapi.Item
+	seams     []int // where one read ended and the next began: a stretch of work across one is two folds in items
+	truncated bool
+	history   string // "": the runtime gives no version, nothing can be added to it
+	by        ItemsReader
+	updated   time.Time
+	cursor    string
+	size      int
+	used      uint64 // guarded by ItemsCache.mu
+}
+
+// Read gives a session's items after q.After: from the cache with what the hub has after it when the transcript is
+// still the same version, otherwise from the hub.
+func (c *ItemsCache) Read(ctx context.Context, hub hubapi.Hub, q ItemsRead) (ItemsView, error) {
+	var stats ItemsStats
+	key := q.Machine + "/" + q.Session
+	if old := c.get(key); old != nil && old.covers(q) {
+		if old.stands(q) {
+			return old.view(q, nil, stats), nil
+		}
+		if old.history != "" {
+			p, err := readItems(ctx, hub, q, hubapi.ItemsQuery{Fold: true, After: old.top}, &stats)
+			if err != nil {
+				c.failed(key, err)
+				return ItemsView{Stats: stats}, err
+			}
+			if p.History == old.history {
+				next := old.grown(q, p)
+				c.put(key, next)
+				return next.view(q, p.Items, stats), nil
+			}
+		}
+	}
+	hq := hubapi.ItemsQuery{Fold: true, After: q.After}
+	if _, paged := hub.(hubapi.ItemsPagedHub); paged && q.By != ReadSignals {
+		// Read far enough back for the signals of the same day to share it.
+		hq.After, hq.Split = max(0, q.After-LeadSeqs), q.After
+	}
+	p, err := readItems(ctx, hub, q, hq, &stats)
+	if err != nil {
+		c.failed(key, err)
+		return ItemsView{Stats: stats}, err
+	}
+	if c == nil {
+		return ItemsView{Base: hq.After, After: q.After, Items: p.Items, Fresh: p.Items, Truncated: p.Truncated, Stats: stats}, nil
+	}
+	start := &cachedItems{base: hq.After, top: hq.After, history: p.History}
+	if hq.Split > 0 {
+		start.seams = []int{hq.Split}
+	}
+	e := start.grown(q, p)
+	c.put(key, e)
+	return e.view(q, p.Items, stats), nil
+}
+
+func readItems(ctx context.Context, hub hubapi.Hub, q ItemsRead, hq hubapi.ItemsQuery, stats *ItemsStats) (hubapi.ItemsPage, error) {
+	var p hubapi.ItemsPage
+	var err error
+	if ph, ok := hub.(hubapi.ItemsPagedHub); ok {
+		p, err = ph.ItemsPaged(ctx, q.Machine, q.Session, hq)
+	} else {
+		p.Items, err = hub.Items(ctx, q.Machine, q.Session, hq)
+	}
+	stats.Add(ItemsStats{Reads: 1, RawBytes: p.RawBytes, MaxPageBytes: p.MaxPageBytes})
+	return p, err
+}
+
+// covers says whether e has every item q asks for, and work up to q.After apart from the work after it. The signals
+// take a stretch of work across q.After whole.
+func (e *cachedItems) covers(q ItemsRead) bool {
+	return e.base <= q.After && (q.By == ReadSignals || q.After == 0 || !slices.ContainsFunc(e.items, func(it hubapi.Item) bool {
+		return it.Seq <= q.After && q.After < endSeq(it)
+	}))
+}
+
+// stands says whether e answers q without asking the hub: only what a daily pass read, of a session with no activity
+// since. The signals read right after the pass; a later pass of days read before goes by the same cursor when the
+// runtime gives no version to go on from.
+func (e *cachedItems) stands(q ItemsRead) bool {
+	if e.by != ReadDaily || q.Updated.IsZero() || !q.Updated.Equal(e.updated) {
+		return false
+	}
+	return q.By == ReadSignals || (q.By == ReadDaily && e.history == "" && q.After == 0 && q.Cursor == e.cursor)
+}
+
+// grown is e with the items read after its top.
+func (e *cachedItems) grown(q ItemsRead, p hubapi.ItemsPage) *cachedItems {
+	next := &cachedItems{base: e.base, top: e.top, items: slices.Concat(e.items, p.Items), seams: e.seams,
+		truncated: p.Truncated, history: e.history, by: q.By, updated: q.Updated, cursor: q.Cursor, size: e.size}
+	if len(e.items) > 0 && len(p.Items) > 0 {
+		next.seams = append(slices.Clone(e.seams), e.top)
+	}
+	for _, it := range p.Items {
+		next.top = max(next.top, endSeq(it))
+		next.size += 256 + len(it.Text)
+	}
+	return next
+}
+
+// view is what e has for q, the work across a seam joined as one read would have it, except at q.After: what was done
+// after the cursor is not part of the work before it. A day is read with the session's start when e has it.
+func (e *cachedItems) view(q ItemsRead, fresh []hubapi.Item, stats ItemsStats) ItemsView {
+	v := ItemsView{Base: e.base, After: q.After, Items: make([]hubapi.Item, 0, len(e.items)), Fresh: fresh,
+		Truncated: e.truncated, Stats: stats}
+	if e.base > 0 || q.By == ReadSignals {
+		v.Base = q.After
+	}
+	for _, it := range e.items {
+		if e.base < v.Base && endSeq(it) <= v.Base {
+			continue
+		}
+		if n := len(v.Items); n > 0 && e.joined(v.Items[n-1], it, q.After) {
+			v.Items[n-1] = hubapi.JoinFolds(v.Items[n-1], it)
+			continue
+		}
+		v.Items = append(v.Items, it)
+	}
+	return v
+}
+
+func (e *cachedItems) joined(a, b hubapi.Item, after int) bool {
+	between := func(seq int) bool { return endSeq(a) <= seq && seq < b.Seq }
+	return a.Fold != nil && b.Fold != nil && !between(after) && slices.ContainsFunc(e.seams, between)
+}
+
+// endSeq is the last seq an item stands for.
+func endSeq(it hubapi.Item) int {
+	if it.Fold != nil {
+		return max(it.Seq, it.Fold.To)
+	}
+	return it.Seq
+}
+
+func (c *ItemsCache) get(key string) *cachedItems {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.sessions[key]
+	if e != nil {
+		c.tick++
+		e.used = c.tick
+	}
+	return e
+}
+
+func (c *ItemsCache) put(key string, e *cachedItems) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.drop(key)
+	if e.size > maxItemsCacheBytes {
+		return
+	}
+	c.tick++
+	e.used = c.tick
+	c.sessions[key] = e
+	c.size += e.size
+	for c.size > maxItemsCacheBytes {
+		oldest := key
+		for k, x := range c.sessions {
+			if x.used < c.sessions[oldest].used {
+				oldest = k
+			}
+		}
+		c.drop(oldest)
+	}
+}
+
+// failed lets go of a session the hub no longer lets the extension read.
+func (c *ItemsCache) failed(key string, err error) {
+	if _, permanent := hubapi.ItemsFailure(err); permanent && c != nil {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.drop(key)
+	}
+}
+
+// drop forgets a session (the caller holds mu).
+func (c *ItemsCache) drop(key string) {
+	if e := c.sessions[key]; e != nil {
+		c.size -= e.size
+		delete(c.sessions, key)
+	}
+}

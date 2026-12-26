@@ -13,10 +13,31 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/hubapi"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/relay"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
+
+// AgentFilter says which other agents' sessions (S3) are read: none when Off, otherwise those of the machines (by id)
+// in Include (empty: every machine) that are not in Exclude.
+type AgentFilter struct {
+	Off     bool
+	Include []string
+	Exclude []string
+}
+
+// Allows says whether the sessions of a machine are read.
+func (f AgentFilter) Allows(machine string) bool {
+	return !f.Off && !slices.Contains(f.Exclude, machine) && (len(f.Include) == 0 || slices.Contains(f.Include, machine))
+}
+
+// SetAgents sets which agent sessions the passes read from now on.
+func (s *Source) SetAgents(f AgentFilter) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.agents = f
+}
 
 // agentEntries lists the agent sessions with activity on the day (S3): not the assistant's own (its words are S1,
 // through convsrc); every space's (0.2.0-beta.40), not one started after the day, nor before its first item.
@@ -32,6 +53,13 @@ import (
 // Every pass asks the history, the daily one too (decided as recommended): a session that started and was archived
 // within the day is in no live list by the next morning, and one request a day costs little.
 func (s *Source) agentEntries(ctx context.Context, since, end time.Time) []wire.KBEntry {
+	s.mu.Lock()
+	filter := s.agents
+	s.mu.Unlock()
+	if filter.Off {
+		s.off(entry.SrcAgent, KindAgents, "sources.agents")
+		return nil
+	}
 	ss, err := s.Hub.Sessions(ctx, since)
 	s.note(entry.SrcAgent, KindAgents, err)
 	if err != nil {
@@ -58,7 +86,7 @@ func (s *Source) agentEntries(ctx context.Context, since, end time.Time) []wire.
 				continue
 			}
 			listed[id] = true
-			if se.Assistant || (!se.Started.IsZero() && !se.Started.Before(end)) {
+			if se.Assistant || !filter.Allows(se.Machine) || (!se.Started.IsZero() && !se.Started.Before(end)) {
 				continue
 			}
 			s.listed[id] = seenOf(se, s.Loc)
@@ -81,6 +109,9 @@ func (s *Source) agentEntries(ctx context.Context, since, end time.Time) []wire.
 			continue
 		}
 		machine, session, _ := strings.Cut(id, "/")
+		if !filter.Allows(machine) {
+			continue
+		}
 		se := hubapi.Session{Machine: machine, ID: session, Title: k.Title, Agent: k.Agent, Project: k.Project, Started: k.Started,
 			Updated: k.Updated, Ended: k.Ended, ByPersona: k.ByPersona}
 		updated := k.Updated
@@ -412,69 +443,10 @@ func ClassifyAgentSessionDetailed(se hubapi.Session, items []hubapi.Item) AgentS
 	return out
 }
 
-func sameSessionTime(a, b time.Time) bool {
-	if a.IsZero() && b.IsZero() {
-		return true
-	}
-	return a.Equal(b)
-}
-
-func (s *Source) getFoldCache(id, cursor string, updated time.Time) *foldPage {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ent := s.foldCache[id]
-	if ent == nil || ent.page == nil || ent.page.base != 0 {
-		return nil
-	}
-	if ent.cursor != cursor || !sameSessionTime(ent.updated, updated) {
-		return nil
-	}
-	return ent.page
-}
-
-func (s *Source) putFoldCache(id, cursor string, updated time.Time, page *foldPage) {
-	if page == nil || page.base != 0 {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.foldCache == nil {
-		s.foldCache = map[string]*foldCacheEntry{}
-	}
-	if _, exists := s.foldCache[id]; !exists {
-		if len(s.foldCacheOrder) >= maxFoldCacheEntries {
-			evict := s.foldCacheOrder[0]
-			s.foldCacheOrder = s.foldCacheOrder[1:]
-			delete(s.foldCache, evict)
-		}
-		s.foldCacheOrder = append(s.foldCacheOrder, id)
-	}
-	s.foldCache[id] = &foldCacheEntry{cursor: cursor, updated: updated, page: page}
-}
-
-func (s *Source) dropFoldCache(id string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.foldCache[id]; !ok {
-		return
-	}
-	delete(s.foldCache, id)
-	s.foldCacheOrder = slices.DeleteFunc(s.foldCacheOrder, func(x string) bool { return x == id })
-}
-
-func (s *Source) fetchItems(ctx context.Context, machine, session string, q hubapi.ItemsQuery) (items []hubapi.Item, truncated bool, err error) {
-	if ph, ok := s.Hub.(hubapi.ItemsPagedHub); ok {
-		p, err := ph.ItemsPaged(ctx, machine, session, q)
-		return p.Items, p.Truncated, err
-	}
-	items, err = s.Hub.Items(ctx, machine, session, q)
-	return items, false, err
-}
-
-// folded is a session's folded page from the last seq read on: read once per pass (fold_work=1, after_seq), kept
-// for the days after. A day before the one the cursor was read through (a rerun) reads the page from the start
-// and reuses the bounded cross-day fold cache across multi-day reruns when session state is unchanged.
-func (s *Source) folded(ctx context.Context, machine, session, day string) (*foldPage, error) {
+// folded is a session's folded page from the last seq read on: read once per pass (through ItemsCache, so that a later
+// pass asks only for what came after), kept for the days after. A day before the one the cursor was read through (a
+// rerun) takes the page from the start.
+func (s *Source) folded(ctx context.Context, machine, session, day string) (*ItemsView, error) {
 	id := machine + "/" + session
 	s.mu.Lock()
 	page := s.folds[id]
@@ -486,42 +458,20 @@ func (s *Source) folded(ctx context.Context, machine, session, day string) (*fol
 	if through != "" && day <= through {
 		after = 0 // read before: the items of that day are behind the cursor
 	}
-	if page != nil && page.base <= after {
+	if page != nil && page.Base <= after {
 		return page, nil
 	}
-	if after == 0 {
-		if cached := s.getFoldCache(id, curCursor, se.Updated); cached != nil {
-			det := ClassifyAgentSessionDetailed(se, cached.items)
-			emptyReason := ""
-			if len(cached.items) == 0 {
-				emptyReason = "no_items"
-				if se.Archived {
-					emptyReason = "archived_empty"
-				}
-			}
-			s.mu.Lock()
-			s.folds[id] = cached
-			s.diag[id] = sessionDiag{
-				sessionClass:       det.Class,
-				sessionClassReason: det.Reason,
-				firstMsgOrigin:     det.FirstMsgOrigin,
-				firstMsgRelay:      det.FirstMsgRelay,
-				fromStart:          true,
-				itemsRead:          len(cached.items),
-				hasItemsRead:       true,
-				truncated:          cached.truncated,
-				emptyReason:        emptyReason,
-			}
-			s.mu.Unlock()
-			return cached, nil
-		}
-	} else {
-		s.dropFoldCache(id)
+	read := func() (ItemsView, error) {
+		v, err := s.items.Read(ctx, s.Hub, ItemsRead{By: s.reader, Machine: machine, Session: session,
+			Updated: se.Updated, After: after, Cursor: curCursor})
+		s.mu.Lock()
+		s.itemsStats.Add(v.Stats)
+		s.mu.Unlock()
+		return v, err
 	}
-	q := hubapi.ItemsQuery{Fold: true, After: after}
-	items, truncated, err := s.fetchItems(ctx, machine, session, q)
+	v, err := read()
 	if err != nil && s.relist(ctx, id) { // a history row the hub forgot it gave: list it again, read once more
-		items, truncated, err = s.fetchItems(ctx, machine, session, q)
+		v, err = read()
 	}
 	if err != nil {
 		initCls, initReason := initialSessionClassWithReason(se)
@@ -535,44 +485,40 @@ func (s *Source) folded(ctx context.Context, machine, session, day string) (*fol
 		s.mu.Unlock()
 		return nil, err
 	}
-	raw, _ := json.Marshal(items)
-	s.addBytes(entry.SrcAgent, KindAgents, len(raw))
-	for _, it := range items {
+	if len(v.Fresh) > 0 {
+		raw, _ := json.Marshal(v.Fresh)
+		s.addBytes(entry.SrcAgent, KindAgents, len(raw))
+	}
+	for _, it := range v.Items {
 		if it.Kind == hubapi.KindFold && it.Fold != nil && !it.Fold.Known {
 			s.partial(entry.SrcAgent, KindAgents, "H3", "折叠的工作里还没有报错数和工具名（等 hub 的 H3），不顺信号只能靠文字和卡片")
 			break
 		}
 	}
-	det := ClassifyAgentSessionDetailed(se, items)
-	emptyReason := ""
-	if len(items) == 0 && after == 0 {
-		emptyReason = "no_items"
-		if se.Archived {
-			emptyReason = "archived_empty"
-		}
-	}
-	page = &foldPage{base: after, items: items, truncated: truncated}
+	det := ClassifyAgentSessionDetailed(se, v.Items)
 	diag := sessionDiag{
 		sessionClass:       det.Class,
 		sessionClassReason: det.Reason,
-		fromStart:          after == 0,
-		itemsRead:          len(items),
+		fromStart:          v.Base == 0,
+		itemsRead:          len(v.Items),
 		hasItemsRead:       true,
-		truncated:          truncated,
-		emptyReason:        emptyReason,
+		truncated:          v.Truncated,
 	}
-	if after == 0 {
+	if v.Base == 0 {
 		diag.firstMsgOrigin = det.FirstMsgOrigin
 		diag.firstMsgRelay = det.FirstMsgRelay
+		if len(v.Items) == 0 {
+			diag.emptyReason = "no_items"
+			if se.Archived {
+				diag.emptyReason = "archived_empty"
+			}
+		}
 	}
 	s.mu.Lock()
-	s.folds[id] = page
+	s.folds[id] = &v
 	s.diag[id] = diag
 	s.mu.Unlock()
-	if after == 0 {
-		s.putFoldCache(id, curCursor, se.Updated, page)
-	}
-	return page, nil
+	return &v, nil
 }
 
 // agentDay reads an agent session's day: the user's words ("我"), the agent's (head and tail), what Persona sent it,
@@ -588,12 +534,15 @@ func (s *Source) agentDay(ctx context.Context, id, day string) ([]string, error)
 	}
 	page, err := s.folded(ctx, machine, session, day)
 	if err != nil {
+		// A session that cannot be read now is left out, not the day. It is not a day without items: Day keeps
+		// nothing of it, and the next try reads it again.
 		s.note(entry.SrcAgent, KindAgents, err)
-		return nil, nil // a session that cannot be read now is left out, not the day
+		s.logf("agent session %s not read for %s: %v", id, day, err)
+		return nil, kbsrc.ErrNotFound
 	}
-	if page.base == 0 { // read from the start: its first item dates the session (State.SeenSessions' First)
+	if page.Base == 0 { // read from the start: its first item dates the session (State.SeenSessions' First)
 		first := ""
-		for _, it := range page.items {
+		for _, it := range page.Items {
 			if d := it.At.In(s.Loc).Format("2006-01-02"); !it.At.IsZero() && (first == "" || d < first) {
 				first = d
 			}
@@ -614,7 +563,10 @@ func (s *Source) agentDay(ctx context.Context, id, day string) ([]string, error)
 	var ls []line
 	last := -1
 	prevAt := time.Time{} // the previous item's valid timestamp, for runtimes that omit ts on some records
-	for i, it := range page.items {
+	for i, it := range page.Items {
+		if page.After > 0 && it.Seq > page.After && (i == 0 || page.Items[i-1].Seq <= page.After) {
+			prevAt = time.Time{} // new since the cursor: the days before it were read without it
+		}
 		at := it.At
 		if at.IsZero() {
 			// A runtime may omit the timestamp on a record (e.g. a cursor-cli reply without ts): do not
@@ -632,16 +584,14 @@ func (s *Source) agentDay(ctx context.Context, id, day string) ([]string, error)
 		} else {
 			prevAt = at
 		}
-		if at.Before(start) || !at.Before(end) {
+		if !at.Before(end) {
 			continue
 		}
-		if it.Seq > last {
-			last = it.Seq
+		last = max(last, endSeq(it)) // a day without items moves the cursor too, never past the day's end
+		if at.Before(start) {
+			continue
 		}
-		if it.Fold != nil && it.Fold.To > last {
-			last = it.Fold.To // Fold.Seq is only the range's start: the next page must resume after Fold.To.
-		}
-		byPersona := se.ByPersona && (page.base == 0 && i == 0 || entry.On(s.switches, entry.K20PersonaSession))
+		byPersona := se.ByPersona && (page.Base == 0 && i == 0 || entry.On(s.switches, entry.K20PersonaSession))
 		lineItem := it
 		lineItem.At = at // the line's HH:MM prefix uses the resolved timestamp for zero-ts records
 		if t := s.itemLine(lineItem, byPersona); t != "" {
@@ -669,8 +619,11 @@ func (s *Source) agentDay(ctx context.Context, id, day string) ([]string, error)
 		out = append(out, l.text)
 	}
 	if last >= 0 {
+		cur := fmt.Sprintf("%d|%s", last, day)
 		s.mu.Lock()
-		s.pending[cursorKey(id)] = fmt.Sprintf("%d|%s", last, day)
+		if later(cur, s.pending[cursorKey(id)]) { // a pass also looks back at the days before its own
+			s.pending[cursorKey(id)] = cur
+		}
 		s.mu.Unlock()
 	}
 	if len(out) > 0 { // the bytes were counted when the folded page was read

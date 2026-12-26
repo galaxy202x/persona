@@ -89,42 +89,38 @@ type Source struct {
 	// Dump, when set, is given every unit day this package makes (replays keep them beside their reports).
 	Dump func(ref, day string, lines []string)
 
-	mu             sync.Mutex
-	day            string // the day the pass reads (Begin)
-	switches       map[string]entry.SwitchSetting
-	cursors        map[string]string // committed (State.Cursors)
-	pending        map[string]string // advanced by this pass, committed at End
-	status         map[string]*entry.SourceStatus
-	counted        map[string]bool // "<code>|<ref>@<day>": a unit counted once per pass
-	sessions       map[string]hubapi.Session
-	seen           map[string]store.SeenSession // sessions known before this pass (State.SeenSessions, cursors, admitted units)
-	listed         map[string]store.SeenSession // sessions this pass found in the hub's list: kept at End
-	first          map[string]string            // the day of a session's first item, read from the start this pass
-	diag           map[string]sessionDiag       // per-session v0.5 read diagnostics and classification this pass
-	fromHist       map[string]bool              // sessions only the hub's session history listed this pass
-	hist           *store.HistoryRead           // how this pass could list the day's sessions from history (nil: not asked)
-	histAt         time.Time                    // the window's start history was asked for
-	folds          map[string]*foldPage
-	foldCache      map[string]*foldCacheEntry      // cross-day fold cache reused across Backfill/Rerun passes
-	foldCacheOrder []string                        // insertion order for bounded foldCache eviction
-	cards          map[string][]hubapi.Interaction // day → the cards of the day
-	cardErr        map[string]error
-	todos          map[string]hubapi.Todo
-	decided        map[string][]hubapi.Decision
-	about          string
-	memories       map[string]hubapi.MemoryFile
-	ledgers        map[string][]hubapi.LedgerEntry
-	sentSeen       map[int64]bool
-	sentNoID       map[string]bool
-	private        map[string]bool // recordings marked private
-	srcOf          map[string]string
-	days           map[string]wire.KBDayResult
-}
-
-type foldPage struct {
-	base      int // the after_seq it was read from
-	items     []hubapi.Item
-	truncated bool
+	mu         sync.Mutex
+	day        string // the day the pass reads (Begin)
+	switches   map[string]entry.SwitchSetting
+	cursors    map[string]string // committed (State.Cursors)
+	pending    map[string]string // advanced by this pass, committed at End
+	status     map[string]*entry.SourceStatus
+	counted    map[string]bool // "<code>|<ref>@<day>": a unit counted once per pass
+	sessions   map[string]hubapi.Session
+	seen       map[string]store.SeenSession // sessions known before this pass (State.SeenSessions, cursors, admitted units)
+	listed     map[string]store.SeenSession // sessions this pass found in the hub's list: kept at End
+	first      map[string]string            // the day of a session's first item, read from the start this pass
+	diag       map[string]sessionDiag       // per-session v0.5 read diagnostics and classification this pass
+	fromHist   map[string]bool              // sessions only the hub's session history listed this pass
+	hist       *store.HistoryRead           // how this pass could list the day's sessions from history (nil: not asked)
+	histAt     time.Time                    // the window's start history was asked for
+	folds      map[string]*ItemsView
+	items      *ItemsCache                     // shared with CloneForFast; not part of a pass
+	reader     ItemsReader                     // what the passes of this source are
+	itemsStats ItemsStats                      // read since the last LogItemReads
+	agents     AgentFilter                     // SetAgents
+	cards      map[string][]hubapi.Interaction // day → the cards of the day
+	cardErr    map[string]error
+	todos      map[string]hubapi.Todo
+	decided    map[string][]hubapi.Decision
+	about      string
+	memories   map[string]hubapi.MemoryFile
+	ledgers    map[string][]hubapi.LedgerEntry
+	sentSeen   map[int64]bool
+	sentNoID   map[string]bool
+	private    map[string]bool // recordings marked private
+	srcOf      map[string]string
+	days       map[string]wire.KBDayResult
 }
 
 type sessionDiag struct {
@@ -358,35 +354,20 @@ func MergeSessionClass(prev, next store.SeenSession, meta SessionMergeMeta) (sto
 	return merged, nil
 }
 
-type foldCacheEntry struct {
-	cursor  string
-	updated time.Time
-	page    *foldPage
-}
-
-const maxFoldCacheEntries = 64
-
-// ClearFoldCache clears the in-memory cross-day folded page cache.
-func (s *Source) ClearFoldCache() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.foldCache = map[string]*foldCacheEntry{}
-	s.foldCacheOrder = nil
-}
-
 // With adds the hub's other sources to src.
 func With(src kbsrc.Source, hub hubapi.Hub, loc *time.Location) *Source {
 	if loc == nil {
 		loc = time.UTC
 	}
-	s := &Source{Source: src, Hub: hub, Loc: loc}
+	s := &Source{Source: src, Hub: hub, Loc: loc, items: NewItemsCache(), reader: ReadDaily}
 	s.reset()
 	return s
 }
 
 // CloneForFast returns an independent *Source sharing the underlying kbsrc.Source and hubapi.Hub
 // with fresh per-pass scratch maps so RunFast can read today's units concurrently with RunDaily/RunWeekly
-// without contending on or overwriting the background pass's cursors and session buffers.
+// without contending on or overwriting the background pass's cursors and session buffers. The two share only the
+// session items cache, which has its own lock.
 func (s *Source) CloneForFast() *Source {
 	if s == nil {
 		return nil
@@ -394,7 +375,20 @@ func (s *Source) CloneForFast() *Source {
 	cp := With(s.Source, s.Hub, s.Loc)
 	cp.Logf = s.Logf
 	cp.Machine = maps.Clone(s.Machine)
+	cp.items, cp.reader = s.items, ReadFast
 	return cp
+}
+
+// SessionItems is the cache the sessions' items are read through, for the signals to share what the pass read.
+func (s *Source) SessionItems() *ItemsCache { return s.items }
+
+// LogItemReads logs how much was read of the agent sessions' items since the last call.
+func (s *Source) LogItemReads(day string) {
+	s.mu.Lock()
+	stats := s.itemsStats
+	s.itemsStats = ItemsStats{}
+	s.mu.Unlock()
+	stats.Log(s.logf, s.reader, day)
 }
 
 func (s *Source) reset() {
@@ -407,10 +401,7 @@ func (s *Source) reset() {
 	s.diag = map[string]sessionDiag{}
 	s.fromHist = map[string]bool{}
 	s.hist = nil
-	s.folds = map[string]*foldPage{}
-	if s.foldCache == nil {
-		s.foldCache = map[string]*foldCacheEntry{}
-	}
+	s.folds = map[string]*ItemsView{}
 	s.cards = map[string][]hubapi.Interaction{}
 	s.cardErr = map[string]error{}
 	s.todos = map[string]hubapi.Todo{}

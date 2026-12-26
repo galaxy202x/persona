@@ -460,6 +460,9 @@ type ItemsPage struct {
 	Pages        int
 	RawBytes     int // total response bytes read across pages (counted after each full page read)
 	MaxPageBytes int // largest single-page response byte count across pages
+	// History is the version of the transcript the seqs count in: a read after a seq goes on from an earlier one only
+	// under the same version. "" when the runtime gives none or the pages disagree (rewritten while it was read).
+	History string
 }
 
 // ItemsPagedHub is optionally implemented by hubs that report pagination truncation alongside
@@ -515,15 +518,10 @@ func (h *HTTP) items(ctx context.Context, path string, v url.Values, q ItemsQuer
 	pages := 0
 	rawBytes := 0
 	maxPageBytes := 0
+	history := ""
 	result := func(truncated bool) ItemsPage {
 		if streamFold {
-			return ItemsPage{
-				Items:        folder.finish(),
-				Truncated:    truncated,
-				Pages:        pages,
-				RawBytes:     rawBytes,
-				MaxPageBytes: maxPageBytes,
-			}
+			out = folder.finish()
 		}
 		return ItemsPage{
 			Items:        out,
@@ -531,6 +529,7 @@ func (h *HTTP) items(ctx context.Context, path string, v url.Values, q ItemsQuer
 			Pages:        pages,
 			RawBytes:     rawBytes,
 			MaxPageBytes: maxPageBytes,
+			History:      history,
 		}
 	}
 	prevLast := -1
@@ -539,6 +538,7 @@ func (h *HTTP) items(ctx context.Context, path string, v url.Values, q ItemsQuer
 			Items     []hubItem `json:"items"`
 			MoreAfter bool      `json:"more_after"`
 			More      bool      `json:"more"`
+			History   string    `json:"history"`
 		}
 		n, err := h.doBuf(ctx, "items", http.MethodGet, path, v, nil, &r, &pageBuf)
 		rawBytes += n
@@ -548,6 +548,11 @@ func (h *HTTP) items(ctx context.Context, path string, v url.Values, q ItemsQuer
 		if err != nil {
 			return result(false), err
 		}
+		if pages == 0 {
+			history = r.History
+		} else if history != r.History {
+			history = ""
+		}
 		pages++
 		last := -1
 		for _, it := range r.Items {
@@ -555,6 +560,9 @@ func (h *HTTP) items(ctx context.Context, path string, v url.Values, q ItemsQuer
 				continue
 			}
 			if streamFold {
+				if folder.open && folder.fold.To <= q.Split && it.Seq > q.Split {
+					folder.flush()
+				}
 				switch it.Kind {
 				case "tool_use":
 					var input []byte
