@@ -224,6 +224,57 @@ func TestFoldedPageKeepsRunningCommentaryVisible(t *testing.T) {
 	}
 }
 
+// Pages read forward keep every prompt, reply and piece of commentary in order, whatever page it falls on; the calls
+// folded and those left on the page add up to the transcript's.
+func TestFoldWorkForwardKeepsWordsOnEveryPage(t *testing.T) {
+	const commands = 650
+	f := NewFile(longCodexRollout(t, commands, 110, 6))
+	if _, err := f.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	var want, got []string
+	calls, folds, commentary, pages := 0, 0, 0, 0
+	for after, more := 0, true; more; pages++ {
+		var page []proto.Item
+		page, more, _ = f.After(after, 500)
+		if len(page) == 0 {
+			t.Fatalf("nothing after %d", after)
+		}
+		for _, it := range page {
+			if it.Kind == proto.KindText {
+				want = append(want, it.ID)
+				if it.Narration {
+					commentary++
+				}
+			}
+		}
+		for _, it := range FoldWorkForward(page) {
+			switch it.Kind {
+			case proto.KindText:
+				got = append(got, it.ID)
+			case proto.KindFold:
+				folds++
+				calls += it.Fold.Tools
+			case proto.KindToolUse:
+				calls++
+			}
+		}
+		after = page[len(page)-1].Seq
+	}
+	if pages < 2 || folds == 0 || commentary < 100 {
+		t.Fatalf("%d pages, %d folds, %d pieces of commentary: the case is not covered", pages, folds, commentary)
+	}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("words changed:\n got %v\nwant %v", got, want)
+	}
+	if calls != commands {
+		t.Fatalf("%d calls, want %d", calls, commands)
+	}
+	if out := FoldWorkForward(nil); len(out) != 0 {
+		t.Fatalf("an empty page: %+v", out)
+	}
+}
+
 // A tool call still running (its result not in the page) and a result whose call is on an older page stay as they
 // are: folded away, the app would show the call running forever or lose the result. A short run is not worth a
 // round trip and stays too.

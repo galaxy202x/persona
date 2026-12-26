@@ -488,8 +488,8 @@ func (h *HTTP) ItemsPaged(ctx context.Context, machine, session string, q ItemsQ
 		// reverse tail branch (the last 80 raw items, answered with has_more but no more_after), which
 		// silently truncates every session with more than 80 raw items for every runtime. after_seq=0
 		// selects the forward branch (f.After(0, 500) / runtime-sdk page()), and items() follows
-		// more_after until the end. The forward branch returns unfolded pages, so FoldWork is applied
-		// locally below when q.Fold is set.
+		// more_after until the end. With fold_work a current node folds each page it reads itself; older
+		// nodes and other runtimes answer unfolded pages. items() makes both the same.
 		v.Set("after_seq", strconv.Itoa(q.After))
 	}
 	if q.Limit > 0 {
@@ -508,6 +508,8 @@ func (h *HTTP) items(ctx context.Context, path string, v url.Values, q ItemsQuer
 	// workFolder without flushing at page boundaries so raw tool_use,
 	// tool_result, and thinking payloads never accumulate across pages while
 	// producing output byte-identical to folding all pages after pagination.
+	// It also joins the node's folds with the work next to them: a page cut
+	// inside a run leaves its two halves on two pages.
 	streamFold := q.Fold && q.Through == 0
 	var out []Item
 	var pageBuf []byte

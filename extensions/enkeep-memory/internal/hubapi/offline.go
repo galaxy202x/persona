@@ -380,13 +380,14 @@ func (o *Offline) Notify(_ context.Context, title, body string) error {
 var _ Hub = (*Offline)(nil)
 
 // workFolder incrementally folds contiguous tool_use, tool_result, and thinking
-// items into single KindFold items without retaining raw work items in memory.
+// items, and the folds a node already made of them, into single KindFold items
+// without retaining raw work items in memory.
 // Both FoldWork and streaming HTTP pagination share this single state machine.
 type workFolder struct {
 	known    bool
 	out      []Item
 	open     bool
-	firstID  string
+	foldID   string
 	firstSeq int
 	firstAt  time.Time
 	fold     *Fold
@@ -399,14 +400,14 @@ func (w *workFolder) flush() {
 		return
 	}
 	w.out = append(w.out, Item{
-		ID:   "fold:" + w.firstID,
+		ID:   w.foldID,
 		Seq:  w.firstSeq,
 		At:   w.firstAt,
 		Kind: KindFold,
 		Fold: w.fold,
 	})
 	w.open = false
-	w.firstID = ""
+	w.foldID = ""
 	w.firstSeq = 0
 	w.firstAt = time.Time{}
 	w.fold = nil
@@ -414,31 +415,67 @@ func (w *workFolder) flush() {
 	w.seenTool = nil
 }
 
+// start closes the open fold and opens one at from.
+func (w *workFolder) start(foldID string, from int, at time.Time, known bool) {
+	w.flush()
+	w.open = true
+	w.foldID = foldID
+	w.firstSeq = from
+	w.firstAt = at
+	w.fold = &Fold{From: from, To: from, Known: known}
+	w.seenFile = map[string]bool{}
+	w.seenTool = map[string]bool{}
+}
+
+// joins reports whether the next work goes into the open fold. Known and unknown
+// folds stay apart: their sum would pass off an older hub's missing error count
+// as none.
+func (w *workFolder) joins(known bool) bool {
+	return w.open && w.fold.Known == known
+}
+
 func (w *workFolder) openOrAdvance(id string, seq int, at time.Time) {
-	if !w.open {
-		w.open = true
-		w.firstID = id
-		w.firstSeq = seq
-		w.firstAt = at
-		w.fold = &Fold{From: seq, To: seq, Known: w.known}
-		w.seenFile = map[string]bool{}
-		w.seenTool = map[string]bool{}
-		return
+	if !w.joins(w.known) {
+		w.start("fold:"+id, seq, at, w.known)
 	}
 	w.fold.To = seq
+}
+
+func (w *workFolder) addFile(path string) {
+	if path != "" && !w.seenFile[path] {
+		w.seenFile[path] = true
+		w.fold.Files = append(w.fold.Files, path)
+	}
+}
+
+func (w *workFolder) addTool(tool string) {
+	if w.fold.Known && tool != "" && !w.seenTool[tool] && len(w.fold.Tools) < 10 {
+		w.seenTool[tool] = true
+		w.fold.Tools = append(w.fold.Tools, tool)
+	}
+}
+
+// addFold joins a fold the node made, leaving it unchanged for its owner.
+func (w *workFolder) addFold(id string, at time.Time, f *Fold) {
+	if !w.joins(f.Known) {
+		w.start(id, f.From, at, f.Known)
+	}
+	w.fold.To = f.To
+	w.fold.Calls += f.Calls
+	w.fold.Errors += f.Errors
+	for _, path := range f.Files {
+		w.addFile(path)
+	}
+	for _, tool := range f.Tools {
+		w.addTool(tool)
+	}
 }
 
 func (w *workFolder) addToolUse(id string, seq int, at time.Time, tool string, input []byte) {
 	w.openOrAdvance(id, seq, at)
 	w.fold.Calls++
-	if p := editedFileBytes(tool, input); p != "" && !w.seenFile[p] {
-		w.seenFile[p] = true
-		w.fold.Files = append(w.fold.Files, p)
-	}
-	if w.known && tool != "" && !w.seenTool[tool] && len(w.fold.Tools) < 10 {
-		w.seenTool[tool] = true
-		w.fold.Tools = append(w.fold.Tools, tool)
-	}
+	w.addFile(editedFileBytes(tool, input))
+	w.addTool(tool)
 }
 
 func (w *workFolder) addToolResult(id string, seq int, at time.Time, isErr bool) {
@@ -453,6 +490,10 @@ func (w *workFolder) addThinking(id string, seq int, at time.Time) {
 }
 
 func (w *workFolder) addItem(it Item) {
+	if it.Kind == KindFold && it.Fold != nil {
+		w.addFold(it.ID, it.At, it.Fold)
+		return
+	}
 	switch it.Kind {
 	case KindToolUse:
 		var input []byte

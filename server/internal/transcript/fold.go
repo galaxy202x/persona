@@ -61,6 +61,24 @@ func FoldWorkLatest(items []proto.Item) []proto.Item {
 	return foldWork(items, true)
 }
 
+// FoldWorkForward is FoldWork for a page read forward (after_seq), whose reader takes the words of every page in turn:
+// all assistant text stays, Codex commentary too, and only the work between two of them folds. A call and its result
+// that the page or a paragraph separates stay as they are, for the reader to pair.
+func FoldWorkForward(items []proto.Item) []proto.Item {
+	var out []proto.Item
+	start := 0
+	for i, item := range items {
+		if item.Kind == proto.KindText && item.Role == "assistant" {
+			if i > start {
+				out = append(out, foldWorkSlice(items, start, i, false, nil)...)
+			}
+			out = append(out, item)
+			start = i + 1
+		}
+	}
+	return append(out, foldWorkSlice(items, start, len(items), false, nil)...)
+}
+
 // LastSaid is the last of items that is no notice, -1 for none: only that one can still be growing.
 func LastSaid(items []proto.Item) int {
 	for i := len(items) - 1; i >= 0; i-- {
@@ -92,18 +110,7 @@ func (f *File) FoldPage(items []proto.Item, latest bool) []proto.Item {
 		}
 		return foldWorkKeeping(items, latest, opening)
 	}
-	var out []proto.Item
-	start := 0
-	for i, item := range items {
-		if item.Kind == proto.KindText && item.Role == "assistant" {
-			if i > start {
-				out = append(out, foldWorkSlice(items, start, i, false, nil)...)
-			}
-			out = append(out, item)
-			start = i + 1
-		}
-	}
-	return append(out, foldWorkSlice(items, start, len(items), false, nil)...)
+	return FoldWorkForward(items)
 }
 
 // A call whose result is not in the page (still running) and a result whose call is not (on an older page) are not
