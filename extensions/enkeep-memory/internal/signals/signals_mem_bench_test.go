@@ -1148,10 +1148,10 @@ func TestSignalsRunArtifactsParityDump(t *testing.T) {
 	if err != nil {
 		t.Fatalf("signals.Run: %v", err)
 	}
-	// Verify all four ask() return paths were exercised and Lines totals 2+2+2+4=10.
+	// Verify all four ask() return paths were exercised and Lines totals 2+3+3+4=12.
 	src := st.Sources[entry.SrcTools+"/segments"]
-	if src == nil || src.Units != 4 || src.Lines != 10 {
-		t.Fatalf("st.Sources[tools/segments] = %+v, want Units=4 Lines=10", src)
+	if src == nil || src.Units != 4 || src.Lines != 12 {
+		t.Fatalf("st.Sources[tools/segments] = %+v, want Units=4 Lines=12", src)
 	}
 	if len(observed) != 1 || res.Corrections != 1 || res.Digs != 4 {
 		t.Fatalf("unexpected parity summary: observed=%d corrections=%d digs=%d", len(observed), res.Corrections, res.Digs)
