@@ -61,3 +61,21 @@ func TestItemsPagedSplitAndJoin(t *testing.T) {
 		t.Fatalf("JoinFolds changed its input: %+v", a.Fold)
 	}
 }
+
+// Without a Split, work that starts at seq 0 is one stretch.
+func TestItemsPagedNoSplitAtSeqZero(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"history":"v1","items":[
+			{"id":"a","seq":0,"ts":"2026-08-15T09:00:00Z","role":"assistant","kind":"tool_use","tool_name":"Bash","tool_use_id":"c1","tool_input":{}},
+			{"id":"b","seq":1,"ts":"2026-08-15T09:00:01Z","role":"user","kind":"tool_result","tool_use_id":"c1"}]}`))
+	}))
+	defer srv.Close()
+	h := &HTTP{Base: srv.URL, Token: "tok-placeholder", Client: srv.Client()}
+	p, err := h.ItemsPaged(context.Background(), "m1", "s1", ItemsQuery{Fold: true})
+	if err != nil || len(p.Items) != 1 {
+		t.Fatalf("items %+v, %v", p.Items, err)
+	}
+	if f := p.Items[0].Fold; f == nil || f.From != 0 || f.To != 1 || f.Calls != 1 {
+		t.Fatalf("fold %+v", f)
+	}
+}

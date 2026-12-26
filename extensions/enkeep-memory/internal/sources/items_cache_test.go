@@ -19,17 +19,34 @@ type versionedHub struct {
 	mu      sync.Mutex
 	history string
 	fail    error
+	limit   int    // the most items a read gives, as the page cap does (0: all)
+	during  func() // runs once, after the next read has its page and before the reader gets it
 }
 
 func (h *versionedHub) ItemsPaged(_ context.Context, _, _ string, q hubapi.ItemsQuery) (hubapi.ItemsPage, error) {
+	p, during, err := h.page(q)
+	if during != nil {
+		during()
+	}
+	return p, err
+}
+
+func (h *versionedHub) page(q hubapi.ItemsQuery) (hubapi.ItemsPage, func(), error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.queries = append(h.queries, q)
+	during := h.during
+	h.during = nil
 	if h.fail != nil {
-		return hubapi.ItemsPage{}, h.fail
+		return hubapi.ItemsPage{}, during, h.fail
 	}
 	var before, after []hubapi.Item
+	truncated := false
 	for _, it := range h.items {
+		if h.limit > 0 && it.Seq > q.After && len(before)+len(after) == h.limit {
+			truncated = true
+			break
+		}
 		switch {
 		case it.Seq <= q.After:
 		case it.Seq <= q.Split:
@@ -39,10 +56,11 @@ func (h *versionedHub) ItemsPaged(_ context.Context, _, _ string, q hubapi.Items
 		}
 	}
 	return hubapi.ItemsPage{
-		Items:    append(hubapi.FoldWork(before, true), hubapi.FoldWork(after, true)...),
-		RawBytes: 100 * (len(before) + len(after)),
-		History:  h.history,
-	}, nil
+		Items:     append(hubapi.FoldWork(before, true), hubapi.FoldWork(after, true)...),
+		Truncated: truncated,
+		RawBytes:  100 * (len(before) + len(after)),
+		History:   h.history,
+	}, during, nil
 }
 
 func (h *versionedHub) afters() []int {
@@ -126,6 +144,142 @@ func TestItemsCacheSharedWithSignals(t *testing.T) {
 	readCache(t, c, h, ItemsRead{By: ReadFast, Updated: at(3, 11)})
 	if v = readCache(t, c, h, sig); v.Stats.Reads != 1 {
 		t.Fatalf("signals after the fast path: %+v", v.Stats)
+	}
+}
+
+// A read cut short answers again only for the seq it started after, not for a later one whose items it may lack.
+func TestItemsCacheTruncatedDoesNotAnswerForLater(t *testing.T) {
+	var rows []hubapi.Item
+	for i := 1; i <= 10; i++ {
+		rows = append(rows, hubapi.Item{Seq: i, At: at(3, 9), Kind: hubapi.KindAgent, Text: "x"})
+	}
+	h := &versionedHub{hub: &hub{items: rows}, history: "v1", limit: 4}
+	c := NewItemsCache()
+	daily := readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(3, 10)})
+	if len(daily.Items) != 4 || !daily.Truncated {
+		t.Fatalf("daily: %d items, truncated %t", len(daily.Items), daily.Truncated)
+	}
+	same := readCache(t, c, h, ItemsRead{By: ReadSignals, Updated: at(3, 10)})
+	if len(same.Items) != 4 || !same.Truncated || same.Stats.Reads != 0 {
+		t.Fatalf("signals from the same seq: %d items, truncated %t, %+v", len(same.Items), same.Truncated, same.Stats)
+	}
+	later := readCache(t, c, h, ItemsRead{By: ReadSignals, Updated: at(3, 10), After: 6})
+	if len(later.Items) != 4 || later.Items[0].Seq != 7 || later.Truncated || !reflect.DeepEqual(h.afters(), []int{0, 6}) {
+		t.Fatalf("signals from a later seq: %+v, truncated %t, after_seq %v", later.Items, later.Truncated, h.afters())
+	}
+}
+
+// A cursor beyond what is kept is where the work read next is split: what was done after it stays a fold of its own.
+func TestItemsCacheCursorBeyondTheTopSplitsWork(t *testing.T) {
+	rows := []hubapi.Item{
+		{Seq: 1, At: at(3, 8), Kind: hubapi.KindUser, Text: "start"},
+		{Seq: 2, At: at(3, 9), Kind: hubapi.KindAgent, Text: "on it"},
+		{Seq: 3, At: at(3, 10), Kind: hubapi.KindToolUse, Tool: "Bash", Text: "first", Call: "a"},
+		{Seq: 4, At: at(3, 10), Kind: hubapi.KindToolResult, Tool: "Bash", Text: "ok", Call: "a"},
+		{Seq: 5, At: at(4, 9), Kind: hubapi.KindToolUse, Tool: "Bash", Text: "second", Call: "b"},
+		{Seq: 6, At: at(4, 9), Kind: hubapi.KindToolResult, Tool: "Bash", Text: "ok", Call: "b"},
+	}
+	for _, by := range []ItemsReader{ReadFast, ReadDaily} {
+		h := &versionedHub{hub: &hub{items: rows[:2]}, history: "v1"}
+		c := NewItemsCache()
+		readCache(t, c, h, ItemsRead{By: by})
+		h.items = rows
+		v := readCache(t, c, h, ItemsRead{By: by, After: 4})
+		if n := len(v.Items); n != 4 || v.Items[2].Fold.To != 4 || v.Items[3].Seq != 5 || v.Items[3].Fold.To != 6 {
+			t.Fatalf("%s: work across the cursor: %+v", by, v.Items)
+		}
+		if want := (hubapi.ItemsQuery{Fold: true, Split: 4}); len(h.queries) != 2 || h.queries[1] != want {
+			t.Fatalf("%s: asked %+v, want %+v last", by, h.queries, want)
+		}
+	}
+}
+
+// A fast read that ends after a daily one started later does not take its place: the signals still share the daily's.
+func TestItemsCacheSlowReadKeepsTheDailys(t *testing.T) {
+	for _, had := range []int{3, len(sessionItems())} { // what the session had when the fast path read it
+		h := &versionedHub{hub: &hub{items: sessionItems()[:had]}, history: "v1"}
+		c := NewItemsCache()
+		h.during = func() {
+			h.items = sessionItems()
+			readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(4, 12)})
+		}
+		fast := readCache(t, c, h, ItemsRead{By: ReadFast, Updated: at(4, 12)})
+		if want := hubapi.FoldWork(sessionItems()[:had], true); !reflect.DeepEqual(fast.Items, want) {
+			t.Fatalf("%d items: fast got %+v, want %+v", had, fast.Items, want)
+		}
+		v := readCache(t, c, h, ItemsRead{By: ReadSignals, Updated: at(4, 12)})
+		if want := hubapi.FoldWork(sessionItems(), true); v.Stats.Reads != 0 || !reflect.DeepEqual(v.Items, want) {
+			t.Fatalf("%d items: signals read %d times, got %+v, want %+v", had, v.Stats.Reads, v.Items, want)
+		}
+	}
+}
+
+func TestItemsCachePutKeepsWhatHasMore(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cur  cachedItems
+		e    cachedItems
+		keep bool
+	}{
+		{"older", cachedItems{base: 10, top: 20, history: "v1", by: ReadFast}, cachedItems{base: 10, top: 19, history: "v1", by: ReadDaily}, true},
+		{"narrower and older", cachedItems{top: 20, history: "v1", by: ReadDaily}, cachedItems{base: 10, top: 19, history: "v1", by: ReadFast}, true},
+		{"as far, not daily", cachedItems{base: 10, top: 20, history: "v1", by: ReadDaily}, cachedItems{base: 10, top: 20, history: "v1", by: ReadSignals}, true},
+		{"as far, daily", cachedItems{base: 10, top: 20, history: "v1", by: ReadDaily}, cachedItems{base: 10, top: 20, history: "v1", by: ReadDaily}, false},
+		{"further", cachedItems{base: 10, top: 20, history: "v1", by: ReadDaily}, cachedItems{base: 10, top: 21, history: "v1", by: ReadFast}, false},
+		{"wider", cachedItems{base: 10, top: 20, history: "v1", by: ReadDaily}, cachedItems{base: 9, top: 19, history: "v1", by: ReadFast}, false},
+		{"whole", cachedItems{base: 10, top: 20, history: "v1", by: ReadDaily, truncated: true}, cachedItems{base: 10, top: 19, history: "v1", by: ReadFast}, false},
+		{"another version", cachedItems{base: 10, top: 20, history: "v1", by: ReadDaily}, cachedItems{base: 10, top: 19, history: "v2", by: ReadFast}, false},
+		{"no version", cachedItems{base: 10, top: 20, by: ReadDaily}, cachedItems{base: 10, top: 19, by: ReadFast}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := NewItemsCache()
+			cur, e := tc.cur, tc.e
+			cur.size, e.size = 300, 500
+			c.put("m1/s1", &cur)
+			used := cur.used
+			c.put("m1/s1", &e)
+			want := &e
+			if tc.keep {
+				want = &cur
+			}
+			if got := c.sessions["m1/s1"]; got != want || got.used <= used || c.size != want.size {
+				t.Fatalf("kept %+v, %d bytes; want %+v", got, c.size, want)
+			}
+		})
+	}
+}
+
+// A session without items takes room too, and gives back what it took.
+func TestItemsCacheCountsEmptySessions(t *testing.T) {
+	h := &versionedHub{hub: &hub{}, history: "v1"}
+	c := NewItemsCache()
+	read := func(id string) error {
+		_, err := c.Read(context.Background(), h, ItemsRead{By: ReadFast, Machine: "m1", Session: id})
+		return err
+	}
+	c.put("m1/big", &cachedItems{size: maxItemsCacheBytes - cachedItemsBytes})
+	for range 2 { // read again, it counts once
+		if err := read("s1"); err != nil {
+			t.Fatal(err)
+		}
+		if len(c.sessions) != 2 || c.size != maxItemsCacheBytes {
+			t.Fatalf("full: %d sessions, %d bytes", len(c.sessions), c.size)
+		}
+	}
+	if err := read("s2"); err != nil {
+		t.Fatal(err)
+	}
+	if c.sessions["m1/big"] != nil || len(c.sessions) != 2 || c.size != 2*cachedItemsBytes {
+		t.Fatalf("past the bound: %d sessions, %d bytes", len(c.sessions), c.size)
+	}
+	h.fail = hubapi.ErrNoScope
+	for _, id := range []string{"s1", "s2"} {
+		if err := read(id); !errors.Is(err, hubapi.ErrNoScope) {
+			t.Fatalf("err %v", err)
+		}
+	}
+	if len(c.sessions) != 0 || c.size != 0 {
+		t.Fatalf("let go: %d sessions, %d bytes", len(c.sessions), c.size)
 	}
 }
 

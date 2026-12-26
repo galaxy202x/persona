@@ -24,6 +24,9 @@ const LeadSeqs = 60
 // maxItemsCacheBytes bounds what ItemsCache keeps: past it the sessions read longest ago go.
 const maxItemsCacheBytes = 32 << 20
 
+// cachedItemsBytes is what a kept session counts for before its items.
+const cachedItemsBytes = 256
+
 // ItemsStats counts reads of session items from the hub.
 type ItemsStats struct {
 	Reads        int
@@ -126,7 +129,7 @@ func (c *ItemsCache) Read(ctx context.Context, hub hubapi.Hub, q ItemsRead) (Ite
 	if c == nil {
 		return ItemsView{Base: hq.After, After: q.After, Items: p.Items, Fresh: p.Items, Truncated: p.Truncated, Stats: stats}, nil
 	}
-	start := &cachedItems{base: hq.After, top: hq.After, history: p.History}
+	start := &cachedItems{base: hq.After, top: hq.After, history: p.History, size: cachedItemsBytes}
 	if hq.Split > 0 {
 		start.seams = []int{hq.Split}
 	}
@@ -148,8 +151,12 @@ func readItems(ctx context.Context, hub hubapi.Hub, q ItemsRead, hq hubapi.Items
 }
 
 // covers says whether e has every item q asks for, and work up to q.After apart from the work after it. The signals
-// take a stretch of work across q.After whole.
+// take a stretch of work across q.After whole. A read cut short may lack what is after a later seq, and reading on from
+// e.top would not split the work at a q.After beyond it: neither covers q.
 func (e *cachedItems) covers(q ItemsRead) bool {
+	if (e.truncated && q.After > e.base) || (q.By != ReadSignals && q.After > e.top) {
+		return false
+	}
 	return e.base <= q.After && (q.By == ReadSignals || q.After == 0 || !slices.ContainsFunc(e.items, func(it hubapi.Item) bool {
 		return it.Seq <= q.After && q.After < endSeq(it)
 	}))
@@ -227,9 +234,15 @@ func (c *ItemsCache) get(key string) *cachedItems {
 	return e
 }
 
+// put keeps e, unless a read that ended meanwhile left more of the same transcript, or as much for the signals to share.
 func (c *ItemsCache) put(key string, e *cachedItems) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if cur := c.sessions[key]; cur != nil && cur.outdoes(e) {
+		c.tick++
+		cur.used = c.tick
+		return
+	}
 	c.drop(key)
 	if e.size > maxItemsCacheBytes {
 		return
@@ -247,6 +260,15 @@ func (c *ItemsCache) put(key string, e *cachedItems) {
 		}
 		c.drop(oldest)
 	}
+}
+
+// outdoes says whether keeping o in place of e would lose something: e has all of o's transcript and goes further, or
+// as far and is the daily pass's.
+func (e *cachedItems) outdoes(o *cachedItems) bool {
+	if e.history == "" || e.history != o.history || e.base > o.base || (e.truncated && !o.truncated) {
+		return false
+	}
+	return e.top > o.top || (e.top == o.top && e.by == ReadDaily && o.by != ReadDaily)
 }
 
 // failed lets go of a session the hub no longer lets the extension read.

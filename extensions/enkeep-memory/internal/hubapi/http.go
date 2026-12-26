@@ -560,7 +560,7 @@ func (h *HTTP) items(ctx context.Context, path string, v url.Values, q ItemsQuer
 				continue
 			}
 			if streamFold {
-				if folder.open && folder.fold.To <= q.Split && it.Seq > q.Split {
+				if q.Split > 0 && folder.open && folder.fold.To <= q.Split && it.Seq > q.Split {
 					folder.flush()
 				}
 				switch it.Kind {
