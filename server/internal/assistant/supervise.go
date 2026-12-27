@@ -151,15 +151,16 @@ func (p *TaskProgress) fromSession(machine, session string) bool {
 	return p != nil && p.machine != "" && p.session != "" && p.machine == machine && p.session == session
 }
 
-// activeForAgents reports whether p belongs to an active session in agents. Untagged progress (no machine/session)
-// and progress on a to-do with no active agents stay visible so system notices and post-completion summaries remain intact.
+// activeForAgents reports whether p belongs to an active (non-released, non-dismissed, non-failed-start) session in
+// agents. Untagged progress (no machine/session) and progress on a to-do with no active agents stay visible so system
+// notices and post-completion summaries remain intact.
 func (p *TaskProgress) activeForAgents(agents []TodoAgent) bool {
 	if p == nil || p.machine == "" || p.session == "" {
 		return true
 	}
 	hasActive := false
 	for _, a := range agents {
-		if !a.active() {
+		if !a.active() || a.StartError != "" {
 			continue
 		}
 		hasActive = true

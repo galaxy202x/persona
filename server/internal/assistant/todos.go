@@ -2390,8 +2390,15 @@ func (b *todoBook) dropSpaceLocked(t *Todo, machineID, space string, now time.Ti
 	for _, a := range t.Agents {
 		if a.Source != "space" || a.Via != spaceKey(machineID, space) {
 			keptAgents = append(keptAgents, a)
-		} else if key := [2]string{a.MachineID, a.SessionID}; b.activeBySession[key] == t.ID {
-			delete(b.activeBySession, key)
+		} else {
+			if key := [2]string{a.MachineID, a.SessionID}; b.activeBySession[key] == t.ID {
+				delete(b.activeBySession, key)
+			}
+			if t.DoneAt == nil && t.Supervision != nil && t.Supervision.Progress.fromSession(a.MachineID, a.SessionID) {
+				v := t.Supervision.clone()
+				v.Progress = nil
+				t.Supervision = v
+			}
 		}
 	}
 	t.Spaces, t.Agents, t.UpdatedAt = keptSpaces, keptAgents, now

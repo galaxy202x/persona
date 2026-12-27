@@ -498,7 +498,7 @@ func earliest(a, b time.Time) time.Time {
 }
 
 // activeProgress returns f.Supervision.Progress when it is untagged, when f has no active agents,
-// or when it belongs to an active (non-released, non-dismissed) agent on f.
+// or when it belongs to an active (non-released, non-dismissed, non-failed-start) agent on f.
 func activeProgress(f *Facts) *Progress {
 	if f.Supervision == nil || f.Supervision.Progress == nil {
 		return nil
@@ -509,7 +509,7 @@ func activeProgress(f *Facts) *Progress {
 	}
 	hasActive := false
 	for _, a := range f.Agents {
-		if a.ReleasedAt != nil || a.DismissedAt != nil {
+		if a.ReleasedAt != nil || a.DismissedAt != nil || a.StartError != "" {
 			continue
 		}
 		hasActive = true

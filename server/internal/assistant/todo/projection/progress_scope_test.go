@@ -68,3 +68,38 @@ func TestActiveProgressScopesLastActivityAndCanonicalDone(t *testing.T) {
 		t.Fatalf("activeProgress with no active agents = %+v, want preserved progress", got)
 	}
 }
+
+func TestActiveProgressIgnoresFailedStartAgent(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	created := now.Add(-30 * time.Minute)
+	released := now.Add(-10 * time.Minute)
+	failedLinkedAt := now.Add(-5 * time.Minute)
+	doneProgressAt := now.Add(-2 * time.Minute)
+
+	f := Facts{
+		ID:        "todo_failed_start_proj",
+		Title:     "Failed start progress",
+		CreatedAt: created,
+		UpdatedAt: failedLinkedAt,
+		Agents: []Agent{
+			{MachineID: "box", SessionID: "s1", LinkedAt: &created, ReleasedAt: &released, Title: "Worker"},
+			{MachineID: "box", SessionID: "s_failed", LinkedAt: &failedLinkedAt, StartError: "spawn failed"},
+		},
+		Supervision: &Supervision{
+			Supervisor: "conv1",
+			UpdatedAt:  created,
+			Progress:   &Progress{Kind: progressKindDone, At: doneProgressAt, MachineID: "box", SessionID: "s1"},
+		},
+		Canonical: &assistantwire.TodoDisplayState{Section: "todo", Lifecycle: "open", ExecutionState: "idle"},
+	}
+
+	if got := activeProgress(&f); got == nil || !got.At.Equal(doneProgressAt) {
+		t.Fatalf("activeProgress with failed-start agent = %+v, want done progress at %v", got, doneProgressAt)
+	}
+	if got := lastActivity(&f, now); !got.Equal(doneProgressAt) {
+		t.Fatalf("lastActivity with failed-start agent = %v, want %v", got, doneProgressAt)
+	}
+	if at, _, ok := read(&f, now).settledSupervisedFinish(); !ok || !at.Equal(doneProgressAt) {
+		t.Fatalf("settledSupervisedFinish with failed-start agent = (%v, %v), want (%v, true)", at, ok, doneProgressAt)
+	}
+}
