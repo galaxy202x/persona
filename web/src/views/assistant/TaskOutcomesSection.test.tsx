@@ -1195,4 +1195,155 @@ describe("TaskOutcomesSection manager switching", () => {
     expect(document.querySelector("[role=dialog]")).toBeNull();
     expect(detailCalls).toHaveLength(1);
   });
+
+  type FakeAnim = { el: Element; keyframes: Keyframe[]; finish: () => void; cancelled: boolean };
+
+  /** Install Element.prototype.animate + matchMedia so Dialog plays its real-browser exit animation. */
+  function installExitAnimations() {
+    const made: FakeAnim[] = [];
+    const origAnimate = Object.getOwnPropertyDescriptor(Element.prototype, "animate");
+    const origMatchMedia = globalThis.matchMedia;
+    (Element.prototype as { animate?: unknown }).animate = function (this: Element, keyframes: Keyframe[]) {
+      let finish!: () => void;
+      let fail!: (e: unknown) => void;
+      const finished = new Promise<void>((res, rej) => {
+        finish = res;
+        fail = rej;
+      });
+      finished.catch(() => {});
+      const fake: FakeAnim = { el: this, keyframes, finish, cancelled: false };
+      made.push(fake);
+      return {
+        finished,
+        cancel: () => {
+          fake.cancelled = true;
+          fail(new DOMException("cancelled", "AbortError"));
+        },
+      } as unknown as Animation;
+    };
+    globalThis.matchMedia = ((query: string) => ({
+      matches: false,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    })) as unknown as typeof matchMedia;
+    const restore = () => {
+      if (origAnimate) Object.defineProperty(Element.prototype, "animate", origAnimate);
+      else delete (Element.prototype as { animate?: unknown }).animate;
+      if (origMatchMedia) globalThis.matchMedia = origMatchMedia;
+      else delete (globalThis as Partial<typeof globalThis>).matchMedia;
+    };
+    return { made, restore };
+  }
+
+  it("destroys an open detail dialog immediately on assistant switch with Web Animations enabled and issues zero cross-assistant requests", async () => {
+    const anim = installExitAnimations();
+    try {
+      const detailCalls: Array<{ manager: string; path: string }> = [];
+      hub.onDetail = (path) => detailCalls.push({ manager: shownManager(), path });
+      hub.fixture = {
+        ...OUTCOMES_FIXTURE,
+        tasks: [{ ...OUTCOMES_FIXTURE.tasks[0], todo_id: "t_m1", title: "Assistant A task" }],
+        open_tasks: [],
+      };
+      chooseManager("m-1");
+      await show(<TaskOutcomesSection range={2} />);
+      expect(host.querySelector("[data-task-row=t_m1]")).not.toBeNull();
+
+      await act(async () => host.querySelector<HTMLButtonElement>("[data-task-row=t_m1]")!.click());
+      await act(async () => {});
+      expect(document.querySelector("[role=dialog] [data-task-detail=t_m1]")).not.toBeNull();
+      expect(detailCalls).toHaveLength(1);
+      expect(detailCalls[0]?.manager).toBe("m-1");
+      expect(detailCalls[0]?.path).toContain("todo_id=t_m1");
+
+      hub.armed = true;
+      await act(async () => chooseManager("m-2"));
+      expect(document.querySelector("[role=dialog]")).toBeNull();
+      expect(document.querySelector("[data-closing]")).toBeNull();
+      expect(document.querySelector("[data-task-detail=t_m1]")).toBeNull();
+      expect(anim.made).toHaveLength(0);
+      expect(detailCalls.filter((c) => c.manager === "m-2")).toEqual([]);
+      expect(detailCalls).toHaveLength(1);
+    } finally {
+      anim.restore();
+    }
+  });
+
+  it("destroys a closing detail dialog immediately when switching assistants mid-exit without cross-assistant detail requests", async () => {
+    const anim = installExitAnimations();
+    try {
+      const detailCalls: Array<{ manager: string; path: string }> = [];
+      hub.onDetail = (path) => detailCalls.push({ manager: shownManager(), path });
+      hub.fixture = {
+        ...OUTCOMES_FIXTURE,
+        tasks: [{ ...OUTCOMES_FIXTURE.tasks[0], todo_id: "t_m1", title: "Assistant A task" }],
+        open_tasks: [],
+      };
+      chooseManager("m-1");
+      await show(<TaskOutcomesSection range={2} />);
+      await act(async () => host.querySelector<HTMLButtonElement>("[data-task-row=t_m1]")!.click());
+      await act(async () => {});
+      expect(document.querySelector("[role=dialog] [data-task-detail=t_m1]")).not.toBeNull();
+      expect(detailCalls).toHaveLength(1);
+
+      // Manually close under the same assistant: exit animation starts and dialog stays mounted as data-closing.
+      const closeBtn = document.querySelector<HTMLButtonElement>("[role=dialog] h2 + button")!;
+      await act(async () => closeBtn.click());
+      const backdrop = document.querySelector<HTMLElement>("[role=dialog]")?.parentElement;
+      expect(backdrop?.dataset.closing).toBe("true");
+      expect(anim.made).toHaveLength(2);
+      expect(anim.made.every((m) => !m.cancelled)).toBe(true);
+
+      // Switch assistant before finish() fires: the exiting dialog and its kept body must unmount immediately.
+      hub.armed = true;
+      await act(async () => chooseManager("m-2"));
+      expect(document.querySelector("[role=dialog]")).toBeNull();
+      expect(document.querySelector("[data-closing]")).toBeNull();
+      expect(document.querySelector("[data-task-detail=t_m1]")).toBeNull();
+      expect(anim.made.every((m) => m.cancelled)).toBe(true);
+      expect(detailCalls.filter((c) => c.manager === "m-2")).toEqual([]);
+      expect(detailCalls).toHaveLength(1);
+    } finally {
+      anim.restore();
+    }
+  });
+
+  it("keeps the exit animation when manually closing the detail dialog under the same assistant", async () => {
+    const anim = installExitAnimations();
+    try {
+      const detailCalls: Array<{ manager: string; path: string }> = [];
+      hub.onDetail = (path) => detailCalls.push({ manager: shownManager(), path });
+      hub.fixture = {
+        ...OUTCOMES_FIXTURE,
+        tasks: [{ ...OUTCOMES_FIXTURE.tasks[0], todo_id: "t_m1", title: "Assistant A task" }],
+        open_tasks: [],
+      };
+      chooseManager("m-1");
+      await show(<TaskOutcomesSection range={2} />);
+      await act(async () => host.querySelector<HTMLButtonElement>("[data-task-row=t_m1]")!.click());
+      await act(async () => {});
+      expect(document.querySelector("[role=dialog] [data-task-detail=t_m1]")).not.toBeNull();
+      expect(detailCalls).toHaveLength(1);
+
+      // Manually close under the same assistant: Dialog stays mounted with data-closing until animations finish.
+      const closeBtn = document.querySelector<HTMLButtonElement>("[role=dialog] h2 + button")!;
+      await act(async () => closeBtn.click());
+      const backdrop = document.querySelector<HTMLElement>("[role=dialog]")?.parentElement;
+      expect(backdrop?.dataset.closing).toBe("true");
+      expect(document.querySelector("[role=dialog] [data-task-detail=t_m1]")).not.toBeNull();
+      expect(anim.made).toHaveLength(2);
+      expect(detailCalls).toHaveLength(1);
+
+      await act(async () => anim.made.forEach((m) => m.finish()));
+      expect(document.querySelector("[role=dialog]")).toBeNull();
+      expect(document.querySelector("[data-closing]")).toBeNull();
+      expect(detailCalls).toHaveLength(1);
+    } finally {
+      anim.restore();
+    }
+  });
 });

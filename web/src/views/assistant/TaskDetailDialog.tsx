@@ -356,7 +356,6 @@ export function TaskDetailBody({ todoId, showPath = true, days, cutoffAt, onReso
   cutoffAt?: string | null;
   onResolvedTitle?: (title: string) => void;
 }) {
-  const manager = useShownManager();
   const [detail, setDetail] = useState<TaskDetailResponse | null>(null);
   const [failed, setFailed] = useState(false);
   const [tick, setTick] = useState(0);
@@ -368,7 +367,7 @@ export function TaskDetailBody({ todoId, showPath = true, days, cutoffAt, onReso
       .then((d) => { if (!c.signal.aborted) setDetail(d); })
       .catch((e) => { if (!c.signal.aborted && !isAbort(e)) setFailed(true); });
     return () => c.abort();
-  }, [todoId, days, cutoffAt, manager, tick]);
+  }, [todoId, days, cutoffAt, tick]);
   // The backend detail title is the authoritative fallback when the list title is absent.
   useEffect(() => {
     const title = detail?.task?.title;
@@ -482,17 +481,18 @@ export function TaskDetailDialog({
   cutoffAt?: string | null;
   onClose: () => void;
 }) {
+  const manager = useShownManager();
   // The list may pass the row title immediately; once the detail loads its authoritative
   // task.title fills any missing/empty title. Reset per task so a previous title never leaks.
   const [resolvedTitle, setResolvedTitle] = useState<string | null>(null);
-  useEffect(() => { setResolvedTitle(null); }, [taskId]);
+  useEffect(() => { setResolvedTitle(null); }, [taskId, manager]);
   const handleTitle = useCallback((next: string) => setResolvedTitle((prev) => prev ?? next), []);
   const publicPlacements = usePublicUIPlacements();
   const phone = useMedia(SHEET_QUERY);
   const projected = projectTaskOutcomes(publicPlacements, phone ? "compact" : "regular");
   const dialogTitle = title || resolvedTitle || t("dispatch.detail.title");
   return (
-    <Dialog open={!!taskId} onClose={onClose} width={760} closeOnBack title={dialogTitle}>
+    <Dialog key={manager} open={!!taskId} onClose={onClose} width={760} closeOnBack title={dialogTitle}>
       {taskId && projected.originalVisible && (
         <a data-ui-placement={TASK_OUTCOMES_ORIGINAL} className="mx-4 mb-2 inline-flex text-meta text-accent-ink hover:underline"
           href={`${BASE}/todos/${encodeURIComponent(taskId)}`} target="_blank" rel="noopener noreferrer">
