@@ -74,6 +74,23 @@ type gathered struct {
 	// hubapi.ItemsPagedHub (0 means unavailable or zero pages read). Never persisted.
 	reads           sources.ItemsStats
 	maxSessRawBytes int
+	rewrites        []signalRewrite
+}
+
+type signalRewrite struct {
+	machine string
+	session string
+	gen     uint64
+	cursor  string
+}
+
+func (g *gathered) commitRewrites(cache *sources.ItemsCache) {
+	if g == nil || cache == nil {
+		return
+	}
+	for _, r := range g.rewrites {
+		cache.CommitRewrite(sources.ReadSignals, r.machine, r.session, r.gen, r.cursor)
+	}
 }
 
 // gather reads the day from the hub: the sessions active that day, each as a folded page (fold_work=1: words, and
@@ -174,10 +191,12 @@ func gather(ctx context.Context, o Options, day string, sd *side) (*gathered, er
 				return nil, err
 			}
 			q := sources.ItemsRead{By: sources.ReadSignals, Machine: s.Machine, Session: s.ID, Updated: s.Updated}
-			if c, ok := sd.Read[ref]; ok && c.Day < day {
-				q.After = max(0, c.Seq-contextSeqs) // read on from the last day, with some words before for context
+			if c, ok := sd.Read[ref]; ok {
 				q.CursorSeq = c.Seq
 				q.Cursor = fmt.Sprintf("sig:%d|%s", c.Seq, c.Day)
+				if c.Day < day {
+					q.After = max(0, c.Seq-contextSeqs) // read on from the last day, with some words before for context
+				}
 			}
 			v, err := o.Items.Read(ctx, o.Hub, q)
 			items := v.Items
@@ -229,6 +248,14 @@ func gather(ctx context.Context, o Options, day string, sd *side) (*gathered, er
 			}
 			if c := sd.Read[ref]; v.Rewritten || day >= c.Day {
 				sd.Read[ref] = Cursor{Seq: last, Day: day}
+				if v.Rewritten && v.RewriteGen > 0 {
+					g.rewrites = append(g.rewrites, signalRewrite{
+						machine: s.Machine,
+						session: s.ID,
+						gen:     v.RewriteGen,
+						cursor:  fmt.Sprintf("sig:%d|%s", last, day),
+					})
+				}
 			}
 		}
 	}

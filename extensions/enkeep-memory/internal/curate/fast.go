@@ -400,6 +400,15 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 		key := u.Ref + "@" + day
 		last := effectiveSeen[key]
 		rewritten := fastSrc != nil && fastSrc.UnitRewritten(u.Ref)
+		if !rewritten && code == entry.SrcAgent && last > 0 && fastSrc != nil && !fastSrc.UnitTruncated(u.Ref) {
+			maxN := 0
+			for _, l := range u.Lines {
+				maxN = max(maxN, l.N)
+			}
+			if maxN < last {
+				rewritten = true
+			}
+		}
 		handledUnits[u.Ref] = true
 		scanLast := last
 		if rewritten {
@@ -554,6 +563,17 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 				seenResets[key] = true
 			}
 		}
+		for _, ref := range fastSrc.EmptyAgentRefs() {
+			if handledUnits[ref] {
+				continue
+			}
+			key := ref + "@" + day
+			if effectiveSeen[key] > 0 {
+				effectiveSeen[key] = 0
+				seenUpdates[key] = 0
+				seenResets[key] = true
+			}
+		}
 	}
 	var resetKeys []string
 	if len(seenResets) > 0 {
@@ -603,6 +623,28 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	// replay pull the cursor back up. Cursors are still persisted to fast-seen.json and never trigger
 	// tryDrainFastRun on this path.
 	stopped := ctx.Err() != nil
+	commitFastRewrites := func() {
+		if fastSrc == nil {
+			return
+		}
+		if !stopped {
+			fastSrc.CommitRewrites(nil)
+			return
+		}
+		if len(seenResets) == 0 {
+			return
+		}
+		suffix := "@" + day
+		committedRefs := make(map[string]bool, len(seenResets))
+		for k := range seenResets {
+			if ref, ok := strings.CutSuffix(k, suffix); ok {
+				committedRefs[ref] = true
+			}
+		}
+		if len(committedRefs) > 0 {
+			fastSrc.CommitRewrites(committedRefs)
+		}
+	}
 	if !hasObserve {
 		if len(resetKeys) > 0 {
 			if ld := c.St.LiveDelta(); ld != nil && ld.HasPending() {
@@ -644,6 +686,7 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 				return n, err
 			}
 		}
+		commitFastRewrites()
 		c.fastMu.Unlock()
 		if stopped {
 			return n, ctx.Err()
@@ -660,6 +703,7 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	if len(seenUpdates) > 0 || len(resetKeys) > 0 || staleFastSeen {
 		_ = c.St.RecordFastSeenWithReset(day, resetKeys, seenUpdates, nil)
 	}
+	commitFastRewrites()
 	if fn := c.liveDeltaChangeHook(); fn != nil {
 		fn()
 	}

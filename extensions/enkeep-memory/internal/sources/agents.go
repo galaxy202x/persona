@@ -463,7 +463,7 @@ func (s *Source) folded(ctx context.Context, machine, session, day string) (*Ite
 	}
 	read := func() (ItemsView, error) {
 		v, err := s.items.Read(ctx, s.Hub, ItemsRead{By: s.reader, Machine: machine, Session: session,
-			Updated: se.Updated, After: after, Cursor: curCursor})
+			Updated: se.Updated, After: after, CursorSeq: seq, Cursor: curCursor})
 		s.mu.Lock()
 		s.itemsStats.Add(v.Stats)
 		s.mu.Unlock()
@@ -518,7 +518,11 @@ func (s *Source) folded(ctx context.Context, machine, session, day string) (*Ite
 	s.folds[id] = &v
 	s.diag[id] = diag
 	if v.Rewritten {
-		s.rewritten[cursorKey(id)] = true
+		ck := cursorKey(id)
+		s.rewritten[ck] = true
+		if v.RewriteGen > 0 {
+			s.rewriteGen[ck] = v.RewriteGen
+		}
 	}
 	s.mu.Unlock()
 	return &v, nil
@@ -634,6 +638,10 @@ func (s *Source) agentDay(ctx context.Context, id, day string) ([]string, error)
 	}
 	if len(out) > 0 { // the bytes were counted when the folded page was read
 		s.count(entry.SrcAgent, KindAgents, KindAgents+"/"+id, day, len(out), 0)
+	} else if !page.Truncated {
+		s.mu.Lock()
+		s.emptyAgent[KindAgents+"/"+id] = true
+		s.mu.Unlock()
 	}
 	return out, nil
 }

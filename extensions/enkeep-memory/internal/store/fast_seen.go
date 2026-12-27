@@ -42,7 +42,7 @@ type fastSeenStore struct {
 	mu           sync.Mutex
 	path         string
 	day          string
-	gen          uint64                      // monotonic mutation generation
+	gen          uint64 // monotonic mutation generation
 	seen         map[string]int
 	reset        map[string]uint64           // key -> fs.gen of downward reset not yet synced into Store.S
 	syncedResets map[string]uint64           // key -> Store.saveSeq at which a reset synced into Store.S

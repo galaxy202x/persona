@@ -128,6 +128,9 @@ func Run(ctx context.Context, st *store.State, day string, o Options) (res *Resu
 	// Once gather succeeds, every later exit must checkpoint the side ledger before the caller can save state.json.
 	defer func() {
 		saveErr := sd.save(o.Dir)
+		if saveErr == nil {
+			g.commitRewrites(o.Items)
+		}
 		if retErr == nil {
 			retErr = saveErr
 		} else if saveErr != nil {
