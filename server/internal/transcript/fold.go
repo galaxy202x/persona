@@ -79,6 +79,20 @@ func FoldWorkForward(items []proto.Item) []proto.Item {
 	return append(out, foldWorkSlice(items, start, len(items), false, nil)...)
 }
 
+// FoldNodeAfterPage folds an annotated after_seq page for the node when the internal session.items RPC params carry
+// both fold_work and fold_after. Requiring fold_after gates rolling upgrades in both directions: an older or
+// rolled-back hub that still caches after_seq+fold_work sends only fold_work and receives unfolded raw rows.
+func FoldNodeAfterPage(page []proto.Item, rawParams json.RawMessage) []proto.Item {
+	var q struct {
+		FoldWork  bool `json:"fold_work"`
+		FoldAfter bool `json:"fold_after"`
+	}
+	if err := json.Unmarshal(rawParams, &q); err != nil || !q.FoldWork || !q.FoldAfter {
+		return page
+	}
+	return FoldWorkForward(page)
+}
+
 // LastSaid is the last of items that is no notice, -1 for none: only that one can still be growing.
 func LastSaid(items []proto.Item) int {
 	for i := len(items) - 1; i >= 0; i-- {

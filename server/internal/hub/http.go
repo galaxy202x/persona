@@ -794,14 +794,7 @@ func (h *Hub) sessionItems(w http.ResponseWriter, r *http.Request, m *Machine) {
 			params[k] = atoi(v)
 		}
 	}
-	if q.Has("after_seq") { // what came after the app's newest item (background sync); has_more is meaningless here
-		params["after_seq"] = atoi(q.Get("after_seq"))
-	}
-	for _, key := range [...]string{"lazy_images", "fold_work", "fold_background", "timeline_meta"} {
-		if q.Get(key) == "1" {
-			params[key] = true
-		}
-	}
+	sessioncache.ApplyItemsRPCParams(params, q)
 	if classes := q.Get("fold_classes"); classes != "" {
 		params["fold_classes"] = classes
 	}

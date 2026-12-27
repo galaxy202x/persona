@@ -741,6 +741,50 @@ func TestFoldedAfterSeqStaysOutOfTheCache(t *testing.T) {
 	}
 }
 
+func TestApplyItemsRPCParamsGatesFoldAfter(t *testing.T) {
+	tests := []struct {
+		name  string
+		query url.Values
+		want  map[string]any
+	}{
+		{
+			name:  "after_seq with fold_work=1 sets fold_after",
+			query: url.Values{"after_seq": {"0"}, "fold_work": {"1"}, "lazy_images": {"1"}},
+			want:  map[string]any{"session_id": "s1", "after_seq": 0, "lazy_images": true, "fold_work": true, "fold_after": true},
+		},
+		{
+			name:  "nonzero after_seq with fold_work=1 sets fold_after",
+			query: url.Values{"after_seq": {"42"}, "fold_work": {"1"}},
+			want:  map[string]any{"session_id": "s1", "after_seq": 42, "fold_work": true, "fold_after": true},
+		},
+		{
+			name:  "after_seq without fold_work omits fold_after",
+			query: url.Values{"after_seq": {"0"}},
+			want:  map[string]any{"session_id": "s1", "after_seq": 0},
+		},
+		{
+			name:  "after_seq with fold_work=0 omits fold_after",
+			query: url.Values{"after_seq": {"0"}, "fold_work": {"0"}},
+			want:  map[string]any{"session_id": "s1", "after_seq": 0},
+		},
+		{
+			name:  "turns with fold_work=1 omits fold_after",
+			query: url.Values{"turns": {"2"}, "fold_work": {"1"}, "fold_background": {"1"}, "timeline_meta": {"1"}},
+			want:  map[string]any{"session_id": "s1", "fold_work": true, "fold_background": true, "timeline_meta": true},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			params := map[string]any{"session_id": "s1"}
+			ApplyItemsRPCParams(params, tc.query)
+			if !reflect.DeepEqual(params, tc.want) {
+				t.Fatalf("ApplyItemsRPCParams(%v) = %#v, want %#v", tc.query, params, tc.want)
+			}
+		})
+	}
+	ApplyItemsRPCParams(nil, url.Values{"after_seq": {"0"}, "fold_work": {"1"}})
+}
+
 func TestLazyImagesEntryIsNotServedToNonLazyRequests(t *testing.T) {
 	var c Cache
 	k := keyOf("m", "s")

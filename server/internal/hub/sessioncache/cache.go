@@ -241,6 +241,27 @@ func QueryFrom(q url.Values) Query {
 	}
 }
 
+// ApplyItemsRPCParams copies the incremental cursor and boolean presentation flags from an HTTP session.items query
+// into the node RPC params map. When both after_seq and fold_work=1 are requested, it also sets fold_after: true so
+// a newer node knows this hub excludes folded after_seq pages from sessioncache (an older or rolled-back hub omits
+// fold_after and receives unfolded raw rows).
+func ApplyItemsRPCParams(params map[string]any, q url.Values) {
+	if params == nil {
+		return
+	}
+	if q.Has("after_seq") { // what came after the app's newest item (background sync); has_more is meaningless here
+		params["after_seq"] = atoi(q.Get("after_seq"))
+	}
+	for _, key := range [...]string{"lazy_images", "fold_work", "fold_background", "timeline_meta"} {
+		if q.Get(key) == "1" {
+			params[key] = true
+		}
+	}
+	if q.Has("after_seq") && q.Get("fold_work") == "1" {
+		params["fold_after"] = true
+	}
+}
+
 // cacheable reports whether the query may be answered from or stored in the hot tail cache. A background fold is a
 // turns-only, latest-page projection with its own compressed shape, so it is cached under its own foldBackground
 // identity but never mixed with raw or fold_work entries. A folded page after a seq is neither: chats continue from

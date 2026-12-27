@@ -4059,8 +4059,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if limit <= 0 || limit > 500 {
 			limit = 80
 		}
-		// What the node knows of a page beyond its transcript lines; live: the page may hold the running turn's rows.
-		annotate := func(page []proto.Item, afterSeq, live bool) []proto.Item {
+		annotate := func(page []proto.Item, afterSeq, live bool) []proto.Item { // live: may hold the running turn's rows
 			page = n.applyBotmuxTurns(ctx, p.SessionID, f, page, afterSeq)
 			n.toolViews.attach(p.SessionID, page, live, f)
 			n.ttft.annotate(p.SessionID, page, live)
@@ -4068,8 +4067,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		}
 		if p.ThroughSeq > 0 { // a fold being opened: the lines it stands for
 			page, more, span := f.RangeSpan(p.FromSeq, p.ThroughSeq, 1000)
-			page = annotate(page, false, false)
-			return withSpan(map[string]any{"items": items(page), "more": more}, span, true), nil
+			return withSpan(map[string]any{"items": items(annotate(page, false, false)), "more": more}, span, true), nil
 		}
 		// Pages counted back from the end fold the agent's work for callers that ask (transcript.FoldWork).
 		fold := func(page []proto.Item) []proto.Item {
@@ -4082,10 +4080,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if p.AfterSeq != nil {
 			// more_after: the 500 cap cut it short; the caller asks again after the last seq (or takes the latest page).
 			page, more, span := f.After(*p.AfterSeq, 500)
-			page = annotate(page, true, true)
-			if p.FoldWork {
-				page = transcript.FoldWorkForward(page)
-			}
+			page = transcript.FoldNodeAfterPage(annotate(page, true, true), params)
 			return withSpan(map[string]any{"items": items(page), "has_more": false, "more_after": more}, span, true), nil
 		}
 		if p.Turns > 0 { // the phone pages by exchanges (user prompt + answer), not by rows

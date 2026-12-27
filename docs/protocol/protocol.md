@@ -6685,11 +6685,15 @@ with one item of `kind: fold` (`transcript.FoldWork`):
 - When the App expands a work row it fetches the run with `from_seq=<fold.seq>&through_seq=<fold.through_seq>` (about 1000 items per page; on `more`, continue from the last item's seq + 1),
   merges it in and drops the fold. When a fold is merged in, local tool / thinking / assistant text items within its range (by seq + block index) are replaced by it.
 - Live pushes and the `after_seq` resends of a subscription are never folded: they continue from what the App already has, and may contain tool calls the App is waiting on.
-  An HTTP or RPC `after_seq` read that asks for `fold_work` is folded (`transcript.FoldWorkForward`), for a reader that takes a whole transcript
-  forward: every assistant text stays, Codex commentary included. `more_after`, `history`, `from_seq` and `to_seq` are those of the unfolded page, and the next
-  read continues after the last item's seq, or its `fold.through_seq`. A call and its result that the 500-item cap puts on two pages both
-  stay unfolded, so counts add up across pages. The hub neither caches these pages nor answers them from its cache. Older nodes and
-  other runtimes answer the page unfolded.
+  An HTTP `after_seq` read that asks for `fold_work=1` bypasses the hub's cache and attaches `fold_after: true` alongside `fold_work: true`
+  on the internal `session.items` RPC (`sessioncache.ApplyItemsRPCParams`). The node folds the `after_seq` page
+  (`transcript.FoldNodeAfterPage` / `transcript.FoldWorkForward`) only when both `fold_work: true` and `fold_after: true` are present,
+  for a reader that takes a whole transcript forward: every assistant text stays, Codex commentary included. `more_after`, `history`,
+  `from_seq` and `to_seq` are those of the unfolded page, and the next read continues after the last item's seq, or its
+  `fold.through_seq`. A call and its result that the 500-item cap puts on two pages both stay unfolded, so counts add up across pages.
+  The hub neither caches these pages nor answers them from its cache. Requiring `fold_after: true` keeps rolling upgrades safe in both
+  directions: an older or rolled-back hub omits `fold_after` so a newer node answers unfolded (avoiding cache pollution on the older hub),
+  and older nodes and other runtimes ignore `fold_after` and answer the page unfolded.
 - A page like that 1412-item / 1.08 MB one becomes a dozen or so items and a few KB after folding (`TestFoldedFirstPageOfALongSession`).
 
 ### Images viewed this turn
