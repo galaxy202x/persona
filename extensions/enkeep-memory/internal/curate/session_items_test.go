@@ -268,13 +268,29 @@ func TestRunFastRewriteShortenedResetsFastSeenAndReadsNewItems(t *testing.T) {
 	const seenKey = "agents/m1/s1@2026-11-09"
 	seen := func() (int, int) {
 		overlay, _ := c.St.FastSeenOverlay()
-		return overlay[seenKey], c.St.S.FastSeen[seenKey]
+		c.St.Lock()
+		stateSeen := c.St.S.FastSeen[seenKey]
+		c.St.Unlock()
+		return overlay[seenKey], stateSeen
+	}
+	saveState := func() {
+		t.Helper()
+		c.St.Lock()
+		defer c.St.Unlock()
+		if err := c.St.Save(); err != nil {
+			t.Fatalf("save state: %v", err)
+		}
 	}
 	if n, err := c.RunFast(context.Background()); err != nil || n != 1 {
 		t.Fatalf("first look: n=%d err=%v", n, err)
 	}
+	// stub.Model emits 0 observations, so pure cursor progress stays in fast-seen.json until Save.
+	if ov, st := seen(); ov != 5 || st != 0 {
+		t.Fatalf("first look seen before save: overlay=%d state=%d, want 5/0", ov, st)
+	}
+	saveState()
 	if ov, st := seen(); ov != 5 || st != 5 {
-		t.Fatalf("first look seen: overlay=%d state=%d, want 5/5", ov, st)
+		t.Fatalf("first look seen after save: overlay=%d state=%d, want 5/5", ov, st)
 	}
 
 	// Rewrite the session shorter (2 items < old FastSeen 5) with a new history.
@@ -288,19 +304,24 @@ func TestRunFastRewriteShortenedResetsFastSeenAndReadsNewItems(t *testing.T) {
 	if n, err := c.RunFast(context.Background()); err != nil || n != 1 {
 		t.Fatalf("rewritten look: n=%d err=%v", n, err)
 	}
-	if ov, st := seen(); ov != 2 || st != 2 {
-		t.Fatalf("rewritten seen not reset: overlay=%d state=%d, want 2/2", ov, st)
+	if ov, st := seen(); ov != 2 || st != 5 || !c.St.FastSeenResets()[seenKey] {
+		t.Fatalf("rewritten seen before save: overlay=%d state=%d reset=%v, want 2/5/true", ov, st, c.St.FastSeenResets()[seenKey])
 	}
 
-	// A subsequent item at line 3 (still < old 5) must be scanned incrementally without being swallowed.
+	// A subsequent item at line 3 (still < old 5) must be scanned incrementally without being swallowed,
+	// even before Store.Save flushes the downward reset into state.json.
 	now = now.Add(10 * time.Minute)
 	h.items = append(h.items, hubapi.Item{Seq: 3, At: day.Add(75 * time.Minute), Kind: hubapi.KindUser, Text: correction})
 	h.sessions[0].Updated = day.Add(75 * time.Minute)
 	if n, err := c.RunFast(context.Background()); err != nil || n != 1 {
 		t.Fatalf("post-rewrite append: n=%d err=%v", n, err)
 	}
-	if ov, st := seen(); ov != 3 || st != 3 {
-		t.Fatalf("post-rewrite seen: overlay=%d state=%d, want 3/3", ov, st)
+	if ov, st := seen(); ov != 3 || st != 5 {
+		t.Fatalf("post-rewrite seen before save: overlay=%d state=%d, want 3/5", ov, st)
+	}
+	saveState()
+	if ov, st := seen(); ov != 3 || st != 3 || c.St.FastSeenResets()[seenKey] {
+		t.Fatalf("post-rewrite seen after save: overlay=%d state=%d reset=%v, want 3/3/false", ov, st, c.St.FastSeenResets()[seenKey])
 	}
 	if !slices.Equal(h.asked, []string{"m1 0", "m1 5", "m1 0", "m1 2"}) {
 		t.Fatalf("items asked: %v", h.asked)
