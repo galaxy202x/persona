@@ -503,8 +503,8 @@ func (p channelPorts) Session(ctx context.Context, machine, session string) (pro
 func (p channelPorts) MirrorRedact(ctx context.Context, sess proto.Session) bool {
 	return p.s.trackPolicy(ctx, spaceOf(sess)).Redacts()
 }
-func (p channelPorts) TransientRetryTurn(ctx context.Context, sess proto.Session) bool {
-	return p.s.transientRetryTurn(ctx, sess)
+func (p channelPorts) TransientRetryTurn(ctx context.Context, machine string, sess proto.Session) bool {
+	return p.s.transientRetryPending(ctx, machine, sess)
 }
 func (p channelPorts) LastTurn(ctx context.Context, machine, session string) (string, string, string, bool) {
 	return p.s.channelLastTurnOf(ctx, machine, session)

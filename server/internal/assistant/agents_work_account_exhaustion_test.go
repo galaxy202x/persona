@@ -64,7 +64,7 @@ func TestLocalNetworkFailureDoesNotAutoContinue(t *testing.T) {
 			c.Assistant, c.TurnErrorKind = tc.assistant, tc.kind
 			assertNotAutoContinued(t, s, f, c)
 			e, ctx := entryOf(t, s, "s1"), context.Background()
-			if e.Work.On != proto.WaitTransient || len(e.Work.Questions) != 0 || s.transientRetryTurn(ctx, c) {
+			if e.Work.On != proto.WaitTransient || len(e.Work.Questions) != 0 || s.transientRetryPending(ctx, "box", c) {
 				t.Fatalf("local network failure opened card or mirrored retry: %+v", e)
 			}
 			if stopped, backup := s.stopTransientRetry(ctx, "box", c, &e, s.triageCfg(ctx)); !stopped || backup {

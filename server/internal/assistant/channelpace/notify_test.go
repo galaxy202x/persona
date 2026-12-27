@@ -52,10 +52,10 @@ func (*mirrorPort) QuietTaskTurn(context.Context, string, string) bool        { 
 func (*mirrorPort) Session(context.Context, string, string) (proto.Session, bool) {
 	return proto.Session{}, true
 }
-func (*mirrorPort) MirrorRedact(context.Context, proto.Session) bool       { return false }
-func (*mirrorPort) TransientRetryTurn(context.Context, proto.Session) bool { return false }
-func (*mirrorPort) BotLang(context.Context) i18n.Lang                      { return i18n.En }
-func (*mirrorPort) Logf(string, ...any)                                    {}
+func (*mirrorPort) MirrorRedact(context.Context, proto.Session) bool               { return false }
+func (*mirrorPort) TransientRetryTurn(context.Context, string, proto.Session) bool { return false }
+func (*mirrorPort) BotLang(context.Context) i18n.Lang                              { return i18n.En }
+func (*mirrorPort) Logf(string, ...any)                                            {}
 
 func (p *mirrorPort) Items(context.Context, string, string) ([]proto.Item, error) {
 	return p.items, nil
