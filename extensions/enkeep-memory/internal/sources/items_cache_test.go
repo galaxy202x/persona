@@ -1213,3 +1213,62 @@ func TestItemsCacheSameDaySameSeqRewriteClearsStaleCursorOnCommit(t *testing.T) 
 		}
 	})
 }
+
+func TestItemsCacheFastCommitPrunesFastStaleCursorBits(t *testing.T) {
+	makeItems := func(n int, day int, text string) []hubapi.Item {
+		out := make([]hubapi.Item, 0, n)
+		for i := 1; i <= n; i++ {
+			out = append(out, hubapi.Item{Seq: i, At: at(day, 9), Kind: hubapi.KindUser, Text: text})
+		}
+		return out
+	}
+
+	h := &versionedHub{hub: &hub{items: makeItems(5, 4, "v1")}, history: "v1"}
+	c := NewItemsCache()
+	readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(4, 10), Cursor: "5|2026-11-04"})
+
+	// Same-day rewrite ending at the same seq 5; ReadFast observes the rewrite first.
+	h.history = "v2"
+	h.items = makeItems(5, 4, "v2")
+	fast := readCache(t, c, h, ItemsRead{By: ReadFast, Updated: at(4, 11), After: 0, CursorSeq: 5, Cursor: "5|2026-11-04"})
+	if !fast.Rewritten || fast.RewriteGen == 0 {
+		t.Fatalf("fast rewrite: %+v", fast)
+	}
+
+	// Committing ReadFast must clear maskFast from staleCursors while keeping maskDaily until ReadDaily commits.
+	c.CommitRewrite(ReadFast, "m1", "s1", fast.RewriteGen, "")
+	c.mu.Lock()
+	gotMask := c.sessions["m1/s1"].staleCursors["5|2026-11-04"]
+	c.mu.Unlock()
+	if gotMask&maskFast != 0 || gotMask&maskDaily == 0 {
+		t.Fatalf("staleCursors mask after fast commit = %#x, want maskDaily only", gotMask)
+	}
+
+	// With maskFast pruned, a subsequent ReadFast using the same-seq cursor must not force After to 0.
+	fastAfter := readCache(t, c, h, ItemsRead{By: ReadFast, Updated: at(4, 11), After: 5, CursorSeq: 5, Cursor: "5|2026-11-04"})
+	if fastAfter.Rewritten || fastAfter.After != 5 {
+		t.Fatalf("fast after commit forced zero/rewrite: %+v", fastAfter)
+	}
+
+	// ReadDaily has not committed yet: it still receives Rewritten, and recording its stale cursor must not
+	// re-introduce the already-committed maskFast bit.
+	daily := readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(4, 11), After: 5, CursorSeq: 5, Cursor: "5|2026-11-04"})
+	if !daily.Rewritten || daily.After != 0 || daily.RewriteGen != fast.RewriteGen {
+		t.Fatalf("uncommitted daily after fast commit: %+v", daily)
+	}
+	c.mu.Lock()
+	gotMaskAfterDailyRead := c.sessions["m1/s1"].staleCursors["5|2026-11-04"]
+	c.mu.Unlock()
+	if gotMaskAfterDailyRead&maskFast != 0 || gotMaskAfterDailyRead&maskDaily == 0 {
+		t.Fatalf("staleCursors mask after daily read = %#x, want maskDaily only", gotMaskAfterDailyRead)
+	}
+
+	// Once ReadDaily also commits, staleCursors is deleted completely.
+	c.CommitRewrite(ReadDaily, "m1", "s1", daily.RewriteGen, "5|2026-11-04")
+	c.mu.Lock()
+	remaining := c.sessions["m1/s1"].staleCursors
+	c.mu.Unlock()
+	if len(remaining) != 0 {
+		t.Fatalf("staleCursors after both readers commit = %v, want empty", remaining)
+	}
+}

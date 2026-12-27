@@ -2,6 +2,8 @@ package sources
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"maps"
 	"slices"
 	"sync"
@@ -137,10 +139,34 @@ type ItemsCache struct {
 	size       int
 	tick       uint64
 	rewriteGen uint64
+	epoch      string
+}
+
+func newCacheEpoch() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }
 
 // NewItemsCache is an empty cache.
-func NewItemsCache() *ItemsCache { return &ItemsCache{sessions: map[string]*cachedItems{}} }
+func NewItemsCache() *ItemsCache {
+	return &ItemsCache{
+		sessions: map[string]*cachedItems{},
+		epoch:    newCacheEpoch(),
+	}
+}
+
+func (c *ItemsCache) cacheEpoch() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.epoch == "" {
+		c.epoch = newCacheEpoch()
+	}
+	return c.epoch
+}
 
 type cachedItems struct {
 	base, top      int // the items after base, through top
@@ -445,7 +471,7 @@ func (e *cachedItems) pruneCommittedStaleLocked() {
 	if len(e.staleCursors) == 0 {
 		return
 	}
-	clearAll := e.committed &^ maskFast
+	clearAll := e.committed
 	clearDailyFast := e.committed&maskDaily != 0 && e.committedDaily != ""
 	if clearAll == 0 && !clearDailyFast {
 		return
@@ -531,6 +557,7 @@ func (c *ItemsCache) clearReset(key string, old *cachedItems, by ItemsReader, st
 		cur.resetFor &^= bit
 		if staleCursor != "" && cur.committed&bit == 0 {
 			cur.staleCursors = addStaleCursor(cur.staleCursors, staleCursor, cursorMask(by))
+			cur.pruneCommittedStaleLocked()
 		}
 	}
 }
@@ -569,6 +596,8 @@ func (c *ItemsCache) put(key string, e *cachedItems, freshRewrite bool) uint64 {
 	}
 	if cur != nil && cur.rewritten && e.rewritten && cur.rewriteGen == e.rewriteGen {
 		e.mergeRewriteMetaLocked(cur)
+	} else if e.rewritten {
+		e.pruneCommittedStaleLocked()
 	}
 	c.drop(key)
 	if e.size > maxItemsCacheBytes {

@@ -14,6 +14,7 @@ type dailyReadState struct {
 	Pending      map[string]string              `json:"pending,omitempty"`
 	Rewritten    map[string]bool                `json:"rewritten,omitempty"`
 	RewrittenGen map[string]uint64              `json:"rewritten_gen,omitempty"`
+	CacheEpoch   string                         `json:"cache_epoch,omitempty"`
 	Status       map[string]*entry.SourceStatus `json:"status,omitempty"`
 	Seen         map[string]store.SeenSession   `json:"seen,omitempty"`
 	Listed       map[string]store.SeenSession   `json:"listed,omitempty"`
@@ -42,14 +43,19 @@ func (s *Source) ExportDailyReadState() ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	state := dailyReadState{
-		Pending:      s.pending,
-		Rewritten:    s.rewritten,
-		RewrittenGen: s.rewriteGen,
-		Status:       s.status,
-		Seen:         s.seen,
-		Listed:       s.listed,
-		First:        s.first,
-		History:      s.hist,
+		Pending:   s.pending,
+		Rewritten: s.rewritten,
+		Status:    s.status,
+		Seen:      s.seen,
+		Listed:    s.listed,
+		First:     s.first,
+		History:   s.hist,
+	}
+	if len(s.rewriteGen) > 0 {
+		if epoch := s.items.cacheEpoch(); epoch != "" {
+			state.RewrittenGen = s.rewriteGen
+			state.CacheEpoch = epoch
+		}
 	}
 	if len(s.diag) > 0 {
 		state.Diag = make(map[string]dailySessionDiag, len(s.diag))
@@ -90,7 +96,7 @@ func (s *Source) ImportDailyReadState(raw []byte) error {
 	if state.Rewritten != nil {
 		s.rewritten = state.Rewritten
 	}
-	if state.RewrittenGen != nil {
+	if len(state.RewrittenGen) > 0 && state.CacheEpoch != "" && state.CacheEpoch == s.items.cacheEpoch() {
 		s.rewriteGen = state.RewrittenGen
 	}
 	if state.Status != nil {
