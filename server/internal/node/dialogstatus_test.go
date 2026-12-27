@@ -287,6 +287,27 @@ func TestDismissNoticeClosesOnlyNotices(t *testing.T) {
 	}
 }
 
+// An upgrade notice above Claude's bottom status row is still closed once before the send; without dismiss_notice it
+// refuses as a notice and presses nothing.
+func TestDismissNoticeClosesNoticeAboveAStatusRow(t *testing.T) {
+	old := noticeSettle
+	noticeSettle = 0
+	t.Cleanup(func() { noticeSettle = old })
+	notice := screenFixture(t, "claude-2.1.358-upgrade-notice-status-120.txt")
+	f := &fakePane{screens: []string{notice, screenFixture(t, "claude-2.1.312-empty-162.ansi")}}
+	n := &Node{hosts: herdrHosts(f.serve(t))}
+	code, data := refusalOf(t, n.checkPaneFor(context.Background(), "w1:p1", "claude", sendOpts{}))
+	if code != "dialog_open" || data["notice"] != true || len(f.keys) != 0 {
+		t.Fatalf("without dismiss_notice: %s %v keys %v", code, data, f.keys)
+	}
+	if err := n.checkPaneFor(context.Background(), "w1:p1", "claude", sendOpts{DismissNotice: true}); err != nil {
+		t.Fatalf("with dismiss_notice: %v", err)
+	}
+	if len(f.keys) != 1 || len(f.keys[0]) != 1 || f.keys[0][0] != "enter" {
+		t.Fatalf("keys %v", f.keys)
+	}
+}
+
 // A notice Enter does not close (or Claude is slow to redraw) is pressed once, not again: a second Enter would land
 // in Claude's input box and send its suggestion. The send is refused.
 func TestDismissNoticePressesEnterOnce(t *testing.T) {

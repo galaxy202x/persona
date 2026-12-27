@@ -147,7 +147,8 @@ func (s *Service) createScreenInteraction(machine string, sess proto.Session) {
 	ix.DecisionClass = s.screenDecisionClassFor(ctx, cur, ix)
 	var approval *screen.CodexApprovalDialog
 	var rows map[string]*proto.Session
-	idle := d == nil && screen.LimitAutoContinue(text) // Claude Code waits out its usage limit and goes on by itself
+	// Usage-limit waits go on by themselves; an Enter-only notice asks nothing either.
+	idle := d == nil && (screen.LimitAutoContinue(text) || screen.NoticeOnly(text))
 	if cur.Agent == "codex" {
 		view := screen.ReadCodex(text)
 		idle = idle || view.View == screen.CodexComposer && d == nil
@@ -372,7 +373,8 @@ func (s *Service) upgradeScreenCard(machine, session, id string, p *pending) {
 		ctx, cancel := context.WithTimeout(runCtx, 5*time.Second)
 		text, d, owned, err := s.screenDialog(ctx, machine, session)
 		cancel()
-		if err == nil && (d != nil || owned || screen.LimitAutoContinue(text)) { // a usage-limit wait asks nothing
+		// A usage-limit wait or an Enter-only notice asks nothing.
+		if err == nil && (d != nil || owned || screen.LimitAutoContinue(text) || screen.NoticeOnly(text)) {
 			if s.fleet.takePending(p) != nil {
 				s.finishScreen(p)
 				if !owned && d != nil {

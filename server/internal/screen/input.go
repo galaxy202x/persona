@@ -643,26 +643,42 @@ func NoticeOnly(plain string) bool {
 	if ParseDialog(plain) != nil { // options it can read: a choice, whatever its footer says
 		return false
 	}
-	lines := strings.Split(strings.ReplaceAll(plain, "\r", ""), "\n")
+	lines := dialogLines(plain)
 	foot := -1
-	for i := len(lines) - 1; i >= 0; i-- {
-		if t := strings.TrimSpace(lines[i]); t != "" {
-			if noticeFooterRE.MatchString(t) {
-				foot = i
-			}
+	// Use the same four nonblank rows as hasDialogFooter: a bottom status row does not hide the notice, while an older
+	// footer outside that window is conversation, not the live dialog.
+	for i, seen := len(lines)-1, 0; i >= 0 && seen < 4; i-- {
+		if strings.TrimSpace(lines[i]) == "" {
+			continue
+		}
+		seen++
+		if isHistory(lines[i]) {
+			break
+		}
+		if noticeFooterRE.MatchString(strings.TrimSpace(lines[i])) {
+			foot = i
 			break
 		}
 	}
 	if foot < 0 {
 		return false
 	}
+	choice := func(line string) bool {
+		t := strings.TrimSpace(line)
+		return selectedRE.MatchString(line) || numberedRE.MatchString(line) || cursorRE.MatchString(line) ||
+			boxRE.MatchString(t) || strings.HasPrefix(t, "❯") || strings.HasPrefix(t, "›") || strings.HasPrefix(t, "»")
+	}
 	for i := foot - 1; i >= 0 && i >= foot-DialogLines; i-- {
 		if isHistory(lines[i]) {
 			break
 		}
-		t := strings.TrimSpace(lines[i])
-		if selectedRE.MatchString(lines[i]) || numberedRE.MatchString(lines[i]) || cursorRE.MatchString(lines[i]) ||
-			boxRE.MatchString(t) || strings.HasPrefix(t, "❯") || strings.HasPrefix(t, "›") || strings.HasPrefix(t, "»") {
+		if choice(lines[i]) {
+			return false
+		}
+	}
+	// Rows below the notice are new to this reader: reject any option or another dialog's key hints there too.
+	for _, line := range lines[foot+1:] {
+		if choice(line) || footerRE.MatchString(line) {
 			return false
 		}
 	}

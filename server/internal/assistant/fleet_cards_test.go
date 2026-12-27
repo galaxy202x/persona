@@ -219,6 +219,46 @@ func TestScreenCardAfterAnAnswerWhileStillBlocked(t *testing.T) {
 	})
 }
 
+// An Enter-only upgrade notice asks nothing, whether it is the first blocked screen or replaces a placeholder made
+// before the notice was drawn. The bottom status row must not turn it into an unroutable raw-screen card.
+func TestNoticeAboveAStatusRowMakesNoScreenCard(t *testing.T) {
+	raw, err := os.ReadFile("../screen/testdata/claude-2.1.358-upgrade-notice-status-120.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	notice := string(raw)
+	if !screen.NoticeOnly(notice) {
+		t.Fatal("the fixture is not an Enter-only notice")
+	}
+	for _, tc := range []struct {
+		name        string
+		placeholder bool
+	}{{"new blocked screen", false}, {"existing placeholder", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ft, n := newCardFleet(t, false)
+			shortScreenUpgrade(ft.s)
+			if tc.placeholder {
+				n.setScreen("  ✢ Percolating…\n")
+				blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
+				if got, _ := waitCards(ft.s, 1, 2*time.Second); got["scr_mac_s1"] == "" {
+					t.Fatalf("no placeholder %v", got)
+				}
+			}
+			n.setScreen(notice)
+			if !tc.placeholder {
+				blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
+				if got, _ := waitCards(ft.s, 1, 300*time.Millisecond); len(got) != 0 {
+					t.Fatalf("cards %v", got)
+				}
+				return
+			}
+			if pushes := ft.pushesOf(assistantwire.NotifyInput, 1, 1500*time.Millisecond); len(pushes) != 0 || len(pendingIDs(ft.s)) != 0 {
+				t.Fatalf("pushes %d, cards %v", len(pushes), pendingIDs(ft.s))
+			}
+		})
+	}
+}
+
 // Blocked a moment before the dialog is drawn: the card made then has no dialog. Once the dialog shows, its card
 // replaces that one.
 func TestScreenCardUpgradesWhenTheDialogShows(t *testing.T) {
