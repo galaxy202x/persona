@@ -517,6 +517,9 @@ func (s *Source) folded(ctx context.Context, machine, session, day string) (*Ite
 	s.mu.Lock()
 	s.folds[id] = &v
 	s.diag[id] = diag
+	if v.Rewritten {
+		s.rewritten[cursorKey(id)] = true
+	}
 	s.mu.Unlock()
 	return &v, nil
 }
@@ -617,6 +620,9 @@ func (s *Source) agentDay(ctx context.Context, id, day string) ([]string, error)
 	var out []string
 	for _, l := range ls {
 		out = append(out, l.text)
+	}
+	if last < 0 && page.Rewritten {
+		last = 0
 	}
 	if last >= 0 {
 		cur := fmt.Sprintf("%d|%s", last, day)

@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 )
@@ -31,6 +32,7 @@ type FastCueDelta struct {
 type fastSeenDisk struct {
 	Day        string                      `json:"day,omitempty"`
 	Seen       map[string]int              `json:"seen,omitempty"`
+	Reset      []string                    `json:"reset,omitempty"`
 	PendingCue map[string]*FastCueDayStats `json:"pending_cue,omitempty"`
 }
 
@@ -41,6 +43,7 @@ type fastSeenStore struct {
 	path         string
 	day          string
 	seen         map[string]int
+	reset        map[string]bool             // keys whose cursor was reset downward (e.g. transcript rewrite)
 	unflushedCue map[string]*FastCueDayStats // persisted in fast-seen.json until next state.json Save
 	unappliedCue map[string]*FastCueDayStats // not yet merged into Store.S.FastCueTelemetry
 	dirtyPrimary bool                        // true when updates exist that are not yet synced into Store.S
@@ -96,7 +99,23 @@ func (s *Store) loadFastSeenOnOpen() {
 		if fs.seen == nil {
 			fs.seen = map[string]int{}
 		}
+		var resetSet map[string]bool
+		if len(disk.Reset) > 0 {
+			resetSet = make(map[string]bool, len(disk.Reset))
+			for _, k := range disk.Reset {
+				resetSet[k] = true
+			}
+			if fs.reset == nil {
+				fs.reset = make(map[string]bool, len(disk.Reset))
+			}
+		}
 		for k, v := range disk.Seen {
+			if resetSet[k] {
+				s.S.FastSeen[k] = v
+				fs.seen[k] = v
+				fs.reset[k] = true
+				continue
+			}
 			if v > s.S.FastSeen[k] {
 				s.S.FastSeen[k] = v
 			}
@@ -125,6 +144,12 @@ func (s *Store) loadFastSeenOnOpen() {
 // RecordFastSeen atomically persists RunFast cursor updates (and optional non-observe cue telemetry)
 // to fast-seen.json without acquiring Store.mu, rewriting state.json, or invalidating memory caches.
 func (s *Store) RecordFastSeen(day string, updates map[string]int, cue *FastCueDelta) error {
+	return s.RecordFastSeenWithReset(day, nil, updates, cue)
+}
+
+// RecordFastSeenWithReset persists RunFast cursor updates like RecordFastSeen, allowing keys named in
+// reset to move downward (for example when a session transcript was rewritten shorter).
+func (s *Store) RecordFastSeenWithReset(day string, reset []string, updates map[string]int, cue *FastCueDelta) error {
 	if s == nil {
 		return nil
 	}
@@ -141,11 +166,44 @@ func (s *Store) RecordFastSeen(day string, updates map[string]int, cue *FastCueD
 			}
 		}
 	}
+	if day != "" && len(fs.reset) > 0 {
+		for k := range fs.reset {
+			if !strings.HasSuffix(k, "@"+day) && strings.Contains(k, "@") {
+				delete(fs.reset, k)
+				changed = true
+			}
+		}
+	}
+	var resetSet map[string]bool
+	if len(reset) > 0 {
+		resetSet = make(map[string]bool, len(reset))
+		if fs.seen == nil {
+			fs.seen = make(map[string]int, len(reset)+len(updates))
+		}
+		if fs.reset == nil {
+			fs.reset = make(map[string]bool, len(reset))
+		}
+		for _, k := range reset {
+			resetSet[k] = true
+			if !fs.reset[k] {
+				fs.reset[k] = true
+				changed = true
+			}
+			v := updates[k]
+			if prev, ok := fs.seen[k]; !ok || prev != v {
+				fs.seen[k] = v
+				changed = true
+			}
+		}
+	}
 	if len(updates) > 0 {
 		if fs.seen == nil {
 			fs.seen = make(map[string]int, len(updates))
 		}
 		for k, v := range updates {
+			if resetSet[k] {
+				continue
+			}
 			if v > fs.seen[k] {
 				fs.seen[k] = v
 				changed = true
@@ -172,8 +230,26 @@ func (s *Store) RecordFastSeen(day string, updates map[string]int, cue *FastCueD
 	return writeFastSeenAtomic(fs.path, fastSeenDisk{
 		Day:        fs.day,
 		Seen:       fs.seen,
+		Reset:      sortedBoolKeys(fs.reset),
 		PendingCue: fs.unflushedCue,
 	})
+}
+
+func sortedBoolKeys(m map[string]bool) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(m))
+	for k, ok := range m {
+		if ok {
+			out = append(out, k)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sort.Strings(out)
+	return out
 }
 
 // FastSeenOverlay returns a snapshot copy of the latest fast-seen cursors and unapplied cue telemetry
@@ -192,6 +268,20 @@ func (s *Store) FastSeenOverlay() (seen map[string]int, unappliedCue map[string]
 		unappliedCue = cloneFastCueTelemetry(fs.unappliedCue)
 	}
 	return seen, unappliedCue
+}
+
+// FastSeenResets returns a snapshot copy of keys whose fast-seen cursor was reset downward since the last save.
+func (s *Store) FastSeenResets() map[string]bool {
+	if s == nil {
+		return nil
+	}
+	fs := s.ensureFastSeenStore()
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if len(fs.reset) == 0 {
+		return nil
+	}
+	return maps.Clone(fs.reset)
 }
 
 // syncFastSeenBeforeSaveLocked merges any pending fast-seen.json cursors and cue telemetry into s.S
@@ -218,7 +308,7 @@ func (s *Store) syncFastSeenBeforeSaveLocked() {
 			s.S.FastSeen = make(map[string]int, len(fs.seen))
 		}
 		for k, v := range fs.seen {
-			if v > s.S.FastSeen[k] {
+			if v > s.S.FastSeen[k] || fs.reset[k] {
 				s.S.FastSeen[k] = v
 			}
 		}
@@ -258,15 +348,17 @@ func (s *Store) markFastSeenSyncedAfterSaveLocked() {
 			fs.seen = make(map[string]int, len(s.S.FastSeen))
 		}
 		for k, v := range s.S.FastSeen {
-			if v > fs.seen[k] {
+			if v > fs.seen[k] || fs.reset[k] {
 				fs.seen[k] = v
 			}
 		}
 	}
 	hadUnflushedCue := len(fs.unflushedCue) > 0
+	hadReset := len(fs.reset) > 0
 	fs.unflushedCue = nil
+	fs.reset = nil
 	fs.dirtyPrimary = false
-	if hadUnflushedCue && fs.path != "" {
+	if (hadUnflushedCue || hadReset) && fs.path != "" {
 		if len(fs.seen) == 0 {
 			if err := os.Remove(fs.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return

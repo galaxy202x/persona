@@ -196,7 +196,8 @@ type LiveDeltaEvent struct {
 	Reason          string   `json:"reason,omitempty"`
 
 	// LiveDeltaFastSeen payload.
-	FastSeen map[string]int `json:"fast_seen,omitempty"`
+	FastSeen      map[string]int `json:"fast_seen,omitempty"`
+	FastSeenReset []string       `json:"fast_seen_reset,omitempty"`
 
 	// LiveDeltaFastCueStat payload.
 	CueDay          string `json:"cue_day,omitempty"`
@@ -216,6 +217,7 @@ func (ev LiveDeltaEvent) Clone() LiveDeltaEvent {
 	cp.TargetIDs = slices.Clone(ev.TargetIDs)
 	cp.EvidenceIDs = slices.Clone(ev.EvidenceIDs)
 	cp.FastSeen = maps.Clone(ev.FastSeen)
+	cp.FastSeenReset = slices.Clone(ev.FastSeenReset)
 	return cp
 }
 
@@ -281,6 +283,13 @@ func LiveDeltaEventID(ev LiveDeltaEvent) string {
 		sort.Strings(keys)
 		for _, k := range keys {
 			writePart(fmt.Sprintf("%s=%d", k, ev.FastSeen[k]))
+		}
+		if len(ev.FastSeenReset) > 0 {
+			resets := slices.Clone(ev.FastSeenReset)
+			sort.Strings(resets)
+			for _, k := range resets {
+				writePart("r:" + k)
+			}
 		}
 	case LiveDeltaFastCueStat:
 		writePart(ev.RunID)
@@ -993,8 +1002,15 @@ func ApplyLiveDeltaOverlay(base *State, snap *LiveDeltaSnapshot) (*State, []entr
 					fastSeen = map[string]int{}
 				}
 			}
+			var resetSet map[string]bool
+			if len(ev.FastSeenReset) > 0 {
+				resetSet = make(map[string]bool, len(ev.FastSeenReset))
+				for _, k := range ev.FastSeenReset {
+					resetSet[k] = true
+				}
+			}
 			for k, v := range ev.FastSeen {
-				if v > fastSeen[k] {
+				if v > fastSeen[k] || resetSet[k] {
 					fastSeen[k] = v
 				}
 			}

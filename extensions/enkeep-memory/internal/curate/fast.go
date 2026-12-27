@@ -6,6 +6,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -281,8 +282,9 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 		effectiveSeen = map[string]int{}
 	}
 	fsSeen, fsCue := c.St.FastSeenOverlay()
+	fsResets := c.St.FastSeenResets()
 	for k, v := range fsSeen {
-		if v > effectiveSeen[k] {
+		if v > effectiveSeen[k] || fsResets[k] {
 			effectiveSeen[k] = v
 		}
 	}
@@ -314,8 +316,10 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	stageSt := buildFastStagingStore(base, now)
 	stageSrc := c.Src
 	var stageCollect Collector
+	var fastSrc *srcs.Source
 	if src := c.agentSource(); src != nil {
 		cloned := src.CloneForFast()
+		fastSrc = cloned
 		stageSrc = cloned
 		stageCollect = cloned
 	}
@@ -363,6 +367,8 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 		expCueHits      int
 		expObsKeptTotal int
 		seenUpdates     = map[string]int{}
+		seenResets      = map[string]bool{}
+		handledUnits    = map[string]bool{}
 		deltaBatch      []store.LiveDeltaEvent
 	)
 
@@ -394,16 +400,25 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 		includeDecisions := sessionCls == entry.SessionDirectHuman
 		key := u.Ref + "@" + day
 		last := effectiveSeen[key]
+		rewritten := fastSrc != nil && fastSrc.UnitRewritten(u.Ref)
+		handledUnits[u.Ref] = true
+		scanLast := last
+		if rewritten {
+			scanLast = 0
+		}
 		chatBlocked := triage.BlockedChat(cfg.BlockChats, u.Meta.ID, u.Meta.Name)
-		scan := scanFastUnitCues(u, last, chatBlocked, includeDecisions, expandedEnabled, factCueEnabled, cfg)
+		scan := scanFastUnitCues(u, scanLast, chatBlocked, includeDecisions, expandedEnabled, factCueEnabled, cfg)
 		top := scan.top
 		factCueHits += scan.factCueHits
 		hit := scan.hitBase || scan.hitExpanded || scan.hitFact
 		expandedOnly := scan.hitExpanded && !scan.hitBase
 		if !hit || reads+n >= fastMost {
-			if ctx.Err() == nil && top != last {
+			if ctx.Err() == nil && (rewritten || top != last) {
 				effectiveSeen[key] = top
 				seenUpdates[key] = top
+				if rewritten {
+					seenResets[key] = true
+				}
 			}
 			continue
 		}
@@ -442,9 +457,12 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 			// The digest did not finish: do not advance this unit's cursor or count it as a completed cue.
 			break
 		}
-		if top != last {
+		if rewritten || top != last {
 			effectiveSeen[key] = top
 			seenUpdates[key] = top
+			if rewritten {
+				seenResets[key] = true
+			}
 		}
 		obsDelta := run.Counts["obs_kept"] - obsBefore
 		cueHits++
@@ -525,13 +543,35 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	} else if refusedSkipped > 0 {
 		c.logf("fast path %s: 0 correction(s), skipped %d refused conversation(s)", day, refusedSkipped)
 	}
+	if ctx.Err() == nil && fastSrc != nil {
+		for _, ref := range fastSrc.RewrittenAgentRefs() {
+			if handledUnits[ref] {
+				continue
+			}
+			key := ref + "@" + day
+			if effectiveSeen[key] > 0 {
+				effectiveSeen[key] = 0
+				seenUpdates[key] = 0
+				seenResets[key] = true
+			}
+		}
+	}
+	var resetKeys []string
+	if len(seenResets) > 0 {
+		resetKeys = make([]string, 0, len(seenResets))
+		for k := range seenResets {
+			resetKeys = append(resetKeys, k)
+		}
+		sort.Strings(resetKeys)
+	}
 	if len(seenUpdates) > 0 {
 		deltaBatch = append(deltaBatch, store.LiveDeltaEvent{
-			Kind:     store.LiveDeltaFastSeen,
-			At:       nowRFC,
-			Day:      day,
-			RunID:    run.ID,
-			FastSeen: seenUpdates,
+			Kind:          store.LiveDeltaFastSeen,
+			At:            nowRFC,
+			Day:           day,
+			RunID:         run.ID,
+			FastSeen:      seenUpdates,
+			FastSeenReset: resetKeys,
 		})
 	}
 	if cueHits > 0 {
@@ -562,7 +602,7 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	// substantive write or daily pass.
 	stopped := ctx.Err() != nil
 	if !hasObserve {
-		if len(seenUpdates) > 0 || cueHits > 0 || staleFastSeen {
+		if len(seenUpdates) > 0 || len(resetKeys) > 0 || cueHits > 0 || staleFastSeen {
 			var cueDelta *store.FastCueDelta
 			if cueHits > 0 {
 				cueDelta = &store.FastCueDelta{
@@ -573,7 +613,7 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 					ExpandedObsKept: expObsKeptTotal,
 				}
 			}
-			if err := c.St.RecordFastSeen(day, seenUpdates, cueDelta); err != nil {
+			if err := c.St.RecordFastSeenWithReset(day, resetKeys, seenUpdates, cueDelta); err != nil {
 				c.fastMu.Unlock()
 				return n, err
 			}
@@ -591,8 +631,8 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 		c.fastMu.Unlock()
 		return n, err
 	}
-	if len(seenUpdates) > 0 || staleFastSeen {
-		_ = c.St.RecordFastSeen(day, seenUpdates, nil)
+	if len(seenUpdates) > 0 || len(resetKeys) > 0 || staleFastSeen {
+		_ = c.St.RecordFastSeenWithReset(day, resetKeys, seenUpdates, nil)
 	}
 	if fn := c.liveDeltaChangeHook(); fn != nil {
 		fn()

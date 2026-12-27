@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -179,6 +180,43 @@ func TestUpdateConfigAgentSources(t *testing.T) {
 	}
 	if !a.cfg().AgentFilter().Allows("m2") || !a.cfg().FastAgentsOn() {
 		t.Fatalf("defaults not restored: %+v", a.cfg().AgentFilter())
+	}
+}
+
+// TestManifestMachinePickerSchema locks include_machines and exclude_machines in persona-extension.json
+// to array-of-string items with format "machine" so clients render host-driven per-machine toggles.
+func TestManifestMachinePickerSchema(t *testing.T) {
+	var m struct {
+		Configuration struct {
+			Properties map[string]struct {
+				Type        string `json:"type"`
+				Description string `json:"description"`
+				Default     any    `json:"default"`
+				Items       struct {
+					Type   string `json:"type"`
+					Format string `json:"format"`
+				} `json:"items"`
+			} `json:"properties"`
+		} `json:"configuration"`
+	}
+	if err := json.Unmarshal(manifest, &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"include_machines", "exclude_machines"} {
+		prop, ok := m.Configuration.Properties[field]
+		if !ok {
+			t.Fatalf("manifest missing configuration.properties.%s", field)
+		}
+		if prop.Type != "array" || prop.Items.Type != "string" || prop.Items.Format != "machine" {
+			t.Fatalf("%s schema = %+v, want array of string with items.format=machine", field, prop)
+		}
+		if !reflect.DeepEqual(prop.Default, []any{}) {
+			t.Fatalf("%s default = %#v, want []", field, prop.Default)
+		}
+	}
+	defs := curate.Defaults()
+	if len(defs.IncludeMachines) != 0 || len(defs.ExcludeMachines) != 0 {
+		t.Fatalf("Defaults machine filters = %v / %v, want empty", defs.IncludeMachines, defs.ExcludeMachines)
 	}
 }
 

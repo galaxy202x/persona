@@ -547,18 +547,20 @@
       "include_machines": {
         "type": "array",
         "title": "只读这些电脑的 Agent 会话",
-        "description": "电脑 id；空着就读所有电脑。 / Computer ids whose agent sessions are read; empty: every computer.",
+        "description": "都不选时读所有电脑；打开一台或多台后，只读选中的电脑。 / When none are selected, every computer is read; selecting one or more restricts reading to those computers.",
         "items": {
-          "type": "string"
+          "type": "string",
+          "format": "machine"
         },
         "default": []
       },
       "exclude_machines": {
         "type": "array",
         "title": "不读这些电脑的 Agent 会话",
-        "description": "电脑 id；同时写在两边时以不读为准。 / Computer ids whose agent sessions are never read, also when listed above.",
+        "description": "选中的电脑永不读取；同时选在两边时以不读为准。 / Selected computers are never read, even when also selected above.",
         "items": {
-          "type": "string"
+          "type": "string",
+          "format": "machine"
         },
         "default": []
       },

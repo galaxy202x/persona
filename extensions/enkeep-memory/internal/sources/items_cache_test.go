@@ -110,9 +110,146 @@ func TestItemsCacheHistoryChangeReadsAgain(t *testing.T) {
 		h.history = next
 		h.items = []hubapi.Item{{Seq: 1, At: at(3, 9), Kind: hubapi.KindUser, Text: "rewritten"}}
 		v := readCache(t, c, h, ItemsRead{By: ReadFast})
-		if len(v.Items) != 1 || v.Items[0].Text != "rewritten" || !reflect.DeepEqual(h.afters(), []int{0, 9, 0}) {
-			t.Fatalf("history %q: items %+v, after_seq %v", next, v.Items, h.afters())
+		if !v.Rewritten || v.Base != 0 || v.After != 0 || len(v.Items) != 1 || v.Items[0].Text != "rewritten" || !reflect.DeepEqual(h.afters(), []int{0, 9, 0}) {
+			t.Fatalf("history %q: view %+v, after_seq %v", next, v, h.afters())
 		}
+	}
+}
+
+// A transcript rewrite with a non-zero cursor (changed or vanished history) must reread from seq 0 without Split,
+// discard the longer pre-rewrite cache entry, and expose the shorter rewritten items instead of returning empty.
+func TestItemsCacheHistoryChangeWithNonZeroCursorRereadsFromZero(t *testing.T) {
+	var initial []hubapi.Item
+	for i := 1; i <= 100; i++ {
+		initial = append(initial, hubapi.Item{Seq: i, At: at(3, 9), Kind: hubapi.KindUser, Text: "before"})
+	}
+	for _, next := range []string{"v2", ""} {
+		for _, by := range []ItemsReader{ReadDaily, ReadFast, ReadSignals} {
+			t.Run(string(by)+"_history_"+next, func(t *testing.T) {
+				h := &versionedHub{hub: &hub{items: initial}, history: "v1"}
+				c := NewItemsCache()
+				readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(3, 10)})
+
+				h.history = next
+				h.items = []hubapi.Item{
+					{Seq: 1, At: at(4, 9), Kind: hubapi.KindUser, Text: "rewritten-1"},
+					{Seq: 2, At: at(4, 10), Kind: hubapi.KindAgent, Text: "rewritten-2"},
+				}
+				after := 100
+				cursor := "100|2026-11-03"
+				if by == ReadSignals {
+					after = 100 - LeadSeqs
+					cursor = "sig:100|2026-11-03"
+				}
+				v := readCache(t, c, h, ItemsRead{By: by, Updated: at(4, 10), After: after, Cursor: cursor})
+				if !v.Rewritten || v.Base != 0 || v.After != 0 || len(v.Items) != 2 || v.Items[0].Text != "rewritten-1" || v.Items[1].Text != "rewritten-2" {
+					t.Fatalf("rewritten view: %+v", v)
+				}
+				if want := (hubapi.ItemsQuery{Fold: true}); len(h.queries) != 3 || h.queries[2] != want {
+					t.Fatalf("reread query: %+v, want last %+v", h.queries, want)
+				}
+				if got := c.sessions["m1/s1"]; got == nil || got.top != 2 || got.history != next {
+					t.Fatalf("stale cache entry not replaced: %+v", got)
+				}
+				if next != "" {
+					h.items = append(h.items, hubapi.Item{Seq: 3, At: at(4, 11), Kind: hubapi.KindUser, Text: "after-rewrite"})
+					v2 := readCache(t, c, h, ItemsRead{By: by, Updated: at(4, 11), After: 2, Cursor: "2|2026-11-04"})
+					if v2.Rewritten || len(v2.Fresh) != 1 || v2.Fresh[0].Seq != 3 || !reflect.DeepEqual(h.afters(), []int{0, 100, 0, 2}) {
+						t.Fatalf("incremental after rewrite: view %+v, after_seq %v", v2, h.afters())
+					}
+				}
+			})
+		}
+	}
+}
+
+// A shortened rewrite observed by one reader propagates cleanly to other readers still carrying pre-rewrite cursors:
+// same-pass signals reuse the daily pass's rewritten cache with zero hub RPCs, and a repeated fast read with an
+// uncommitted old cursor still reads incrementally without re-triggering Rewritten.
+func TestItemsCacheRewriteShortenedPropagatesAcrossReaders(t *testing.T) {
+	var initial []hubapi.Item
+	for i := 1; i <= 100; i++ {
+		initial = append(initial, hubapi.Item{Seq: i, At: at(3, 9), Kind: hubapi.KindUser, Text: "before"})
+	}
+	t.Run("daily_then_same_pass_signals", func(t *testing.T) {
+		h := &versionedHub{hub: &hub{items: initial}, history: "v1"}
+		c := NewItemsCache()
+		readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(3, 10)})
+
+		h.history = "v2"
+		h.items = []hubapi.Item{
+			{Seq: 1, At: at(4, 9), Kind: hubapi.KindUser, Text: "rewritten-1"},
+			{Seq: 2, At: at(4, 10), Kind: hubapi.KindAgent, Text: "rewritten-2"},
+		}
+		daily := readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(4, 10), After: 100, Cursor: "100|2026-11-03"})
+		if !daily.Rewritten || daily.Base != 0 || daily.After != 0 || len(daily.Items) != 2 {
+			t.Fatalf("daily rewrite: %+v", daily)
+		}
+		sig := readCache(t, c, h, ItemsRead{By: ReadSignals, Updated: at(4, 10), After: 100 - LeadSeqs, Cursor: "sig:100|2026-11-03"})
+		if !sig.Rewritten || sig.Base != 0 || sig.After != 0 || sig.Stats.Reads != 0 || len(sig.Items) != 2 || sig.Items[0].Text != "rewritten-1" {
+			t.Fatalf("same-pass signals after daily rewrite: %+v", sig)
+		}
+	})
+
+	t.Run("fast_then_fast_then_daily_then_signals", func(t *testing.T) {
+		h := &versionedHub{hub: &hub{items: initial}, history: "v1"}
+		c := NewItemsCache()
+		readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(3, 10)})
+
+		h.history = "v2"
+		h.items = []hubapi.Item{
+			{Seq: 1, At: at(4, 9), Kind: hubapi.KindUser, Text: "rewritten-1"},
+			{Seq: 2, At: at(4, 10), Kind: hubapi.KindAgent, Text: "rewritten-2"},
+		}
+		fast1 := readCache(t, c, h, ItemsRead{By: ReadFast, Updated: at(4, 10), After: 100, Cursor: "100|2026-11-03"})
+		if !fast1.Rewritten || len(fast1.Items) != 2 {
+			t.Fatalf("fast1: %+v", fast1)
+		}
+		h.items = append(h.items, hubapi.Item{Seq: 3, At: at(4, 11), Kind: hubapi.KindUser, Text: "rewritten-3"})
+		fast2 := readCache(t, c, h, ItemsRead{By: ReadFast, Updated: at(4, 11), After: 100, Cursor: "100|2026-11-03"})
+		if fast2.Rewritten || fast2.Base != 0 || fast2.After != 0 || len(fast2.Items) != 3 || !reflect.DeepEqual(h.afters(), []int{0, 100, 0, 2}) {
+			t.Fatalf("fast2: view %+v, after_seq %v", fast2, h.afters())
+		}
+		daily := readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(4, 11), After: 100, Cursor: "100|2026-11-03"})
+		if !daily.Rewritten || daily.Base != 0 || daily.After != 0 || len(daily.Items) != 3 || !reflect.DeepEqual(h.afters(), []int{0, 100, 0, 2, 3}) {
+			t.Fatalf("daily: view %+v, after_seq %v", daily, h.afters())
+		}
+		sig := readCache(t, c, h, ItemsRead{By: ReadSignals, Updated: at(4, 11), After: 100 - LeadSeqs, Cursor: "sig:100|2026-11-03"})
+		if !sig.Rewritten || sig.Base != 0 || sig.After != 0 || sig.Stats.Reads != 0 || len(sig.Items) != 3 {
+			t.Fatalf("signals: %+v", sig)
+		}
+		nextDaily := readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(5, 9), After: 3, Cursor: "3|2026-11-04"})
+		if nextDaily.Rewritten {
+			t.Fatalf("next day daily should not report rewritten: %+v", nextDaily)
+		}
+	})
+}
+
+// Even when the cached entry does not cover q (for example a truncated read), observing a different history during
+// the fallback read drops the old entry and rereads from seq 0 without Split.
+func TestItemsCacheRewriteWhenUncoveredRereadsFromZero(t *testing.T) {
+	var initial []hubapi.Item
+	for i := 1; i <= 10; i++ {
+		initial = append(initial, hubapi.Item{Seq: i, At: at(3, 9), Kind: hubapi.KindAgent, Text: "before"})
+	}
+	h := &versionedHub{hub: &hub{items: initial}, history: "v1", limit: 4}
+	c := NewItemsCache()
+	first := readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(3, 10)})
+	if !first.Truncated {
+		t.Fatalf("expected truncated first read: %+v", first)
+	}
+	h.limit = 0
+	h.history = "v2"
+	h.items = []hubapi.Item{
+		{Seq: 1, At: at(4, 9), Kind: hubapi.KindUser, Text: "short-1"},
+		{Seq: 2, At: at(4, 10), Kind: hubapi.KindAgent, Text: "short-2"},
+	}
+	v := readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(4, 10), After: 80, Cursor: "80|2026-11-03"})
+	if !v.Rewritten || v.Base != 0 || v.After != 0 || len(v.Items) != 2 || v.Items[0].Text != "short-1" {
+		t.Fatalf("uncovered rewrite view: %+v", v)
+	}
+	if want := (hubapi.ItemsQuery{Fold: true}); len(h.queries) != 3 || h.queries[2] != want {
+		t.Fatalf("queries: %+v, want last %+v", h.queries, want)
 	}
 }
 
@@ -422,6 +559,56 @@ func TestLookingBackKeepsTheCursor(t *testing.T) {
 	s.End(st, "2026-11-04", 1)
 	if got := st.Cursors["S3/m1/s1"]; got != "9|2026-11-04" {
 		t.Fatalf("cursor: %q", got)
+	}
+}
+
+// When a cached session's transcript is rewritten shorter (with a new or empty history), the daily pass reads the
+// rewritten day lines and shrinks the committed cursor—even when the rewrite happens on the same day or empties the session.
+func TestDailyPassRewriteShortenedResetsCommittedCursor(t *testing.T) {
+	for _, next := range []string{"v2", ""} {
+		t.Run("history_"+next, func(t *testing.T) {
+			var initial []hubapi.Item
+			for i := 1; i <= 80; i++ {
+				initial = append(initial, hubapi.Item{Seq: i, At: at(3, 9), Kind: hubapi.KindUser, Text: "day3"})
+			}
+			h := &versionedHub{hub: &hub{
+				sessions: []hubapi.Session{{Machine: "m1", ID: "s1", Started: at(3, 8), Updated: at(3, 12)}},
+				items:    initial,
+			}, history: "v1"}
+			s := With(&kb{}, h, time.UTC)
+			st := &store.State{}
+			passDay(t, s, st, "2026-11-03")
+			if got := st.Cursors["S3/m1/s1"]; got != "80|2026-11-03" {
+				t.Fatalf("day3 cursor: %q", got)
+			}
+
+			h.history = next
+			h.sessions = []hubapi.Session{{Machine: "m1", ID: "s1", Started: at(3, 8), Updated: at(4, 12)}}
+			h.items = []hubapi.Item{
+				{Seq: 1, At: at(4, 9), Kind: hubapi.KindUser, Text: "rewritten-day4"},
+				{Seq: 2, At: at(4, 10), Kind: hubapi.KindAgent, Text: "reply-day4"},
+			}
+			lines := passDay(t, s, st, "2026-11-04")
+			if len(lines) != 2 || !strings.Contains(lines[0], "rewritten-day4") || !strings.Contains(lines[1], "reply-day4") {
+				t.Fatalf("day4 lines: %v", lines)
+			}
+			if got := st.Cursors["S3/m1/s1"]; got != "2|2026-11-04" {
+				t.Fatalf("day4 cursor: %q, want 2|2026-11-04", got)
+			}
+
+			if next != "" {
+				// Same-day rewrite that empties the transcript shrinks the committed cursor to 0|2026-11-04.
+				h.history = "v3"
+				h.sessions = []hubapi.Session{{Machine: "m1", ID: "s1", Started: at(3, 8), Updated: at(4, 13)}}
+				h.items = nil
+				if lines := passDay(t, s, st, "2026-11-04"); len(lines) != 0 {
+					t.Fatalf("empty rewrite lines: %v", lines)
+				}
+				if got := st.Cursors["S3/m1/s1"]; got != "0|2026-11-04" {
+					t.Fatalf("empty rewrite cursor: %q, want 0|2026-11-04", got)
+				}
+			}
+		})
 	}
 }
 

@@ -1,0 +1,135 @@
+package signals
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/hubapi"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/sources"
+)
+
+type rewriteHub struct {
+	hubapi.None
+	sessions []hubapi.Session
+	items    []hubapi.Item
+	history  string
+	queries  []hubapi.ItemsQuery
+}
+
+func (h *rewriteHub) Sessions(context.Context, time.Time) ([]hubapi.Session, error) {
+	return h.sessions, nil
+}
+
+func (h *rewriteHub) ItemsPaged(_ context.Context, _, _ string, q hubapi.ItemsQuery) (hubapi.ItemsPage, error) {
+	h.queries = append(h.queries, q)
+	var out []hubapi.Item
+	for _, it := range h.items {
+		if it.Seq > q.After {
+			out = append(out, it)
+		}
+	}
+	return hubapi.ItemsPage{
+		Items:    hubapi.FoldWork(out, true),
+		RawBytes: 100 * len(out),
+		History:  h.history,
+	}, nil
+}
+
+// When a session's transcript is rewritten shorter (new or empty history), signals rereads from seq 0
+// and resets sd.Read[ref] to the new transcript's last seq instead of retaining the old out-of-range seq.
+func TestGatherRewriteShortenedResetsSignalsCursor(t *testing.T) {
+	day1 := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
+	day2 := time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC)
+	const ref = "agents/m1/s1"
+
+	var initial []hubapi.Item
+	for i := 1; i <= 100; i++ {
+		initial = append(initial, hubapi.Item{Seq: i, At: day1, Kind: kUser, Text: "day1"})
+	}
+
+	for _, next := range []string{"v2", ""} {
+		t.Run("standalone_history_"+next, func(t *testing.T) {
+			h := &rewriteHub{
+				sessions: []hubapi.Session{{Machine: "m1", ID: "s1", Started: day1, Updated: day1.Add(time.Hour)}},
+				items:    initial,
+				history:  "v1",
+			}
+			cache := sources.NewItemsCache()
+			sd := &side{Read: map[string]Cursor{}}
+			o := Options{Hub: h, Items: cache, Loc: time.UTC}
+
+			if _, err := gather(context.Background(), o, "2026-11-03", sd); err != nil {
+				t.Fatal(err)
+			}
+			if got := sd.Read[ref]; got != (Cursor{Seq: 100, Day: "2026-11-03"}) {
+				t.Fatalf("day1 cursor = %+v, want {Seq:100 Day:2026-11-03}", got)
+			}
+
+			h.history = next
+			h.sessions = []hubapi.Session{{Machine: "m1", ID: "s1", Started: day1, Updated: day2.Add(time.Hour)}}
+			h.items = []hubapi.Item{
+				{Seq: 1, At: day2, Kind: kUser, Text: "rewritten-signal"},
+				{Seq: 2, At: day2.Add(time.Minute), Kind: kAgent, Text: "ack"},
+			}
+			g, err := gather(context.Background(), o, "2026-11-04", sd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sess := g.session(ref)
+			if sess == nil || len(sess.Items) != 2 || sess.Items[0].Text != "rewritten-signal" {
+				t.Fatalf("day2 gathered session = %+v", sess)
+			}
+			if got := sd.Read[ref]; got != (Cursor{Seq: 2, Day: "2026-11-04"}) {
+				t.Fatalf("day2 cursor = %+v, want {Seq:2 Day:2026-11-04}", got)
+			}
+		})
+	}
+
+	t.Run("shared_with_daily_pass", func(t *testing.T) {
+		h := &rewriteHub{
+			sessions: []hubapi.Session{{Machine: "m1", ID: "s1", Started: day1, Updated: day1.Add(time.Hour)}},
+			items:    initial,
+			history:  "v1",
+		}
+		cache := sources.NewItemsCache()
+		sd := &side{Read: map[string]Cursor{ref: {Seq: 100, Day: "2026-11-03"}}}
+		if _, err := cache.Read(context.Background(), h, sources.ItemsRead{
+			By: sources.ReadDaily, Machine: "m1", Session: "s1", Updated: day1.Add(time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		h.history = "v2"
+		updated2 := day2.Add(time.Hour)
+		h.sessions = []hubapi.Session{{Machine: "m1", ID: "s1", Started: day1, Updated: updated2}}
+		h.items = []hubapi.Item{
+			{Seq: 1, At: day2, Kind: kUser, Text: "rewritten-shared"},
+			{Seq: 2, At: day2.Add(time.Minute), Kind: kAgent, Text: "ack"},
+		}
+		// Daily pass observes the rewrite first and caches the shortened transcript.
+		if _, err := cache.Read(context.Background(), h, sources.ItemsRead{
+			By: sources.ReadDaily, Machine: "m1", Session: "s1", Updated: updated2, After: 100, Cursor: "100|2026-11-03",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		readsBeforeSignals := len(h.queries)
+
+		// Same-pass signals still holds old cursor 100: it must reuse the daily cache without extra RPCs
+		// and reset sd.Read[ref] to Seq 2 rather than filtering items out or keeping Seq 100.
+		g, err := gather(context.Background(), Options{Hub: h, Items: cache, Loc: time.UTC}, "2026-11-04", sd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(h.queries) != readsBeforeSignals {
+			t.Fatalf("expected zero hub reads for same-pass signals, got %d extra", len(h.queries)-readsBeforeSignals)
+		}
+		sess := g.session(ref)
+		if sess == nil || len(sess.Items) != 2 || sess.Items[0].Text != "rewritten-shared" {
+			t.Fatalf("shared day2 gathered session = %+v", sess)
+		}
+		if got := sd.Read[ref]; got != (Cursor{Seq: 2, Day: "2026-11-04"}) {
+			t.Fatalf("shared day2 cursor = %+v, want {Seq:2 Day:2026-11-04}", got)
+		}
+	})
+}

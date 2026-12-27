@@ -642,8 +642,15 @@ func (c *Curator) drainLiveDeltaWithOptionsLocked(allowClearEpochs bool) (drainS
 						}
 					}
 				}
+				var resetSet map[string]bool
+				if len(ev.FastSeenReset) > 0 {
+					resetSet = make(map[string]bool, len(ev.FastSeenReset))
+					for _, k := range ev.FastSeenReset {
+						resetSet[k] = true
+					}
+				}
 				for k, v := range ev.FastSeen {
-					if v > c.St.S.FastSeen[k] {
+					if v > c.St.S.FastSeen[k] || resetSet[k] {
 						c.St.S.FastSeen[k] = v
 					}
 				}

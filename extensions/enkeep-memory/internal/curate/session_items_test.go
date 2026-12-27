@@ -18,9 +18,11 @@ import (
 // itemsHub answers a session's items after a seq with the transcript's version, and records what was asked.
 type itemsHub struct {
 	hubapi.None
-	sessions []hubapi.Session
-	items    []hubapi.Item
-	asked    []string // "<machine> <after_seq>"
+	sessions  []hubapi.Session
+	items     []hubapi.Item
+	history   string
+	noHistory bool
+	asked     []string // "<machine> <after_seq>"
 }
 
 func (h *itemsHub) Sessions(context.Context, time.Time) ([]hubapi.Session, error) {
@@ -29,7 +31,11 @@ func (h *itemsHub) Sessions(context.Context, time.Time) ([]hubapi.Session, error
 
 func (h *itemsHub) ItemsPaged(_ context.Context, machine, _ string, q hubapi.ItemsQuery) (hubapi.ItemsPage, error) {
 	h.asked = append(h.asked, fmt.Sprintf("%s %d", machine, q.After))
-	p := hubapi.ItemsPage{History: "v1"}
+	hist := h.history
+	if hist == "" && !h.noHistory {
+		hist = "v1"
+	}
+	p := hubapi.ItemsPage{History: hist}
 	for _, it := range h.items {
 		if it.Seq > q.After {
 			p.Items = append(p.Items, it)
@@ -240,5 +246,63 @@ func TestRunFastReadsOnlyNewItems(t *testing.T) {
 	}
 	if got := itemLogs(*log); !slices.Equal(got, want) {
 		t.Fatalf("log: %v", got)
+	}
+}
+
+// When a cached session is rewritten shorter mid-day, RunFast rereads from seq 0, scans the rewritten lines
+// instead of skipping them behind the old larger FastSeen cursor, and resets FastSeen to the shorter line count.
+func TestRunFastRewriteShortenedResetsFastSeenAndReadsNewItems(t *testing.T) {
+	day := time.Date(2026, 11, 9, 9, 0, 0, 0, time.UTC)
+	now := day.Add(time.Hour)
+	const correction = "不是说过了吗，以后精装本别再和平装本混放。"
+	h := &itemsHub{sessions: []hubapi.Session{daySession("m1", day)}, items: []hubapi.Item{
+		{Seq: 1, At: day, Kind: hubapi.KindUser, Text: "把这批旧书按出版年份先排好放到二号书架上。"},
+		{Seq: 2, At: day.Add(time.Minute), Kind: hubapi.KindAgent, Text: "请问要先排精装本还是全部一起排？"},
+		{Seq: 3, At: day.Add(2 * time.Minute), Kind: hubapi.KindUser, Text: correction},
+		{Seq: 4, At: day.Add(3 * time.Minute), Kind: hubapi.KindAgent, Text: "好的，已经分开放了。"},
+		{Seq: 5, At: day.Add(4 * time.Minute), Kind: hubapi.KindUser, Text: "确认一下编号。"},
+	}, history: "v1"}
+	c, _ := withItemsHub(t, h)
+	c.Model = &stub.Model{}
+	c.Now = func() time.Time { return now }
+	const seenKey = "agents/m1/s1@2026-11-09"
+	seen := func() (int, int) {
+		overlay, _ := c.St.FastSeenOverlay()
+		return overlay[seenKey], c.St.S.FastSeen[seenKey]
+	}
+	if n, err := c.RunFast(context.Background()); err != nil || n != 1 {
+		t.Fatalf("first look: n=%d err=%v", n, err)
+	}
+	if ov, st := seen(); ov != 5 || st != 5 {
+		t.Fatalf("first look seen: overlay=%d state=%d, want 5/5", ov, st)
+	}
+
+	// Rewrite the session shorter (2 items < old FastSeen 5) with a new history.
+	now = now.Add(10 * time.Minute)
+	h.history = "v2"
+	h.items = []hubapi.Item{
+		{Seq: 1, At: day.Add(65 * time.Minute), Kind: hubapi.KindUser, Text: correction},
+		{Seq: 2, At: day.Add(66 * time.Minute), Kind: hubapi.KindAgent, Text: "明白，立刻按要求分放。"},
+	}
+	h.sessions[0].Updated = day.Add(66 * time.Minute)
+	if n, err := c.RunFast(context.Background()); err != nil || n != 1 {
+		t.Fatalf("rewritten look: n=%d err=%v", n, err)
+	}
+	if ov, st := seen(); ov != 2 || st != 2 {
+		t.Fatalf("rewritten seen not reset: overlay=%d state=%d, want 2/2", ov, st)
+	}
+
+	// A subsequent item at line 3 (still < old 5) must be scanned incrementally without being swallowed.
+	now = now.Add(10 * time.Minute)
+	h.items = append(h.items, hubapi.Item{Seq: 3, At: day.Add(75 * time.Minute), Kind: hubapi.KindUser, Text: correction})
+	h.sessions[0].Updated = day.Add(75 * time.Minute)
+	if n, err := c.RunFast(context.Background()); err != nil || n != 1 {
+		t.Fatalf("post-rewrite append: n=%d err=%v", n, err)
+	}
+	if ov, st := seen(); ov != 3 || st != 3 {
+		t.Fatalf("post-rewrite seen: overlay=%d state=%d, want 3/3", ov, st)
+	}
+	if !slices.Equal(h.asked, []string{"m1 0", "m1 5", "m1 0", "m1 2"}) {
+		t.Fatalf("items asked: %v", h.asked)
 	}
 }
