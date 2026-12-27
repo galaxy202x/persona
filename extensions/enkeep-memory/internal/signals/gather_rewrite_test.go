@@ -15,14 +15,20 @@ type rewriteHub struct {
 	items    []hubapi.Item
 	history  string
 	queries  []hubapi.ItemsQuery
+	onItems  func(session string) error
 }
 
 func (h *rewriteHub) Sessions(context.Context, time.Time) ([]hubapi.Session, error) {
 	return h.sessions, nil
 }
 
-func (h *rewriteHub) ItemsPaged(_ context.Context, _, _ string, q hubapi.ItemsQuery) (hubapi.ItemsPage, error) {
+func (h *rewriteHub) ItemsPaged(_ context.Context, _, session string, q hubapi.ItemsQuery) (hubapi.ItemsPage, error) {
 	h.queries = append(h.queries, q)
+	if h.onItems != nil {
+		if err := h.onItems(session); err != nil {
+			return hubapi.ItemsPage{}, err
+		}
+	}
 	var out []hubapi.Item
 	for _, it := range h.items {
 		if it.Seq > q.After {
@@ -132,4 +138,77 @@ func TestGatherRewriteShortenedResetsSignalsCursor(t *testing.T) {
 			t.Fatalf("shared day2 cursor = %+v, want {Seq:2 Day:2026-11-04}", got)
 		}
 	})
+}
+
+// If a signals gather is cancelled after reading a rewritten session (consuming maskSignals on the cache)
+// and before committing sd.Read, retrying gather must still receive Rewritten: true and reset sd.Read[ref].
+func TestGatherSignalsRetryAfterCancelledPassResetsCursor(t *testing.T) {
+	day1 := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
+	day2 := time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC)
+	const ref1 = "agents/m1/s1"
+
+	var initial []hubapi.Item
+	for i := 1; i <= 100; i++ {
+		initial = append(initial, hubapi.Item{Seq: i, At: day1, Kind: kUser, Text: "day1"})
+	}
+	updated2 := day2.Add(time.Hour)
+	h := &rewriteHub{
+		sessions: []hubapi.Session{
+			{Machine: "m1", ID: "s1", Started: day1, Updated: updated2},
+			{Machine: "m1", ID: "s2", Started: day2, Updated: updated2},
+		},
+		items:   initial,
+		history: "v1",
+	}
+	cache := sources.NewItemsCache()
+	if _, err := cache.Read(context.Background(), h, sources.ItemsRead{
+		By: sources.ReadDaily, Machine: "m1", Session: "s1", Updated: day1.Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Daily pass detects the rewrite on s1 first.
+	h.history = "v2"
+	h.items = []hubapi.Item{
+		{Seq: 1, At: day2, Kind: kUser, Text: "rewritten-retry"},
+		{Seq: 2, At: day2.Add(time.Minute), Kind: kAgent, Text: "ack"},
+	}
+	if _, err := cache.Read(context.Background(), h, sources.ItemsRead{
+		By: sources.ReadDaily, Machine: "m1", Session: "s1", Updated: updated2, After: 100, Cursor: "100|2026-11-03",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// First gather reads s1 from cache (clearing maskSignals) then gets cancelled while reading s2,
+	// so the caller discards its uncommitted side state and retries with the old cursor Seq: 100.
+	ctx1, cancel := context.WithCancel(context.Background())
+	h.onItems = func(session string) error {
+		if session == "s2" {
+			cancel()
+			return context.Canceled
+		}
+		return nil
+	}
+	abortedSD := &side{Read: map[string]Cursor{ref1: {Seq: 100, Day: "2026-11-03"}}}
+	if _, err := gather(ctx1, Options{Hub: h, Items: cache, Loc: time.UTC}, "2026-11-04", abortedSD); err == nil {
+		t.Fatalf("expected cancelled first gather to return error")
+	}
+	if got := abortedSD.Read[ref1]; got != (Cursor{Seq: 2, Day: "2026-11-04"}) {
+		t.Fatalf("expected s1 to be read and consume maskSignals before cancellation, got %+v", got)
+	}
+
+	// Retry gather with the pre-abort cursor Seq: 100.
+	h.onItems = nil
+	sd := &side{Read: map[string]Cursor{ref1: {Seq: 100, Day: "2026-11-03"}}}
+	g, err := gather(context.Background(), Options{Hub: h, Items: cache, Loc: time.UTC}, "2026-11-04", sd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := g.session(ref1)
+	if sess == nil || len(sess.Items) != 2 || sess.Items[0].Text != "rewritten-retry" {
+		t.Fatalf("retried gathered session = %+v", sess)
+	}
+	if got := sd.Read[ref1]; got != (Cursor{Seq: 2, Day: "2026-11-04"}) {
+		t.Fatalf("retried cursor = %+v, want {Seq:2 Day:2026-11-04}", got)
+	}
 }

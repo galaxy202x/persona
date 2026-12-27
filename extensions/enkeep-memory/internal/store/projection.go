@@ -430,6 +430,7 @@ func (s *Store) ReadProjection(now time.Time) *State {
 	s.S.ensureReadCacheLocked()
 	out := s.S.ReadProjection(now)
 	out.readOnlyProjection = true
+	out.fastSeenSaveSeq = s.saveSeq
 	if out.Graph != nil {
 		out.Graph.SealSnapshot()
 	}
@@ -437,6 +438,17 @@ func (s *Store) ReadProjection(now time.Time) *State {
 	if s.HasItemsSidecar() {
 		out.Items = map[string]*Item{}
 	}
+	return out
+}
+
+// ReadProjectionNoPublish returns a read-only projection without advancing publishedGen, tagged with
+// Store.saveSeq (used by RunFast when no published Live snapshot exists yet). Call with the store's lock held.
+func (s *Store) ReadProjectionNoPublish(now time.Time) *State {
+	if s == nil || s.S == nil {
+		return &State{Version: Version}
+	}
+	out := s.S.ReadProjection(now)
+	out.fastSeenSaveSeq = s.saveSeq
 	return out
 }
 

@@ -327,3 +327,73 @@ func TestRunFastRewriteShortenedResetsFastSeenAndReadsNewItems(t *testing.T) {
 		t.Fatalf("items asked: %v", h.asked)
 	}
 }
+
+// A concurrent RunFast reading a pre-Publish Live.Snapshot (still holding the old higher FastSeen) right
+// after Store.Save cleared fs.reset must still apply the synced downward reset via FastSeenSnapshot instead
+// of skipping post-rewrite messages behind the stale snapshot cursor.
+func TestRunFastBeforePublishStillSeesSyncedReset(t *testing.T) {
+	day := time.Date(2026, 11, 9, 9, 0, 0, 0, time.UTC)
+	now := day.Add(time.Hour)
+	const correction = "不是说过了吗，以后精装本别再和平装本混放。"
+	h := &itemsHub{sessions: []hubapi.Session{daySession("m1", day)}, items: []hubapi.Item{
+		{Seq: 1, At: day, Kind: hubapi.KindUser, Text: "把这批旧书按出版年份先排好放到二号书架上。"},
+		{Seq: 2, At: day.Add(time.Minute), Kind: hubapi.KindAgent, Text: "请问要先排精装本还是全部一起排？"},
+		{Seq: 3, At: day.Add(2 * time.Minute), Kind: hubapi.KindUser, Text: correction},
+		{Seq: 4, At: day.Add(3 * time.Minute), Kind: hubapi.KindAgent, Text: "好的，已经分开放了。"},
+		{Seq: 5, At: day.Add(4 * time.Minute), Kind: hubapi.KindUser, Text: "确认一下编号。"},
+	}, history: "v1"}
+	c, _ := withItemsHub(t, h)
+	c.Live = &Live{}
+	c.Model = &stub.Model{}
+	c.Now = func() time.Time { return now }
+	const seenKey = "agents/m1/s1@2026-11-09"
+
+	if n, err := c.RunFast(context.Background()); err != nil || n != 1 {
+		t.Fatalf("first look: n=%d err=%v", n, err)
+	}
+	c.St.Lock()
+	if err := c.St.Save(); err != nil {
+		c.St.Unlock()
+		t.Fatalf("initial save: %v", err)
+	}
+	c.Publish()
+	c.St.Unlock()
+	if snap := c.Live.Snapshot(); snap == nil || snap.State == nil || snap.State.FastSeen[seenKey] != 5 {
+		t.Fatalf("published snapshot fast_seen = %+v, want 5", snap)
+	}
+
+	// Rewrite shorter (2 < 5), let RunFast record the reset, then Save() WITHOUT calling Publish() yet.
+	now = now.Add(10 * time.Minute)
+	h.history = "v2"
+	h.items = []hubapi.Item{
+		{Seq: 1, At: day.Add(65 * time.Minute), Kind: hubapi.KindUser, Text: correction},
+		{Seq: 2, At: day.Add(66 * time.Minute), Kind: hubapi.KindAgent, Text: "明白，立刻按要求分放。"},
+	}
+	h.sessions[0].Updated = day.Add(66 * time.Minute)
+	if n, err := c.RunFast(context.Background()); err != nil || n != 1 {
+		t.Fatalf("rewritten look: n=%d err=%v", n, err)
+	}
+	c.St.Lock()
+	if err := c.St.Save(); err != nil {
+		c.St.Unlock()
+		t.Fatalf("reset save: %v", err)
+	}
+	c.St.Unlock()
+	if c.St.FastSeenResets()[seenKey] {
+		t.Fatalf("FastSeenResets should be cleared after Save")
+	}
+	if snap := c.Live.Snapshot(); snap == nil || snap.State.FastSeen[seenKey] != 5 {
+		t.Fatalf("pre-Publish Live.Snapshot must still hold old 5 to test the window")
+	}
+
+	// Append seq 3 (< old 5) while Live.Snapshot is still pre-Publish: RunFast must scan it, not skip it.
+	now = now.Add(10 * time.Minute)
+	h.items = append(h.items, hubapi.Item{Seq: 3, At: day.Add(75 * time.Minute), Kind: hubapi.KindUser, Text: correction})
+	h.sessions[0].Updated = day.Add(75 * time.Minute)
+	if n, err := c.RunFast(context.Background()); err != nil || n != 1 {
+		t.Fatalf("pre-publish post-rewrite look: n=%d err=%v, want n=1", n, err)
+	}
+	if ov, _ := c.St.FastSeenOverlay(); ov[seenKey] != 3 {
+		t.Fatalf("overlay fast_seen = %d, want 3", ov[seenKey])
+	}
+}

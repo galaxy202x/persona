@@ -2480,6 +2480,7 @@ func (s *Store) MigrateToSplit(o SplitMigrateOptions) (*SplitMigrateReport, erro
 		hasDone:        snap.hasDone,
 		stagedOff:      snap.stagedOff,
 		frozen:         s.publishedGen,
+		fastSeenGen:    snap.fastSeenGen,
 	}
 
 	abort := func(cause error) (*SplitMigrateReport, error) {
@@ -2726,7 +2727,7 @@ func (s *Store) MigrateToSplit(o SplitMigrateOptions) (*SplitMigrateReport, erro
 	s.lastSavedSeq = p.seq
 	s.stateSaveCount.Add(1)
 	s.truncateHistoryStageIfCovered(p.stagedOff)
-	s.markFastSeenSyncedAfterSaveLocked()
+	s.markFastSeenSyncedAfterSaveLocked(p.fastSeenGen, p.seq)
 	s.ensureClaimsWrittenMarkerLocked()
 	if snap.hasDone {
 		if err := s.saveDoneIndexIfLoaded(); err != nil {

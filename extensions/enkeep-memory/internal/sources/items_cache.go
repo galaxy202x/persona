@@ -134,7 +134,7 @@ func (c *ItemsCache) Read(ctx context.Context, hub hubapi.Hub, q ItemsRead) (Ite
 	}
 	rewritten := false
 	notifyRewritten := resetForSnap&readerBit(q.By) != 0 ||
-		(q.By != ReadFast && q.Cursor != "" && old != nil && old.staleCursors[q.Cursor])
+		(q.By != ReadFast && stale)
 	if old != nil && old.covers(qEff) {
 		if old.stands(qEff) {
 			if resetForSnap&readerBit(q.By) != 0 {
@@ -173,7 +173,14 @@ func (c *ItemsCache) Read(ctx context.Context, hub hubapi.Hub, q ItemsRead) (Ite
 		c.failed(key, err)
 		return ItemsView{Stats: stats}, err
 	}
-	if !rewritten && old != nil && old.history != "" && p.History != old.history {
+	historyChanged := old != nil && old.history != "" && p.History != old.history
+	// On an unrewritten session, q.After comes from a previously returned item's endSeq. When ItemsPaged
+	// requests hq.After < q.After without truncation, both the hub/node after_seq page and workFolder
+	// preserve every valid item/fold endSeq (tool_use/tool_result/thinking fold up to Fold.To), so
+	// pageMaxEndSeq(p.Items) < q.After (including an empty page) proves a shortened rewrite even with a
+	// cold cache (old == nil) or a runtime that omits History.
+	shortened := q.After > 0 && hq.After < q.After && !p.Truncated && pageMaxEndSeq(p.Items) < q.After
+	if !rewritten && (historyChanged || shortened) {
 		rewritten = true
 		notifyRewritten = true
 		qEff.After = 0
@@ -193,18 +200,24 @@ func (c *ItemsCache) Read(ctx context.Context, hub hubapi.Hub, q ItemsRead) (Ite
 	}
 	var staleCursors map[string]bool
 	var resetFor readerMask
+	keepRewrite := false
 	if rewritten {
 		staleCursors = mergeStaleCursors(old, q.Cursor)
 		resetFor = maskAll &^ readerBit(q.By)
-	} else if stale && old != nil {
-		staleCursors = old.staleCursors
-		resetFor = resetForSnap &^ readerBit(q.By)
+		keepRewrite = true
+	} else if old != nil && old.rewritten {
+		remainingReset := resetForSnap &^ readerBit(q.By)
+		if stale || (old.history == p.History && (remainingReset != 0 || len(old.staleCursors) > 0)) {
+			staleCursors = old.staleCursors
+			resetFor = remainingReset
+			keepRewrite = true
+		}
 	}
 	start := &cachedItems{
 		base:         hq.After,
 		top:          hq.After,
 		history:      p.History,
-		rewritten:    rewritten || stale,
+		rewritten:    keepRewrite,
 		staleCursors: staleCursors,
 		size:         cachedItemsBytes,
 	}
@@ -298,6 +311,14 @@ func endSeq(it hubapi.Item) int {
 		return max(it.Seq, it.Fold.To)
 	}
 	return it.Seq
+}
+
+func pageMaxEndSeq(items []hubapi.Item) int {
+	top := 0
+	for _, it := range items {
+		top = max(top, endSeq(it))
+	}
+	return top
 }
 
 // isStaleLocked reports whether q carries a cursor/after_seq from before e's transcript rewrite.
@@ -405,7 +426,7 @@ func (c *ItemsCache) put(key string, e *cachedItems) {
 // outdoes says whether keeping o in place of e would lose something: e has all of o's transcript and goes further, or
 // as far and is the daily pass's.
 func (e *cachedItems) outdoes(o *cachedItems) bool {
-	if e.history == "" || e.history != o.history || e.base > o.base || (e.truncated && !o.truncated) {
+	if e.history == "" || e.history != o.history || e.base > o.base || (e.truncated && !o.truncated) || (!e.rewritten && o.rewritten) {
 		return false
 	}
 	return e.top > o.top || (e.top == o.top && e.by == ReadDaily && o.by != ReadDaily)

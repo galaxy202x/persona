@@ -98,7 +98,7 @@ func (c *Curator) snapshotForFast() *store.State {
 		base = snap.State
 	} else if c.St != nil {
 		c.St.Lock()
-		base = cloneFastBaseStateLocked(c.St.S, c.now())
+		base = cloneFastBaseStateLocked(c.St, c.now())
 		c.St.Unlock()
 	}
 	if base == nil {
@@ -108,16 +108,16 @@ func (c *Curator) snapshotForFast() *store.State {
 	return eff
 }
 
-func cloneFastBaseStateLocked(s *store.State, now time.Time) *store.State {
-	if s == nil {
+func cloneFastBaseStateLocked(st *store.Store, now time.Time) *store.State {
+	if st == nil || st.S == nil {
 		return &store.State{Version: store.Version}
 	}
-	proj := s.ReadProjection(now)
+	proj := st.ReadProjectionNoPublish(now)
 	// When Live is nil (publishedGen==0), Contacts is not CoW-protected against later in-place mutations;
 	// shallow-clone the contact entries so staging readers stay 100% race-free.
-	if len(s.Contacts) > 0 {
-		cts := make(map[string]*entry.Contact, len(s.Contacts))
-		for k, ct := range s.Contacts {
+	if len(st.S.Contacts) > 0 {
+		cts := make(map[string]*entry.Contact, len(st.S.Contacts))
+		for k, ct := range st.S.Contacts {
 			if ct != nil {
 				cp := *ct
 				cp.Aliases = slices.Clone(ct.Aliases)
@@ -281,8 +281,7 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	if effectiveSeen == nil {
 		effectiveSeen = map[string]int{}
 	}
-	fsSeen, fsCue := c.St.FastSeenOverlay()
-	fsResets := c.St.FastSeenResets()
+	fsSeen, fsResets, fsCue := c.St.FastSeenSnapshot(base.FastSeenSaveSeq())
 	for k, v := range fsSeen {
 		if v > effectiveSeen[k] || fsResets[k] {
 			effectiveSeen[k] = v

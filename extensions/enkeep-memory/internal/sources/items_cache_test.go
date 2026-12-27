@@ -253,6 +253,125 @@ func TestItemsCacheRewriteWhenUncoveredRereadsFromZero(t *testing.T) {
 	}
 }
 
+// Cold-cache reads (e.g. after restart or LRU eviction) and runtimes that omit History still detect a
+// shortened transcript rewrite when hq.After < q.After returns an untruncated page whose max endSeq < q.After,
+// while normal sessions ending in folded work at q.After are never misclassified as rewritten.
+func TestItemsCacheShortenedRewriteColdCacheAndNoHistory(t *testing.T) {
+	t.Run("cold_cache_empty_page", func(t *testing.T) {
+		h := &versionedHub{hub: &hub{items: []hubapi.Item{
+			{Seq: 1, At: at(4, 9), Kind: hubapi.KindUser, Text: "short-1"},
+			{Seq: 2, At: at(4, 10), Kind: hubapi.KindAgent, Text: "short-2"},
+		}}, history: "v2"}
+		c := NewItemsCache()
+		v := readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(4, 10), After: 100, Cursor: "100|2026-11-03"})
+		if !v.Rewritten || v.Base != 0 || v.After != 0 || len(v.Items) != 2 || v.Items[0].Text != "short-1" {
+			t.Fatalf("cold cache shortened view: %+v", v)
+		}
+		if want := []hubapi.ItemsQuery{{Fold: true, After: 100 - LeadSeqs, Split: 100}, {Fold: true}}; !reflect.DeepEqual(h.queries, want) {
+			t.Fatalf("queries = %+v, want %+v", h.queries, want)
+		}
+	})
+
+	t.Run("no_history_runtime_shortened", func(t *testing.T) {
+		var initial []hubapi.Item
+		for i := 1; i <= 100; i++ {
+			initial = append(initial, hubapi.Item{Seq: i, At: at(3, 9), Kind: hubapi.KindUser, Text: "before"})
+		}
+		h := &versionedHub{hub: &hub{items: initial}, history: ""}
+		c := NewItemsCache()
+		readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(3, 10)})
+
+		h.items = []hubapi.Item{
+			{Seq: 1, At: at(4, 9), Kind: hubapi.KindUser, Text: "nohist-1"},
+			{Seq: 2, At: at(4, 10), Kind: hubapi.KindAgent, Text: "nohist-2"},
+		}
+		v := readCache(t, c, h, ItemsRead{By: ReadFast, Updated: at(4, 10), After: 100, Cursor: "100|2026-11-03"})
+		if !v.Rewritten || v.Base != 0 || v.After != 0 || len(v.Items) != 2 || v.Items[0].Text != "nohist-1" {
+			t.Fatalf("no-history shortened view: %+v", v)
+		}
+		if want := (hubapi.ItemsQuery{Fold: true}); len(h.queries) != 3 || h.queries[2] != want {
+			t.Fatalf("queries = %+v, want last %+v", h.queries, want)
+		}
+	})
+
+	t.Run("normal_folded_tail_at_cursor_not_rewritten", func(t *testing.T) {
+		rows := []hubapi.Item{
+			{Seq: 1, At: at(3, 8), Kind: hubapi.KindUser, Text: "start"},
+			{Seq: 99, At: at(3, 9), Kind: hubapi.KindToolUse, Tool: "Bash", Text: "run", Call: "a"},
+			{Seq: 100, At: at(3, 9), Kind: hubapi.KindToolResult, Tool: "Bash", Text: "ok", Call: "a"},
+		}
+		h := &versionedHub{hub: &hub{items: rows}, history: ""}
+		c := NewItemsCache()
+		v := readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(3, 10), After: 100, Cursor: "100|2026-11-03"})
+		if v.Rewritten || len(h.queries) != 1 || len(v.Items) != 0 {
+			t.Fatalf("normal folded tail: view=%+v queries=%+v, want non-rewritten single read", v, h.queries)
+		}
+	})
+}
+
+// A non-stale fallback rebuild (for example on a history-less runtime) must preserve unnotified readers'
+// resetFor bits and staleCursors from the replaced rewritten cache entry.
+func TestItemsCacheNonStaleFallbackPreservesUnnotifiedResetFor(t *testing.T) {
+	h := &versionedHub{hub: &hub{items: []hubapi.Item{
+		{Seq: 1, At: at(4, 9), Kind: hubapi.KindUser, Text: "rewritten-1"},
+		{Seq: 2, At: at(4, 10), Kind: hubapi.KindAgent, Text: "rewritten-2"},
+	}}, history: ""}
+	c := NewItemsCache()
+
+	// Fast path detects shortened rewrite first (cold cache, no history), leaving daily and signals unnotified.
+	fast1 := readCache(t, c, h, ItemsRead{By: ReadFast, Updated: at(4, 10), After: 100, Cursor: "100|2026-11-03"})
+	if !fast1.Rewritten || len(fast1.Items) != 2 {
+		t.Fatalf("fast1: %+v", fast1)
+	}
+	// A second non-stale fast read rebuilds the cache entry via the fallback path (history == "").
+	h.items = append(h.items, hubapi.Item{Seq: 3, At: at(4, 11), Kind: hubapi.KindUser, Text: "rewritten-3"})
+	fast2 := readCache(t, c, h, ItemsRead{By: ReadFast, Updated: at(4, 11), After: 2, Cursor: "2|2026-11-04"})
+	if fast2.Rewritten {
+		t.Fatalf("fast2 should not report rewritten: %+v", fast2)
+	}
+	// Daily and signals still carrying pre-rewrite cursors must still be notified of the rewrite.
+	daily := readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(4, 11), After: 100, Cursor: "100|2026-11-03"})
+	if !daily.Rewritten || daily.Base != 0 || daily.After != 0 || len(daily.Items) != 3 {
+		t.Fatalf("daily after non-stale fallback rebuild: %+v", daily)
+	}
+	sig := readCache(t, c, h, ItemsRead{By: ReadSignals, Updated: at(4, 11), After: 100 - LeadSeqs, Cursor: "sig:100|2026-11-03"})
+	if !sig.Rewritten || sig.Base != 0 || sig.After != 0 || len(sig.Items) != 3 {
+		t.Fatalf("signals after non-stale fallback rebuild: %+v", sig)
+	}
+}
+
+// If a ReadSignals read consumes its resetFor bit and the pass is later cancelled before committing sd.Read,
+// retrying with the old high cursor (q.After > e.top) still reports Rewritten: true.
+func TestItemsCacheSignalsRetryAfterCancelledReadReceivesRewritten(t *testing.T) {
+	var initial []hubapi.Item
+	for i := 1; i <= 100; i++ {
+		initial = append(initial, hubapi.Item{Seq: i, At: at(3, 9), Kind: hubapi.KindUser, Text: "before"})
+	}
+	h := &versionedHub{hub: &hub{items: initial}, history: "v1"}
+	c := NewItemsCache()
+	readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(3, 10)})
+
+	h.history = "v2"
+	h.items = []hubapi.Item{
+		{Seq: 1, At: at(4, 9), Kind: hubapi.KindUser, Text: "short-1"},
+		{Seq: 2, At: at(4, 10), Kind: hubapi.KindAgent, Text: "short-2"},
+	}
+	daily := readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(4, 10), After: 100, Cursor: "100|2026-11-03"})
+	if !daily.Rewritten {
+		t.Fatalf("daily rewrite: %+v", daily)
+	}
+	sigQ := ItemsRead{By: ReadSignals, Updated: at(4, 10), After: 100 - LeadSeqs, Cursor: "sig:100|2026-11-03"}
+	sig1 := readCache(t, c, h, sigQ)
+	if !sig1.Rewritten || sig1.Stats.Reads != 0 {
+		t.Fatalf("first signals read: %+v", sig1)
+	}
+	// Retry after a cancelled gather: maskSignals was already cleared, but q.After (40) > e.top (2).
+	sig2 := readCache(t, c, h, sigQ)
+	if !sig2.Rewritten || sig2.Base != 0 || sig2.After != 0 || len(sig2.Items) != 2 || sig2.Stats.Reads != 0 {
+		t.Fatalf("retry signals read: %+v", sig2)
+	}
+}
+
 // The signals after a daily pass take what it read, far enough before the cursor; with activity since, only that is
 // asked for.
 func TestItemsCacheSharedWithSignals(t *testing.T) {

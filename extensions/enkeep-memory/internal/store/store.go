@@ -527,6 +527,9 @@ type State struct {
 
 	// readOnlyProjection is set on immutable CoW snapshots returned by Store.ReadProjection.
 	readOnlyProjection bool
+	// fastSeenSaveSeq records Store.saveSeq when this snapshot was taken, so FastSeenSnapshot can tell
+	// whether a synced downward FastSeen reset is already reflected in this snapshot.
+	fastSeenSaveSeq uint64
 	// proposalsSlimmed is set on serving projections where proposals were cleared
 	// or stripped to lightweight display summaries without Change/Detail/Evidence/ApplyLog.
 	proposalsSlimmed bool
@@ -562,6 +565,14 @@ type State struct {
 // IsProjection reports whether s is an immutable CoW snapshot returned by Store.ReadProjection.
 func (s *State) IsProjection() bool {
 	return s != nil && s.readOnlyProjection
+}
+
+// FastSeenSaveSeq reports Store.saveSeq at the time this snapshot was taken (0 for untracked states).
+func (s *State) FastSeenSaveSeq() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.fastSeenSaveSeq
 }
 
 // ProposalsSlimmed reports whether s is a serving projection whose Proposals

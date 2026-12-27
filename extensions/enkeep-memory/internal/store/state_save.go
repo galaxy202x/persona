@@ -47,6 +47,7 @@ type SaveSnapshot struct {
 	detached       bool   // true when written after releasing Store.mu
 	stagedOff      int64  // history staging log bytes the snapshot covers
 	frozen         uint64 // published copy-on-write generation: entries at or below it are not changed in place
+	fastSeenGen    uint64 // fastSeenStore generation captured by syncFastSeenBeforeSaveLocked
 	kbProjects     []entry.KBProject
 	written        bool
 	committed      bool // true only when this snapshot actually wrote sidecars + state.json (not superseded)
@@ -88,7 +89,7 @@ func (s *Store) prepareSaveLocked(detach bool) (*SaveSnapshot, error) {
 			return nil, err
 		}
 	}
-	s.syncFastSeenBeforeSaveLocked()
+	fastSeenGen := s.syncFastSeenBeforeSaveLocked()
 	s.saveSeq++
 	var recSnapMarkSeq, recClearedSeq map[string]uint64
 	s.recMu.Lock()
@@ -120,6 +121,7 @@ func (s *Store) prepareSaveLocked(detach bool) (*SaveSnapshot, error) {
 		msLazy:         s.S.msLazy,
 		coldLazy:       s.S.coldLazy,
 		frozen:         s.publishedGen,
+		fastSeenGen:    fastSeenGen,
 		kbProjects:     kbProjects,
 	}
 	if p.dirtyBase == nil {
@@ -450,7 +452,7 @@ func (s *Store) writeSnapshotSaveMuLocked(p *SaveSnapshot) error {
 // unload for domains committed with zero refs, then the done index (strictly after state.json).
 // Call it with the store's lock held.
 func (s *Store) finishSaveLocked(p *SaveSnapshot) error {
-	s.markFastSeenSyncedAfterSaveLocked()
+	s.markFastSeenSyncedAfterSaveLocked(p.fastSeenGen, p.seq)
 	s.ensureClaimsWrittenMarkerLocked()
 	s.onLedgersSavedLocked(p)
 	if p.hasDone {
@@ -492,9 +494,9 @@ func (s *Store) detachedSaveSafeLocked() bool {
 	if dirtyDone {
 		return false
 	}
-	if fs := s.fastSeen; fs != nil {
+	if fs := s.getFastSeenStore(); fs != nil {
 		fs.mu.Lock()
-		pending := fs.dirtyPrimary || len(fs.unflushedCue) > 0 || len(fs.unappliedCue) > 0
+		pending := fs.dirtyPrimary || len(fs.reset) > 0 || len(fs.unflushedCue) > 0 || len(fs.unappliedCue) > 0
 		fs.mu.Unlock()
 		if pending {
 			return false
