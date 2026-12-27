@@ -781,6 +781,43 @@ describe("manager switching and rollover isolation", () => {
     expect(host.textContent).not.toContain("StaleMac");
   });
 
+  it("refetches a day cached while today after midnight rollover and caches the final result", async () => {
+    const dayCalls: string[] = [];
+    hub.respond = (path) => {
+      if (!path.startsWith("/usage/day?")) return undefined;
+      dayCalls.push(path);
+      const isFirst = dayCalls.length === 1;
+      const machineName = isFirst ? "MorningMac" : "FullDayMac";
+      const tokens = { cache_read: isFirst ? 100_000 : 900_000 };
+      return Promise.resolve({
+        usage: {
+          date: "2026-11-17",
+          total: tokens,
+          machines: [{ key: machineName, name: machineName, tokens }],
+          models: [],
+        },
+      });
+    };
+
+    const day = { date: "2026-11-17", cache_read: 900_000 };
+    // Viewed while today: caches a provisional (non-final) breakdown.
+    await show(<TokenDayPanel date="2026-11-17" day={day} today={true} />);
+    expect(dayCalls).toEqual(["/usage/day?date=2026-11-17"]);
+    expect(host.textContent).toContain("MorningMac");
+
+    // After midnight rollover, viewing the same date as a past day must refetch the final breakdown.
+    await show(<TokenDayPanel date="2026-11-17" day={day} today={false} />);
+    expect(dayCalls).toEqual(["/usage/day?date=2026-11-17", "/usage/day?date=2026-11-17"]);
+    expect(host.textContent).toContain("FullDayMac");
+    expect(host.textContent).not.toContain("MorningMac");
+
+    // Subsequent mounts for the same finished historical day hit the final cache without refetching.
+    await act(async () => root.render(null));
+    await show(<TokenDayPanel date="2026-11-17" day={day} today={false} />);
+    expect(dayCalls).toHaveLength(2);
+    expect(host.textContent).toContain("FullDayMac");
+  });
+
   it("refetches ProjectDetail on assistant switch, blocks stale responses, and closes TokenSection dialog", async () => {
     const pending = new Map<string, Deferred>();
     hub.respond = (path) => {

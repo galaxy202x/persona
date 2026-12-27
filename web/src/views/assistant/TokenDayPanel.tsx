@@ -21,9 +21,15 @@ const hourName = (h: number) => formatDate(Date.UTC(2024, 0, 1, h), { hour: "num
 const partTotal = (p: UsageDayPart) => dayTotal({ date: "", ...p.tokens });
 
 /** A day's computers and models, keyed per manager (`${manager}:${date}`), read when it is shown and kept for the
- *  page's life (a day past does not change; today is read again each time it is shown). A hub without them answers 404:
- *  the panel then asks no more for that manager while it is up. */
-const partsCache = new Map<string, UsageDayParts>();
+ *  page's life (only a finished past day is final; today's provisional snapshot is refreshed again, including after
+ *  midnight rollover). A hub without them answers 404: the panel then asks no more for that manager while it is up. */
+interface CachedDayParts {
+  parts: UsageDayParts;
+  /** True only when fetched after the day ended (`!today`); today's snapshot stays provisional until refreshed post-rollover. */
+  final: boolean;
+}
+
+const partsCache = new Map<string, CachedDayParts>();
 
 /** Tests: clear cached day breakdowns between cases. */
 export function resetDayPartsCache() {
@@ -37,7 +43,7 @@ function useDayParts(date: string, today: boolean): { has: boolean; parts: Usage
   const has = unsupportedManager !== manager;
   const [loaded, setLoaded] = useState<{ key: string; parts: UsageDayParts } | null>(() => {
     const kept = partsCache.get(cacheKey);
-    return kept ? { key: cacheKey, parts: kept } : null;
+    return kept ? { key: cacheKey, parts: kept.parts } : null;
   });
   const [failedKey, setFailedKey] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -46,13 +52,13 @@ function useDayParts(date: string, today: boolean): { has: boolean; parts: Usage
     let live = true;
     const controller = new AbortController();
     const kept = partsCache.get(cacheKey);
-    setLoaded(kept ? { key: cacheKey, parts: kept } : null);
+    setLoaded(kept ? { key: cacheKey, parts: kept.parts } : null);
     setFailedKey(null);
-    if (kept && !today) return;
+    if (kept && !today && kept.final) return;
     fetchUsageDay(date, controller.signal).then(
       (p) => {
         if (!live || controller.signal.aborted) return;
-        partsCache.set(cacheKey, p);
+        partsCache.set(cacheKey, { parts: p, final: !today });
         setLoaded({ key: cacheKey, parts: p });
       },
       (e) => {
@@ -66,7 +72,7 @@ function useDayParts(date: string, today: boolean): { has: boolean; parts: Usage
       controller.abort();
     };
   }, [has, manager, cacheKey, date, today, attempt]);
-  const parts = loaded?.key === cacheKey ? loaded.parts : (partsCache.get(cacheKey) ?? null);
+  const parts = loaded?.key === cacheKey ? loaded.parts : (partsCache.get(cacheKey)?.parts ?? null);
   return { has, parts: has ? parts : null, failed: has && failedKey === cacheKey, retry: () => setAttempt((n) => n + 1) };
 }
 

@@ -76,14 +76,24 @@ const TASK_LIST_PREVIEW = 10;
 // The header row and every OutcomeRow share this exact template so columns stay aligned.
 const DESKTOP_ROW_GRID = "grid grid-cols-[minmax(0,1.5fr)_minmax(0,1.2fr)_minmax(0,1fr)_72px_90px_14px] items-center gap-x-3";
 
-function useOutcomes(days: number, active: boolean, manager: string) {
-  const [data, setData] = useState<TaskOutcomesResponse | null>(null);
-  const [gaps, setGaps] = useState<CoverageGapsResponse | null>(null);
-  const [failed, setFailed] = useState(false);
+interface OutcomesState {
+  manager: string;
+  days: number;
+  data: TaskOutcomesResponse | null;
+  gaps: CoverageGapsResponse | null;
+  failed: boolean;
   // 404 from the list route means the hub lacks the feature or the switch is off server-side: hide the entry.
   // 403 is an authorization refusal and stays visible as an error (never treated as "off" or fake data).
-  const [unavailable, setUnavailable] = useState(false);
-  const [loading, setLoading] = useState(false);
+  unavailable: boolean;
+  loading: boolean;
+}
+
+function emptyOutcomes(manager: string, days: number, loading: boolean): OutcomesState {
+  return { manager, days, data: null, gaps: null, failed: false, unavailable: false, loading };
+}
+
+function useOutcomes(days: number, active: boolean, manager: string) {
+  const [state, setState] = useState<OutcomesState>(() => emptyOutcomes(manager, days, false));
   const [tick, setTick] = useState(0);
   // Monotonic request generation: a late response from an older window/assistant/retry must never fill the current view.
   const generation = useRef(0);
@@ -92,32 +102,42 @@ function useOutcomes(days: number, active: boolean, manager: string) {
     const gen = ++generation.current;
     const c = new AbortController();
     // A new window/assistant/retry starts from an empty view: stale tasks, metrics and gaps must not linger behind a failure.
-    setData(null);
-    setGaps(null);
-    setFailed(false);
-    setUnavailable(false);
-    setLoading(true);
+    setState(emptyOutcomes(manager, days, true));
     fetchTaskOutcomes({ days: days as 1 | 3 | 7, signal: c.signal }).then(
       (d) => {
         if (c.signal.aborted || gen !== generation.current) return;
-        setLoading(false);
-        if (d === null) setUnavailable(true);
-        else setData(d);
+        setState((s) => (s.manager === manager && s.days === days
+          ? { ...s, loading: false, unavailable: d === null, data: d }
+          : { manager, days, data: d, gaps: null, failed: false, unavailable: d === null, loading: false }));
       },
       (e) => {
         if (c.signal.aborted || gen !== generation.current || isAbort(e)) return;
-        setLoading(false);
-        setFailed(true);
+        setState((s) => (s.manager === manager && s.days === days
+          ? { ...s, loading: false, failed: true }
+          : { manager, days, data: null, gaps: null, failed: true, unavailable: false, loading: false }));
       },
     );
     fetchCoverageGaps({ days: days as 1 | 3 | 7, signal: c.signal }).then(
-      (g) => { if (!c.signal.aborted && gen === generation.current && g) setGaps(g); },
+      (g) => {
+        if (c.signal.aborted || gen !== generation.current || !g) return;
+        setState((s) => (s.manager === manager && s.days === days
+          ? { ...s, gaps: g }
+          : { manager, days, data: null, gaps: g, failed: false, unavailable: false, loading: true }));
+      },
       () => {}, // coverage is supplementary; its absence must not break the section
     );
     return () => c.abort();
   }, [days, active, manager, tick]);
   const retry = useCallback(() => setTick((n) => n + 1), []);
-  return { data, gaps, failed, unavailable, loading, retry };
+  const scoped = state.manager === manager && state.days === days ? state : emptyOutcomes(manager, days, active);
+  return {
+    data: scoped.data,
+    gaps: scoped.gaps,
+    failed: scoped.failed,
+    unavailable: scoped.unavailable,
+    loading: scoped.loading,
+    retry,
+  };
 }
 
 function pct(v: number | null | undefined): string {
@@ -488,20 +508,18 @@ export function TaskOutcomesSection({ range }: { range: number }) {
   const [nature, setNature] = useState<NatureFilter>("all");
   const [filter, setFilter] = useState<TaskFilter | "rework">("all");
   const [typeFilter, setTypeFilter] = useState<string>("all");
-  const [openId, setOpenId] = useState<string | null>(null);
-  const [openTitle, setOpenTitle] = useState<string | null>(null);
+  const [openDetail, setOpenDetail] = useState<{ id: string; title: string | null; manager: string; days: number } | null>(null);
+  const activeDetail = openDetail && openDetail.manager === manager && openDetail.days === days ? openDetail : null;
 
   const openTask = useCallback((task: OutcomeTask) => {
-    setOpenId(task.todoId);
-    setOpenTitle(task.title || null);
-  }, []);
+    setOpenDetail({ id: task.todoId, title: task.title || null, manager, days });
+  }, [manager, days]);
   const closeDetail = useCallback(() => {
-    setOpenId(null);
-    setOpenTitle(null);
+    setOpenDetail(null);
   }, []);
 
   // Switching window or assistant invalidates the open detail: its evidence belongs to the previous slice.
-  useEffect(() => { setOpenId(null); setOpenTitle(null); }, [days, manager]);
+  useEffect(() => { setOpenDetail(null); }, [days, manager]);
   useEffect(() => { if (!data) closeDetail(); }, [data, closeDetail]);
   const [project, setProject] = useState("");
   const [pending, setPending] = useState(false);
@@ -764,7 +782,7 @@ export function TaskOutcomesSection({ range }: { range: number }) {
           </DisclosureSection>
         </div>
       )}
-      <TaskDetailDialog taskId={openId} title={openTitle ?? undefined} days={days} cutoffAt={data?.cutoffAt} onClose={closeDetail} />
+      <TaskDetailDialog taskId={activeDetail?.id ?? null} title={activeDetail?.title ?? undefined} days={days} cutoffAt={data?.cutoffAt} onClose={closeDetail} />
     </section>
   );
 }
