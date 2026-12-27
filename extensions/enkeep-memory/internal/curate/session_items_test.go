@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/hubapi"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	srcs "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/sources"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stub"
 )
 
@@ -396,4 +397,137 @@ func TestRunFastBeforePublishStillSeesSyncedReset(t *testing.T) {
 	if ov, _ := c.St.FastSeenOverlay(); ov[seenKey] != 3 {
 		t.Fatalf("overlay fast_seen = %d, want 3", ov[seenKey])
 	}
+}
+
+// When a !hasObserve RunFast observes a downward cursor reset while live-delta.jsonl still has un-drained
+// events (e.g. an older LiveDeltaFastSeen raising the cursor to 5), it must append the FastSeenReset event
+// to live-delta.jsonl and fire liveDeltaChangeHook so a subsequent non-draining Store.Save()+Publish()
+// (which clears fs.reset) cannot let EffectiveState or DrainLiveDelta pull the cursor back to 5.
+// Conversely, when live-delta.jsonl has no pending events, !hasObserve must not touch live-delta.jsonl.
+func TestRunFastResetAppendsLiveDeltaWhenPendingSurvivesNonDrainingSave(t *testing.T) {
+	day := time.Date(2026, 11, 9, 9, 0, 0, 0, time.UTC)
+	const correction = "不是说过了吗，以后精装本别再和平装本混放。"
+	const seenKey = "agents/m1/s1@2026-11-09"
+
+	t.Run("pending_live_delta_preserves_reset_across_nondraining_save", func(t *testing.T) {
+		now := day.Add(time.Hour)
+		h := &itemsHub{sessions: []hubapi.Session{daySession("m1", day)}, items: []hubapi.Item{
+			{Seq: 1, At: day, Kind: hubapi.KindUser, Text: "把这批旧书按出版年份先排好放到二号书架上。"},
+			{Seq: 2, At: day.Add(time.Minute), Kind: hubapi.KindAgent, Text: "请问要先排精装本还是全部一起排？"},
+			{Seq: 3, At: day.Add(2 * time.Minute), Kind: hubapi.KindUser, Text: correction},
+			{Seq: 4, At: day.Add(3 * time.Minute), Kind: hubapi.KindAgent, Text: "好的，已经分开放了。"},
+			{Seq: 5, At: day.Add(4 * time.Minute), Kind: hubapi.KindUser, Text: "确认一下编号。"},
+		}, history: "v1"}
+		c, _ := withItemsHub(t, h)
+		c.Live = &Live{}
+		c.Model = &stub.Model{}
+		c.Now = func() time.Time { return now }
+		var hookCalls int
+		c.SetLiveDeltaHooks(func() { hookCalls++ }, nil, nil)
+
+		if n, err := c.RunFast(context.Background()); err != nil || n != 1 {
+			t.Fatalf("first look: n=%d err=%v", n, err)
+		}
+		if _, _, err := c.St.LiveDelta().Append(store.LiveDeltaEvent{
+			Kind:     store.LiveDeltaFastSeen,
+			At:       now.UTC().Format(time.RFC3339),
+			Day:      "2026-11-09",
+			RunID:    "fast-prev",
+			FastSeen: map[string]int{seenKey: 5},
+		}); err != nil {
+			t.Fatalf("append ev1: %v", err)
+		}
+		c.St.Lock()
+		c.Publish()
+		c.St.Unlock()
+		hookCallsBefore := hookCalls
+
+		// Rewrite shorter (5 -> 2) with !hasObserve (stub.Model emits 0 observations).
+		now = now.Add(10 * time.Minute)
+		h.history = "v2"
+		h.items = []hubapi.Item{
+			{Seq: 1, At: day.Add(65 * time.Minute), Kind: hubapi.KindUser, Text: correction},
+			{Seq: 2, At: day.Add(66 * time.Minute), Kind: hubapi.KindAgent, Text: "明白，立刻按要求分放。"},
+		}
+		h.sessions[0].Updated = day.Add(66 * time.Minute)
+		if n, err := c.RunFast(context.Background()); err != nil || n != 1 {
+			t.Fatalf("rewritten look: n=%d err=%v", n, err)
+		}
+		if hookCalls <= hookCallsBefore {
+			t.Fatalf("liveDeltaChangeHook calls = %d, want > %d after appending reset event", hookCalls, hookCallsBefore)
+		}
+		pending, _ := c.St.LiveDelta().PendingUpTo()
+		if len(pending) != 2 || pending[1].Kind != store.LiveDeltaFastSeen || pending[1].FastSeen[seenKey] != 2 || !slices.Equal(pending[1].FastSeenReset, []string{seenKey}) {
+			t.Fatalf("pending live-delta after !hasObserve reset = %+v", pending)
+		}
+
+		// Non-draining Save() + Publish() syncs fast-seen.json (2) into state.json and clears fs.reset,
+		// leaving ev1(5) + ev2(2, reset) still un-drained in live-delta.jsonl.
+		c.St.Lock()
+		if err := c.St.Save(); err != nil {
+			c.St.Unlock()
+			t.Fatalf("non-draining save: %v", err)
+		}
+		c.Publish()
+		c.St.Unlock()
+		if c.St.FastSeenResets()[seenKey] {
+			t.Fatalf("FastSeenResets[%s] should be cleared after Save", seenKey)
+		}
+
+		eff, _, _ := c.EffectiveState(c.Live.Snapshot().State)
+		if eff == nil {
+			t.Fatalf("EffectiveState returned nil")
+		}
+		if eff.FastSeen[seenKey] != 2 {
+			t.Fatalf("EffectiveState FastSeen[%s] = %d, want 2", seenKey, eff.FastSeen[seenKey])
+		}
+
+		committed, err := c.TryDrainLiveDelta()
+		if err != nil || !committed {
+			t.Fatalf("TryDrainLiveDelta: committed=%v err=%v", committed, err)
+		}
+		c.St.Lock()
+		gotFinal := c.St.S.FastSeen[seenKey]
+		c.St.Unlock()
+		if gotFinal != 2 {
+			t.Fatalf("post-drain state FastSeen[%s] = %d, want 2", seenKey, gotFinal)
+		}
+		if c.St.LiveDelta().HasPending() {
+			t.Fatalf("expected live-delta.jsonl to be empty after drain")
+		}
+	})
+
+	t.Run("empty_live_delta_not_touched_on_non_observe_reset", func(t *testing.T) {
+		now := day.Add(time.Hour)
+		h := &itemsHub{sessions: []hubapi.Session{daySession("m1", day)}, items: []hubapi.Item{
+			{Seq: 1, At: day, Kind: hubapi.KindUser, Text: "把这批旧书按出版年份先排好放到二号书架上。"},
+			{Seq: 2, At: day.Add(time.Minute), Kind: hubapi.KindAgent, Text: "请问要先排精装本还是全部一起排？"},
+			{Seq: 3, At: day.Add(2 * time.Minute), Kind: hubapi.KindUser, Text: correction},
+			{Seq: 4, At: day.Add(3 * time.Minute), Kind: hubapi.KindAgent, Text: "好的，已经分开放了。"},
+			{Seq: 5, At: day.Add(4 * time.Minute), Kind: hubapi.KindUser, Text: "确认一下编号。"},
+		}, history: "v1"}
+		c, _ := withItemsHub(t, h)
+		c.Live = &Live{}
+		c.Model = &stub.Model{}
+		c.Now = func() time.Time { return now }
+		var hookCalls int
+		c.SetLiveDeltaHooks(func() { hookCalls++ }, nil, nil)
+
+		if n, err := c.RunFast(context.Background()); err != nil || n != 1 {
+			t.Fatalf("first look: n=%d err=%v", n, err)
+		}
+		now = now.Add(10 * time.Minute)
+		h.history = "v2"
+		h.items = []hubapi.Item{
+			{Seq: 1, At: day.Add(65 * time.Minute), Kind: hubapi.KindUser, Text: correction},
+			{Seq: 2, At: day.Add(66 * time.Minute), Kind: hubapi.KindAgent, Text: "明白，立刻按要求分放。"},
+		}
+		h.sessions[0].Updated = day.Add(66 * time.Minute)
+		if n, err := c.RunFast(context.Background()); err != nil || n != 1 {
+			t.Fatalf("rewritten look: n=%d err=%v", n, err)
+		}
+		if c.St.LiveDelta().HasPending() || hookCalls != 0 {
+			t.Fatalf("expected empty live-delta and 0 hook calls, got pending=%v hooks=%d", c.St.LiveDelta().HasPending(), hookCalls)
+		}
+	})
 }

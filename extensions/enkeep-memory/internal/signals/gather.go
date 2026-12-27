@@ -176,6 +176,7 @@ func gather(ctx context.Context, o Options, day string, sd *side) (*gathered, er
 			q := sources.ItemsRead{By: sources.ReadSignals, Machine: s.Machine, Session: s.ID, Updated: s.Updated}
 			if c, ok := sd.Read[ref]; ok && c.Day < day {
 				q.After = max(0, c.Seq-contextSeqs) // read on from the last day, with some words before for context
+				q.CursorSeq = c.Seq
 				q.Cursor = fmt.Sprintf("sig:%d|%s", c.Seq, c.Day)
 			}
 			v, err := o.Items.Read(ctx, o.Hub, q)

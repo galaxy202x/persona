@@ -596,11 +596,38 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	}
 
 	// Pure cursor / cue-stat updates (0 substantive LiveDeltaFastObserve entries) NEVER touch
-	// live-delta.jsonl, liveDeltaChangeHook() (invalidateMemoryCaches), state.json, Publish, or Reclaim.
-	// Cursors are atomically persisted to the lightweight fast-seen.json sidecar and synced on the next
-	// substantive write or daily pass.
+	// live-delta.jsonl, liveDeltaChangeHook() (invalidateMemoryCaches), state.json, Publish, or Reclaim,
+	// EXCEPT when a downward cursor reset occurs while live-delta.jsonl already has pending events:
+	// appending only the reset event after older pending LiveDeltaFastSeen records ensures a subsequent
+	// non-draining Save()+Publish() (which clears fs.reset) cannot let old un-drained LiveDeltaFastSeen
+	// replay pull the cursor back up. Cursors are still persisted to fast-seen.json and never trigger
+	// tryDrainFastRun on this path.
 	stopped := ctx.Err() != nil
 	if !hasObserve {
+		if len(resetKeys) > 0 {
+			if ld := c.St.LiveDelta(); ld != nil && ld.HasPending() {
+				resetSeen := make(map[string]int, len(resetKeys))
+				for _, k := range resetKeys {
+					resetSeen[k] = seenUpdates[k]
+				}
+				ev := store.LiveDeltaEvent{
+					Kind:          store.LiveDeltaFastSeen,
+					At:            nowRFC,
+					Day:           day,
+					RunID:         run.ID,
+					FastSeen:      resetSeen,
+					FastSeenReset: resetKeys,
+				}
+				if _, inserted, err := ld.Append(ev); err != nil {
+					c.fastMu.Unlock()
+					return n, err
+				} else if inserted {
+					if fn := c.liveDeltaChangeHook(); fn != nil {
+						fn()
+					}
+				}
+			}
+		}
 		if len(seenUpdates) > 0 || len(resetKeys) > 0 || cueHits > 0 || staleFastSeen {
 			var cueDelta *store.FastCueDelta
 			if cueHits > 0 {

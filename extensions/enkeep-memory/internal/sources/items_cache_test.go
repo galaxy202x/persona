@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -372,6 +373,187 @@ func TestItemsCacheSignalsRetryAfterCancelledReadReceivesRewritten(t *testing.T)
 	}
 }
 
+// Cold-cache ReadSignals calls pass CursorSeq (committed seq before subtracting LeadSeqs) so shortened
+// rewrites are detected both above and at/below LeadSeqs, avoiding redundant After:0 fetches when After==0,
+// while normal folded tails ending at CursorSeq are not misclassified.
+func TestItemsCacheReadSignalsColdCacheShortenedRewrite(t *testing.T) {
+	t.Run("c_seq_100_shortened_to_2", func(t *testing.T) {
+		h := &versionedHub{hub: &hub{items: []hubapi.Item{
+			{Seq: 1, At: at(4, 9), Kind: hubapi.KindUser, Text: "sig-short-1"},
+			{Seq: 2, At: at(4, 10), Kind: hubapi.KindAgent, Text: "sig-short-2"},
+		}}, history: "v2"}
+		c := NewItemsCache()
+		v := readCache(t, c, h, ItemsRead{
+			By: ReadSignals, Updated: at(4, 10), After: 100 - LeadSeqs, CursorSeq: 100, Cursor: "sig:100|2026-11-03",
+		})
+		if !v.Rewritten || v.Base != 0 || v.After != 0 || len(v.Items) != 2 || v.Items[0].Text != "sig-short-1" {
+			t.Fatalf("cold ReadSignals c.Seq=100 shortened view: %+v", v)
+		}
+		if want := []hubapi.ItemsQuery{{Fold: true, After: 100 - LeadSeqs}, {Fold: true}}; !reflect.DeepEqual(h.queries, want) {
+			t.Fatalf("queries = %+v, want %+v", h.queries, want)
+		}
+	})
+
+	t.Run("c_seq_50_le_lead_shortened_to_2_no_redundant_refetch", func(t *testing.T) {
+		h := &versionedHub{hub: &hub{items: []hubapi.Item{
+			{Seq: 1, At: at(4, 9), Kind: hubapi.KindUser, Text: "sig-short50-1"},
+			{Seq: 2, At: at(4, 10), Kind: hubapi.KindAgent, Text: "sig-short50-2"},
+		}}, history: "v2"}
+		c := NewItemsCache()
+		v := readCache(t, c, h, ItemsRead{
+			By: ReadSignals, Updated: at(4, 10), After: 0, CursorSeq: 50, Cursor: "sig:50|2026-11-03",
+		})
+		if !v.Rewritten || v.Base != 0 || v.After != 0 || len(v.Items) != 2 || v.Items[0].Text != "sig-short50-1" {
+			t.Fatalf("cold ReadSignals c.Seq=50 shortened view: %+v", v)
+		}
+		if want := []hubapi.ItemsQuery{{Fold: true}}; !reflect.DeepEqual(h.queries, want) {
+			t.Fatalf("queries = %+v, want single zero-after read %+v", h.queries, want)
+		}
+	})
+
+	t.Run("normal_folded_tail_at_cursor_100_not_rewritten", func(t *testing.T) {
+		rows := []hubapi.Item{
+			{Seq: 1, At: at(3, 8), Kind: hubapi.KindUser, Text: "start"},
+			{Seq: 99, At: at(3, 9), Kind: hubapi.KindToolUse, Tool: "Bash", Text: "run", Call: "a"},
+			{Seq: 100, At: at(3, 9), Kind: hubapi.KindToolResult, Tool: "Bash", Text: "ok", Call: "a"},
+		}
+		h := &versionedHub{hub: &hub{items: rows}, history: "v1"}
+		c := NewItemsCache()
+		v := readCache(t, c, h, ItemsRead{
+			By: ReadSignals, Updated: at(3, 10), After: 100 - LeadSeqs, CursorSeq: 100, Cursor: "sig:100|2026-11-03",
+		})
+		if v.Rewritten || len(h.queries) != 1 || len(v.Items) != 1 || endSeq(v.Items[0]) != 100 {
+			t.Fatalf("normal ReadSignals folded tail: view=%+v queries=%+v, want non-rewritten single read", v, h.queries)
+		}
+	})
+}
+
+// Consuming maskSignals records ReadSignals' pre-rewrite Cursor in staleCursors so a retry after cancellation
+// still receives Rewritten: true even when the rewritten transcript length >= q.After, when q.After == 0
+// (c.Seq <= LeadSeqs), or after subsequent items grow past the old c.Seq.
+func TestItemsCacheSignalsRetryRecordsStaleCursorAcrossLengths(t *testing.T) {
+	makeItems := func(n int, day int, text string) []hubapi.Item {
+		out := make([]hubapi.Item, 0, n)
+		for i := 1; i <= n; i++ {
+			out = append(out, hubapi.Item{Seq: i, At: at(day, 9), Kind: hubapi.KindUser, Text: text})
+		}
+		return out
+	}
+
+	t.Run("seq_100_rewritten_to_50_ge_after_40", func(t *testing.T) {
+		h := &versionedHub{hub: &hub{items: makeItems(100, 3, "before")}, history: "v1"}
+		c := NewItemsCache()
+		readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(3, 10)})
+
+		h.history = "v2"
+		h.items = makeItems(50, 4, "rewritten-50")
+		daily := readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(4, 10), After: 100, Cursor: "100|2026-11-03"})
+		if !daily.Rewritten || len(daily.Items) != 50 {
+			t.Fatalf("daily rewrite: %+v", daily)
+		}
+		sigQ := ItemsRead{By: ReadSignals, Updated: at(4, 10), After: 100 - LeadSeqs, CursorSeq: 100, Cursor: "sig:100|2026-11-03"}
+		sig1 := readCache(t, c, h, sigQ)
+		if !sig1.Rewritten || sig1.Stats.Reads != 0 || len(sig1.Items) != 50 {
+			t.Fatalf("first signals read: %+v", sig1)
+		}
+		// Retry while top (50) >= q.After (40): staleCursors keeps Rewritten: true.
+		sig2 := readCache(t, c, h, sigQ)
+		if !sig2.Rewritten || sig2.Base != 0 || sig2.After != 0 || sig2.Stats.Reads != 0 || len(sig2.Items) != 50 {
+			t.Fatalf("retry signals read (top=50 >= after=40): %+v", sig2)
+		}
+		// Even after v2 grows past old c.Seq=100, retrying with the recorded pre-rewrite Cursor still gets Rewritten.
+		h.items = makeItems(110, 4, "rewritten-110")
+		readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(4, 11), After: 50, Cursor: "50|2026-11-04"})
+		sigQ.Updated = at(4, 11)
+		sig3 := readCache(t, c, h, sigQ)
+		if !sig3.Rewritten || sig3.Base != 0 || sig3.After != 0 || sig3.Stats.Reads != 0 || len(sig3.Items) != 110 {
+			t.Fatalf("retry signals read after growth past 100: %+v", sig3)
+		}
+	})
+
+	t.Run("seq_50_rewritten_to_20_after_zero", func(t *testing.T) {
+		h := &versionedHub{hub: &hub{items: makeItems(50, 3, "before")}, history: "v1"}
+		c := NewItemsCache()
+		readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(3, 10)})
+
+		h.history = "v2"
+		h.items = makeItems(20, 4, "rewritten-20")
+		daily := readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(4, 10), After: 50, Cursor: "50|2026-11-03"})
+		if !daily.Rewritten || len(daily.Items) != 20 {
+			t.Fatalf("daily rewrite: %+v", daily)
+		}
+		sigQ := ItemsRead{By: ReadSignals, Updated: at(4, 10), After: 0, CursorSeq: 50, Cursor: "sig:50|2026-11-03"}
+		sig1 := readCache(t, c, h, sigQ)
+		if !sig1.Rewritten || sig1.Stats.Reads != 0 || len(sig1.Items) != 20 {
+			t.Fatalf("first signals read: %+v", sig1)
+		}
+		sig2 := readCache(t, c, h, sigQ)
+		if !sig2.Rewritten || sig2.Base != 0 || sig2.After != 0 || sig2.Stats.Reads != 0 || len(sig2.Items) != 20 {
+			t.Fatalf("retry signals read (after=0): %+v", sig2)
+		}
+	})
+}
+
+// When a concurrent reader snapshots resetFor before another reader consumes maskFast (and clearReset records
+// a pre-rewrite cursor), writing the replacing entry with a larger top on the same rewritten history must
+// intersect resetFor and merge cur.staleCursors rather than resurrecting maskFast or dropping staleCursors.
+func TestItemsCachePutReplaceIntersectsResetForAndMergesStaleCursors(t *testing.T) {
+	initial := []hubapi.Item{
+		{Seq: 1, At: at(3, 9), Kind: hubapi.KindUser, Text: "before-1"},
+		{Seq: 2, At: at(3, 10), Kind: hubapi.KindAgent, Text: "before-2"},
+	}
+	h := &versionedHub{hub: &hub{items: initial}, history: "v1"}
+	c := NewItemsCache()
+	readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(3, 10)})
+
+	h.history = "v2"
+	rewrittenTwo := []hubapi.Item{
+		{Seq: 1, At: at(4, 9), Kind: hubapi.KindUser, Text: "v2-1"},
+		{Seq: 2, At: at(4, 10), Kind: hubapi.KindAgent, Text: "v2-2"},
+	}
+	h.items = slices.Clone(rewrittenTwo)
+	if daily := readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(4, 10), After: 2, Cursor: "2|2026-11-03"}); !daily.Rewritten {
+		t.Fatalf("daily rewrite: %+v", daily)
+	}
+
+	// Daily advances v2 to top=3 (> old CursorSeq=2); after its hub page is built (with snapshotted resetFor
+	// containing maskFast and maskSignals), fast consumes maskFast and signals consumes maskSignals + records
+	// its pre-rewrite cursor on cur.
+	rewrittenThree := append(slices.Clone(rewrittenTwo), hubapi.Item{Seq: 3, At: at(4, 11), Kind: hubapi.KindUser, Text: "v2-3"})
+	h.items = rewrittenThree
+	h.during = func() {
+		h.mu.Lock()
+		h.items = slices.Clone(rewrittenTwo)
+		h.mu.Unlock()
+		fast := readCache(t, c, h, ItemsRead{By: ReadFast, Updated: at(4, 10), After: 2, Cursor: "2|2026-11-03"})
+		if !fast.Rewritten || len(fast.Items) != 2 {
+			t.Errorf("concurrent fast rewrite read: %+v", fast)
+		}
+		sig := readCache(t, c, h, ItemsRead{By: ReadSignals, Updated: at(4, 10), After: 0, CursorSeq: 2, Cursor: "sig:2|2026-11-03"})
+		if !sig.Rewritten || sig.Stats.Reads != 0 || len(sig.Items) != 2 {
+			t.Errorf("concurrent signals rewrite read: %+v", sig)
+		}
+		h.mu.Lock()
+		h.items = rewrittenThree
+		h.mu.Unlock()
+	}
+	advanced := readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(4, 11), After: 2, Cursor: "2|2026-11-04"})
+	if advanced.Rewritten || len(advanced.Items) != 3 {
+		t.Fatalf("advanced daily read: %+v", advanced)
+	}
+
+	// maskFast must NOT be resurrected by the larger-top replacement put.
+	fastAfter := readCache(t, c, h, ItemsRead{By: ReadFast, Updated: at(4, 11), After: 2, Cursor: "2|2026-11-04"})
+	if fastAfter.Rewritten || fastAfter.Base != 0 || fastAfter.After != 2 || len(fastAfter.Items) != 3 {
+		t.Fatalf("fast after replacement put must not see resurrected Rewritten: %+v", fastAfter)
+	}
+	// Stale cursor recorded by concurrent clearReset must survive into the replacing entry even though top (3) > CursorSeq (2).
+	sigRetry := readCache(t, c, h, ItemsRead{By: ReadSignals, Updated: at(4, 11), After: 0, CursorSeq: 2, Cursor: "sig:2|2026-11-03"})
+	if !sigRetry.Rewritten || sigRetry.Base != 0 || sigRetry.After != 0 || sigRetry.Stats.Reads != 0 || len(sigRetry.Items) != 3 {
+		t.Fatalf("signals retry after replacement put must keep stale cursor: %+v", sigRetry)
+	}
+}
+
 // The signals after a daily pass take what it read, far enough before the cursor; with activity since, only that is
 // asked for.
 func TestItemsCacheSharedWithSignals(t *testing.T) {
@@ -491,9 +673,9 @@ func TestItemsCachePutKeepsWhatHasMore(t *testing.T) {
 			c := NewItemsCache()
 			cur, e := tc.cur, tc.e
 			cur.size, e.size = 300, 500
-			c.put("m1/s1", &cur)
+			c.put("m1/s1", &cur, false)
 			used := cur.used
-			c.put("m1/s1", &e)
+			c.put("m1/s1", &e, false)
 			want := &e
 			if tc.keep {
 				want = &cur
@@ -513,7 +695,7 @@ func TestItemsCacheCountsEmptySessions(t *testing.T) {
 		_, err := c.Read(context.Background(), h, ItemsRead{By: ReadFast, Machine: "m1", Session: id})
 		return err
 	}
-	c.put("m1/big", &cachedItems{size: maxItemsCacheBytes - cachedItemsBytes})
+	c.put("m1/big", &cachedItems{size: maxItemsCacheBytes - cachedItemsBytes}, false)
 	for range 2 { // read again, it counts once
 		if err := read("s1"); err != nil {
 			t.Fatal(err)

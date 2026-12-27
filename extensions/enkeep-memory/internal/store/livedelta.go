@@ -285,6 +285,8 @@ func LiveDeltaEventID(ev LiveDeltaEvent) string {
 			writePart(fmt.Sprintf("%s=%d", k, ev.FastSeen[k]))
 		}
 		if len(ev.FastSeenReset) > 0 {
+			writePart(ev.RunID)
+			writePart(ev.At)
 			resets := slices.Clone(ev.FastSeenReset)
 			sort.Strings(resets)
 			for _, k := range resets {
@@ -540,6 +542,11 @@ func (l *LiveDeltaLog) Gen() uint64 {
 		return 0
 	}
 	return snap.Gen
+}
+
+// HasPending reports whether live-delta.jsonl currently holds any un-truncated events. Lock-free.
+func (l *LiveDeltaLog) HasPending() bool {
+	return !l.Snapshot().Empty()
 }
 
 // PendingUpTo returns an immutable copy of pending events and the highest sequence number included.

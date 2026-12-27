@@ -73,12 +73,20 @@ func (t ItemsStats) Log(logf func(format string, args ...any), by ItemsReader, d
 
 // ItemsRead asks for a session's folded items after a seq.
 type ItemsRead struct {
-	By      ItemsReader
-	Machine string
-	Session string
-	Updated time.Time // the session's last activity, as listed
-	After   int
-	Cursor  string // the committed cursor the read goes on from
+	By        ItemsReader
+	Machine   string
+	Session   string
+	Updated   time.Time // the session's last activity, as listed
+	After     int
+	CursorSeq int    // committed cursor seq; falls back to After when <= 0
+	Cursor    string // the committed cursor the read goes on from
+}
+
+func (q ItemsRead) cursorSeq() int {
+	if q.CursorSeq > 0 {
+		return q.CursorSeq
+	}
+	return q.After
 }
 
 // ItemsView is a session's folded items. Items is the caller's to change (not the folds in it); Fresh is not.
@@ -115,7 +123,7 @@ type cachedItems struct {
 	updated      time.Time
 	cursor       string
 	rewritten    bool            // true when created by a transcript rewrite (base == 0)
-	staleCursors map[string]bool // committed cursors from pre-rewrite transcripts; immutable after put
+	staleCursors map[string]bool // committed cursors from pre-rewrite transcripts; guarded by ItemsCache.mu once stored
 	resetFor     readerMask      // readers not yet notified of this rewrite; guarded by ItemsCache.mu
 	size         int
 	used         uint64 // guarded by ItemsCache.mu
@@ -127,7 +135,7 @@ type cachedItems struct {
 func (c *ItemsCache) Read(ctx context.Context, hub hubapi.Hub, q ItemsRead) (ItemsView, error) {
 	var stats ItemsStats
 	key := q.Machine + "/" + q.Session
-	old, stale, resetForSnap := c.get(key, q)
+	old, stale, resetForSnap, staleCursorsSnap := c.get(key, q)
 	qEff := q
 	if stale {
 		qEff.After = 0
@@ -137,8 +145,12 @@ func (c *ItemsCache) Read(ctx context.Context, hub hubapi.Hub, q ItemsRead) (Ite
 		(q.By != ReadFast && stale)
 	if old != nil && old.covers(qEff) {
 		if old.stands(qEff) {
-			if resetForSnap&readerBit(q.By) != 0 {
-				c.clearReset(key, old, q.By)
+			if resetForSnap&readerBit(q.By) != 0 || (q.By != ReadFast && stale && q.Cursor != "" && !staleCursorsSnap[q.Cursor]) {
+				staleCursor := ""
+				if q.By != ReadFast {
+					staleCursor = q.Cursor
+				}
+				c.clearReset(key, old, q.By, staleCursor)
 			}
 			return old.view(qEff, nil, notifyRewritten, stats), nil
 		}
@@ -150,8 +162,12 @@ func (c *ItemsCache) Read(ctx context.Context, hub hubapi.Hub, q ItemsRead) (Ite
 			}
 			if p.History == old.history {
 				next := old.grown(qEff, p)
+				next.staleCursors = staleCursorsSnap
+				if q.By != ReadFast && notifyRewritten {
+					next.staleCursors = addStaleCursor(next.staleCursors, q.Cursor)
+				}
 				next.resetFor = resetForSnap &^ readerBit(q.By)
-				c.put(key, next)
+				c.put(key, next, false)
 				return next.view(qEff, p.Items, notifyRewritten, stats), nil
 			}
 			rewritten = true
@@ -174,12 +190,13 @@ func (c *ItemsCache) Read(ctx context.Context, hub hubapi.Hub, q ItemsRead) (Ite
 		return ItemsView{Stats: stats}, err
 	}
 	historyChanged := old != nil && old.history != "" && p.History != old.history
-	// On an unrewritten session, q.After comes from a previously returned item's endSeq. When ItemsPaged
-	// requests hq.After < q.After without truncation, both the hub/node after_seq page and workFolder
-	// preserve every valid item/fold endSeq (tool_use/tool_result/thinking fold up to Fold.To), so
-	// pageMaxEndSeq(p.Items) < q.After (including an empty page) proves a shortened rewrite even with a
-	// cold cache (old == nil) or a runtime that omits History.
-	shortened := q.After > 0 && hq.After < q.After && !p.Truncated && pageMaxEndSeq(p.Items) < q.After
+	// On an unrewritten session, cursorSeq comes from a previously returned item's endSeq. When the
+	// request starts strictly before cursorSeq (hq.After < cursorSeq) without truncation, both the hub/node
+	// after_seq page and workFolder preserve every valid item/fold endSeq (tool_use/tool_result/thinking fold
+	// up to Fold.To), so pageMaxEndSeq(p.Items) < cursorSeq (including an empty page) proves a shortened
+	// rewrite even with a cold cache (old == nil), ReadSignals context lead, or a runtime that omits History.
+	cursorSeq := q.cursorSeq()
+	shortened := !stale && cursorSeq > 0 && hq.After < cursorSeq && !p.Truncated && pageMaxEndSeq(p.Items) < cursorSeq
 	if !rewritten && (historyChanged || shortened) {
 		rewritten = true
 		notifyRewritten = true
@@ -202,31 +219,38 @@ func (c *ItemsCache) Read(ctx context.Context, hub hubapi.Hub, q ItemsRead) (Ite
 	var resetFor readerMask
 	keepRewrite := false
 	if rewritten {
-		staleCursors = mergeStaleCursors(old, q.Cursor)
+		oldCursor := ""
+		if old != nil {
+			oldCursor = old.cursor
+		}
+		staleCursors = mergeStaleCursors(staleCursorsSnap, oldCursor, q.Cursor)
 		resetFor = maskAll &^ readerBit(q.By)
 		keepRewrite = true
 	} else if old != nil && old.rewritten {
 		remainingReset := resetForSnap &^ readerBit(q.By)
-		if stale || (old.history == p.History && (remainingReset != 0 || len(old.staleCursors) > 0)) {
-			staleCursors = old.staleCursors
+		if q.By != ReadFast && notifyRewritten {
+			staleCursorsSnap = addStaleCursor(staleCursorsSnap, q.Cursor)
+		}
+		if stale || (old.history == p.History && (remainingReset != 0 || len(staleCursorsSnap) > 0)) {
+			staleCursors = staleCursorsSnap
 			resetFor = remainingReset
 			keepRewrite = true
 		}
 	}
 	start := &cachedItems{
-		base:         hq.After,
-		top:          hq.After,
-		history:      p.History,
-		rewritten:    keepRewrite,
-		staleCursors: staleCursors,
-		size:         cachedItemsBytes,
+		base:      hq.After,
+		top:       hq.After,
+		history:   p.History,
+		rewritten: keepRewrite,
+		size:      cachedItemsBytes,
 	}
 	if hq.Split > 0 {
 		start.seams = []int{hq.Split}
 	}
 	e := start.grown(qEff, p)
+	e.staleCursors = staleCursors
 	e.resetFor = resetFor
-	c.put(key, e)
+	c.put(key, e, rewritten)
 	return e.view(qEff, p.Items, notifyRewritten, stats), nil
 }
 
@@ -268,7 +292,7 @@ func (e *cachedItems) stands(q ItemsRead) bool {
 func (e *cachedItems) grown(q ItemsRead, p hubapi.ItemsPage) *cachedItems {
 	next := &cachedItems{base: e.base, top: e.top, items: slices.Concat(e.items, p.Items), seams: e.seams,
 		truncated: p.Truncated, history: e.history, by: q.By, updated: q.Updated, cursor: q.Cursor,
-		rewritten: e.rewritten, staleCursors: e.staleCursors, size: e.size}
+		rewritten: e.rewritten, size: e.size}
 	if len(e.items) > 0 && len(p.Items) > 0 {
 		next.seams = append(slices.Clone(e.seams), e.top)
 	}
@@ -333,33 +357,42 @@ func (e *cachedItems) isStaleLocked(q ItemsRead) bool {
 	if e.resetFor&readerBit(q.By) != 0 {
 		return true
 	}
-	return q.After > 0 && e.base == 0 && !e.truncated && q.After > e.top
+	cursorSeq := q.cursorSeq()
+	return cursorSeq > 0 && e.base == 0 && !e.truncated && cursorSeq > e.top
 }
 
-func mergeStaleCursors(old *cachedItems, cursor string) map[string]bool {
-	var out map[string]bool
-	if old != nil && len(old.staleCursors) > 0 {
-		out = maps.Clone(old.staleCursors)
+func addStaleCursor(m map[string]bool, cursor string) map[string]bool {
+	if cursor == "" {
+		return m
 	}
-	add := func(c string) {
-		if c == "" {
-			return
-		}
-		if out == nil {
-			out = map[string]bool{}
-		}
-		out[c] = true
+	if m == nil {
+		m = map[string]bool{}
 	}
-	if old != nil {
-		add(old.cursor)
+	m[cursor] = true
+	return m
+}
+
+func mergeCursorMaps(dst, src map[string]bool) map[string]bool {
+	if len(src) == 0 {
+		return dst
 	}
-	add(cursor)
+	if dst == nil {
+		dst = make(map[string]bool, len(src))
+	}
+	maps.Copy(dst, src)
+	return dst
+}
+
+func mergeStaleCursors(base map[string]bool, oldCursor, cursor string) map[string]bool {
+	out := maps.Clone(base)
+	out = addStaleCursor(out, oldCursor)
+	out = addStaleCursor(out, cursor)
 	return out
 }
 
-func (c *ItemsCache) get(key string, q ItemsRead) (*cachedItems, bool, readerMask) {
+func (c *ItemsCache) get(key string, q ItemsRead) (*cachedItems, bool, readerMask, map[string]bool) {
 	if c == nil {
-		return nil, false, 0
+		return nil, false, 0, nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -367,12 +400,12 @@ func (c *ItemsCache) get(key string, q ItemsRead) (*cachedItems, bool, readerMas
 	if e != nil {
 		c.tick++
 		e.used = c.tick
-		return e, e.isStaleLocked(q), e.resetFor
+		return e, e.isStaleLocked(q), e.resetFor, maps.Clone(e.staleCursors)
 	}
-	return nil, false, 0
+	return nil, false, 0, nil
 }
 
-func (c *ItemsCache) clearReset(key string, old *cachedItems, by ItemsReader) {
+func (c *ItemsCache) clearReset(key string, old *cachedItems, by ItemsReader, staleCursor string) {
 	if c == nil || old == nil {
 		return
 	}
@@ -380,6 +413,9 @@ func (c *ItemsCache) clearReset(key string, old *cachedItems, by ItemsReader) {
 	defer c.mu.Unlock()
 	if cur := c.sessions[key]; cur == old {
 		cur.resetFor &^= readerBit(by)
+		if staleCursor != "" {
+			cur.staleCursors = addStaleCursor(cur.staleCursors, staleCursor)
+		}
 	}
 }
 
@@ -395,14 +431,22 @@ func (c *ItemsCache) dropIf(key string, old *cachedItems) {
 }
 
 // put keeps e, unless a read that ended meanwhile left more of the same transcript, or as much for the signals to share.
-func (c *ItemsCache) put(key string, e *cachedItems) {
+func (c *ItemsCache) put(key string, e *cachedItems, freshRewrite bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if cur := c.sessions[key]; cur != nil && cur.outdoes(e) {
+	cur := c.sessions[key]
+	if cur != nil && cur.outdoes(e) {
 		c.tick++
 		cur.used = c.tick
-		cur.resetFor &= e.resetFor
+		if cur.rewritten && e.rewritten {
+			cur.resetFor &= e.resetFor
+			cur.staleCursors = mergeCursorMaps(cur.staleCursors, e.staleCursors)
+		}
 		return
+	}
+	if cur != nil && cur.rewritten && e.rewritten && cur.history == e.history && (!freshRewrite || cur.history != "") {
+		e.resetFor &= cur.resetFor
+		e.staleCursors = mergeCursorMaps(e.staleCursors, cur.staleCursors)
 	}
 	c.drop(key)
 	if e.size > maxItemsCacheBytes {
