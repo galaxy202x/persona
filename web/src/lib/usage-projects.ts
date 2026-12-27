@@ -129,9 +129,9 @@ export function projectTotal(t?: ProjectTokens): number {
 }
 
 /** Today's, the last 3 days' and the last 7 days' projects; null from an older hub (the section is not shown). */
-export async function fetchUsageProjects(): Promise<UsageProjects | null> {
+export async function fetchUsageProjects(signal?: AbortSignal): Promise<UsageProjects | null> {
   try {
-    const res = await api<{ usage: UsageProjects }>("/usage/projects");
+    const res = await (signal ? api<{ usage: UsageProjects }>("/usage/projects", { signal }) : api<{ usage: UsageProjects }>("/usage/projects"));
     return res.usage?.ranges?.length ? res.usage : null;
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) return null; // a hub before the route
@@ -140,8 +140,9 @@ export async function fetchUsageProjects(): Promise<UsageProjects | null> {
 }
 
 /** One project's breakdown for the same ranges. */
-export async function fetchUsageProjectDetail(key: string): Promise<UsageProjectDetail> {
-  const res = await api<{ usage: UsageProjectDetail }>(`/usage/projects/detail?key=${encodeURIComponent(key)}`);
+export async function fetchUsageProjectDetail(key: string, signal?: AbortSignal): Promise<UsageProjectDetail> {
+  const path = `/usage/projects/detail?key=${encodeURIComponent(key)}`;
+  const res = await (signal ? api<{ usage: UsageProjectDetail }>(path, { signal }) : api<{ usage: UsageProjectDetail }>(path));
   return res.usage;
 }
 

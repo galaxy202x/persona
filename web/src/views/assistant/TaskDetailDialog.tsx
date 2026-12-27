@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { t } from "../../i18n";
 import { isAbort } from "../../lib/api";
+import { useShownManager } from "../../lib/manager-choice";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { useMedia } from "../../lib/viewport";
 import { SHEET_QUERY } from "../../ui/overlay";
@@ -355,6 +356,7 @@ export function TaskDetailBody({ todoId, showPath = true, days, cutoffAt, onReso
   cutoffAt?: string | null;
   onResolvedTitle?: (title: string) => void;
 }) {
+  const manager = useShownManager();
   const [detail, setDetail] = useState<TaskDetailResponse | null>(null);
   const [failed, setFailed] = useState(false);
   const [tick, setTick] = useState(0);
@@ -364,9 +366,9 @@ export function TaskDetailBody({ todoId, showPath = true, days, cutoffAt, onReso
     setDetail(null);
     fetchTaskOutcomeDetail(todoId, { days: days as 1 | 3 | 7, cutoffAt: cutoffAt ?? undefined, signal: c.signal })
       .then((d) => { if (!c.signal.aborted) setDetail(d); })
-      .catch((e) => { if (!isAbort(e)) setFailed(true); });
+      .catch((e) => { if (!c.signal.aborted && !isAbort(e)) setFailed(true); });
     return () => c.abort();
-  }, [todoId, days, cutoffAt, tick]);
+  }, [todoId, days, cutoffAt, manager, tick]);
   // The backend detail title is the authoritative fallback when the list title is absent.
   useEffect(() => {
     const title = detail?.task?.title;

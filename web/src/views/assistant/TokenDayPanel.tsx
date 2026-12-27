@@ -6,7 +6,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { formatDate, formatNumber, t } from "../../i18n";
 import { modelLabel } from "../../lib/session-models";
-import { ApiError } from "../../lib/api";
+import { ApiError, isAbort } from "../../lib/api";
+import { useShownManager } from "../../lib/manager-choice";
 import { formatTokens, hitRate, USAGE_COLOR, type UsageKind } from "../../lib/tokens";
 import { dayTotal, fetchUsageDay, type UsageDay, type UsageDayPart, type UsageDayParts, type UsageHours } from "../../lib/usage-history";
 import { MODEL_COLORS } from "../../lib/usage-projects";
@@ -19,38 +20,54 @@ const utc = (date: string) => new Date(`${date}T00:00:00Z`);
 const hourName = (h: number) => formatDate(Date.UTC(2024, 0, 1, h), { hour: "numeric", timeZone: "UTC" });
 const partTotal = (p: UsageDayPart) => dayTotal({ date: "", ...p.tokens });
 
-/** A day's computers and models, read when it is shown and kept for the page's life (a day past does not change; today
- *  is read again each time it is shown). A hub without them answers 404: the panel then asks no more while it is up. */
+/** A day's computers and models, keyed per manager (`${manager}:${date}`), read when it is shown and kept for the
+ *  page's life (a day past does not change; today is read again each time it is shown). A hub without them answers 404:
+ *  the panel then asks no more for that manager while it is up. */
 const partsCache = new Map<string, UsageDayParts>();
 
+/** Tests: clear cached day breakdowns between cases. */
+export function resetDayPartsCache() {
+  partsCache.clear();
+}
+
 function useDayParts(date: string, today: boolean): { has: boolean; parts: UsageDayParts | null; failed: boolean; retry: () => void } {
-  const [has, setHas] = useState(true);
-  const [parts, setParts] = useState<UsageDayParts | null>(() => partsCache.get(date) ?? null);
-  const [failed, setFailed] = useState(false);
+  const manager = useShownManager();
+  const cacheKey = `${manager}:${date}`;
+  const [unsupportedManager, setUnsupportedManager] = useState<string | null>(null);
+  const has = unsupportedManager !== manager;
+  const [loaded, setLoaded] = useState<{ key: string; parts: UsageDayParts } | null>(() => {
+    const kept = partsCache.get(cacheKey);
+    return kept ? { key: cacheKey, parts: kept } : null;
+  });
+  const [failedKey, setFailedKey] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!has) return;
     let live = true;
-    const kept = partsCache.get(date);
-    setParts(kept ?? null);
-    setFailed(false);
+    const controller = new AbortController();
+    const kept = partsCache.get(cacheKey);
+    setLoaded(kept ? { key: cacheKey, parts: kept } : null);
+    setFailedKey(null);
     if (kept && !today) return;
-    fetchUsageDay(date).then(
+    fetchUsageDay(date, controller.signal).then(
       (p) => {
-        partsCache.set(date, p);
-        if (live) setParts(p);
+        if (!live || controller.signal.aborted) return;
+        partsCache.set(cacheKey, p);
+        setLoaded({ key: cacheKey, parts: p });
       },
       (e) => {
-        if (!live) return;
-        if (e instanceof ApiError && e.status === 404) setHas(false);
-        else setFailed(true);
+        if (!live || controller.signal.aborted || isAbort(e)) return;
+        if (e instanceof ApiError && e.status === 404) setUnsupportedManager(manager);
+        else setFailedKey(cacheKey);
       },
     );
     return () => {
       live = false;
+      controller.abort();
     };
-  }, [has, date, today, attempt]);
-  return { has, parts: has ? parts : null, failed: has && failed, retry: () => setAttempt((n) => n + 1) };
+  }, [has, manager, cacheKey, date, today, attempt]);
+  const parts = loaded?.key === cacheKey ? loaded.parts : (partsCache.get(cacheKey) ?? null);
+  return { has, parts: has ? parts : null, failed: has && failedKey === cacheKey, retry: () => setAttempt((n) => n + 1) };
 }
 
 /** A pie's slices: the four largest, then the rest as one ("Other"). */

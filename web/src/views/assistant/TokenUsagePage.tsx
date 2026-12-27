@@ -3,10 +3,12 @@
 // tokens over it and the picked day in depth beside it (today's total is the summary card's above). Then one breakdown
 // card with one range picker (TokenProjects.tsx UsageBreakdown, #29410): by project, model, computer and agent, with the
 // range's tokens by kind and its days by the hour beside them; a picked project opens in a dialog over the page. Read
-// when it opens and when the tab comes back to the front, never on a timer. Its own styles are token-usage.css; its
-// strings are the calendar's namespace.
-import { useCallback, useEffect, useState } from "react";
+// when it opens, when the tab comes back to the front, when the selected assistant changes, and when the local calendar
+// day rolls over. Its own styles are token-usage.css; its strings are the calendar's namespace.
+import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
+import { isAbort } from "../../lib/api";
+import { useShownManager } from "../../lib/manager-choice";
 import { dayTotal, fetchUsageDays, fetchUsageHours, type UsageDays, type UsageHours } from "../../lib/usage-history";
 import { fetchUsageProjects, type UsageProject, type UsageProjects } from "../../lib/usage-projects";
 import { Icon } from "../../ui/icons";
@@ -20,41 +22,110 @@ import "./token-usage.css";
 
 /** What the page reads: a year of days (as many weeks as the page shows), and the last 7 days by the hour. */
 const YEAR = 53 * 7;
-/** The days, the hours and the projects (null from a hub without them), read when the page opens and when the tab
- *  comes back to the front. */
+/** Upper bound between local-day rollover checks so wake-from-sleep jumps still refresh without intraday network polling. */
+const MAX_ROLLOVER_CHECK_MS = 60 * 60 * 1000;
+
+function localDateKey(now = new Date()): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function msUntilNextLocalDay(now = new Date()): number {
+  const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 1, 0);
+  return Math.max(1_000, Math.min(next.getTime() - now.getTime(), MAX_ROLLOVER_CHECK_MS));
+}
+
+/** The days, the hours and the projects (null from a hub without them), read when the page opens, when the tab
+ *  comes back to the front, when the shown assistant changes, and on local calendar day rollover. */
 function useUsage(): { days: UsageDays | null; hours: UsageHours | null; projects: UsageProjects | null; failed: boolean; retry: () => void } {
-  const [days, setDays] = useState<UsageDays | null>(null);
-  const [hours, setHours] = useState<UsageHours | null>(null);
-  const [projects, setProjects] = useState<UsageProjects | null>(null);
-  const [failed, setFailed] = useState(false);
+  const manager = useShownManager();
+  const [state, setState] = useState<{
+    manager: string;
+    days: UsageDays | null;
+    hours: UsageHours | null;
+    projects: UsageProjects | null;
+    failed: boolean;
+  }>({ manager, days: null, hours: null, projects: null, failed: false });
   const [attempt, setAttempt] = useState(0);
+  const generation = useRef(0);
   useEffect(() => {
     let live = true;
+    let activeController: AbortController | null = null;
+    let currentDay = localDateKey();
+    let rolloverTimer: ReturnType<typeof setTimeout> | undefined;
+    setState((s) => (s.manager === manager ? s : { manager, days: null, hours: null, projects: null, failed: false }));
     const read = () => {
-      fetchUsageDays(YEAR).then(
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+      const req = ++generation.current;
+      currentDay = localDateKey();
+      fetchUsageDays(YEAR, controller.signal).then(
         (d) => {
-          if (!live) return;
-          setDays(d);
-          setFailed(false);
+          if (!live || controller.signal.aborted || req !== generation.current) return;
+          setState((s) => (s.manager === manager ? { ...s, days: d, failed: false } : { manager, days: d, hours: null, projects: null, failed: false }));
         },
-        () => live && setFailed(true), // keeps what was there
+        (e) => {
+          if (!live || controller.signal.aborted || req !== generation.current || isAbort(e)) return;
+          setState((s) => (s.manager === manager ? { ...s, failed: true } : { manager, days: null, hours: null, projects: null, failed: true })); // keeps what was there for this manager
+        },
       );
-      fetchUsageHours(7).then((h) => live && setHours(h), () => {});
-      fetchUsageProjects().then((p) => live && setProjects(p), () => {});
+      fetchUsageHours(7, controller.signal).then(
+        (h) => {
+          if (!live || controller.signal.aborted || req !== generation.current) return;
+          setState((s) => (s.manager === manager ? { ...s, hours: h } : { manager, days: null, hours: h, projects: null, failed: false }));
+        },
+        () => {},
+      );
+      fetchUsageProjects(controller.signal).then(
+        (p) => {
+          if (!live || controller.signal.aborted || req !== generation.current) return;
+          setState((s) => (s.manager === manager ? { ...s, projects: p } : { manager, days: null, hours: null, projects: p, failed: false }));
+        },
+        () => {},
+      );
+    };
+    const scheduleRolloverCheck = () => {
+      if (rolloverTimer !== undefined) clearTimeout(rolloverTimer);
+      rolloverTimer = setTimeout(() => {
+        if (!live) return;
+        if (localDateKey() !== currentDay) read();
+        scheduleRolloverCheck();
+      }, msUntilNextLocalDay());
+    };
+    const onFocus = () => {
+      if (!live) return;
+      if (localDateKey() !== currentDay) {
+        read();
+        scheduleRolloverCheck();
+      }
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        read();
+        scheduleRolloverCheck();
+      }
     };
     read();
-    const onVisible = () => document.visibilityState === "visible" && read();
+    scheduleRolloverCheck();
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onFocus);
     return () => {
       live = false;
+      activeController?.abort();
+      if (rolloverTimer !== undefined) clearTimeout(rolloverTimer);
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onFocus);
     };
-  }, [attempt]);
+  }, [manager, attempt]);
   const retry = useCallback(() => {
-    setFailed(false);
+    setState((s) => (s.manager === manager ? { ...s, failed: false } : { manager, days: null, hours: null, projects: null, failed: false }));
     setAttempt((n) => n + 1);
-  }, []);
-  return { days, hours, projects, failed, retry };
+  }, [manager]);
+  const scoped = state.manager === manager ? state : { days: null, hours: null, projects: null, failed: false };
+  return { days: scoped.days, hours: scoped.hours, projects: scoped.projects, failed: scoped.failed, retry };
 }
 
 /** Each day before anything was used: said inside its card, where the squares go. */

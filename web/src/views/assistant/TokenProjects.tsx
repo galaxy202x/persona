@@ -9,6 +9,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatDate, formatNumber, t } from "../../i18n";
 import { agentName } from "../../lib/agent-kind";
+import { isAbort } from "../../lib/api";
+import { useShownManager } from "../../lib/manager-choice";
 import { formatTokens, hitRate, USAGE_COLOR, type UsageKind } from "../../lib/tokens";
 import {
   fetchUsageProjectDetail,
@@ -753,35 +755,51 @@ function useLauncherNames(): Record<string, string> {
 }
 
 export function ProjectDetail({ project, range, onRange }: { project: UsageProject; range: number; onRange: (i: number) => void }) {
-  const [detail, setDetail] = useState<UsageProjectDetail | null>(null);
-  const [failed, setFailed] = useState(false);
+  const manager = useShownManager();
+  const scope = `${manager}:${project.key}`;
+  const [loaded, setLoaded] = useState<{ scope: string; detail: UsageProjectDetail } | null>(null);
+  const [failedScope, setFailedScope] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const generation = useRef(0);
   const phone = useMedia(SHEET_QUERY);
   const launcherNames = useLauncherNames();
   useEffect(() => {
     let live = true;
-    const read = () =>
-      fetchUsageProjectDetail(project.key).then(
+    let activeController: AbortController | null = null;
+    setLoaded((cur) => (cur?.scope === scope ? cur : null));
+    setFailedScope((cur) => (cur === scope ? cur : null));
+    const read = () => {
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+      const req = ++generation.current;
+      fetchUsageProjectDetail(project.key, controller.signal).then(
         (d) => {
-          if (!live) return;
-          setDetail(d);
-          setFailed(false);
+          if (!live || controller.signal.aborted || req !== generation.current) return;
+          setLoaded({ scope, detail: d });
+          setFailedScope(null);
         },
-        () => live && setFailed(true),
+        (e) => {
+          if (!live || controller.signal.aborted || req !== generation.current || isAbort(e)) return;
+          setFailedScope(scope);
+        },
       );
+    };
     read();
     const onVisible = () => document.visibilityState === "visible" && read();
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       live = false;
+      activeController?.abort();
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [project.key, attempt]);
+  }, [project.key, manager, scope, attempt]);
   const retry = () => {
-    setFailed(false);
+    setFailedScope(null);
     setAttempt((n) => n + 1);
   };
-  if (!detail) return failed ? <UsageFailed onRetry={retry} /> : <Loading />;
+  const detail = loaded?.scope === scope ? loaded.detail : null;
+  if (!detail) return failedScope === scope ? <UsageFailed onRetry={retry} /> : <Loading />;
   const b = detail.ranges[range] ?? detail.ranges[detail.ranges.length - 1];
   const p = detail.project;
   const all = Math.max(1, projectTotal(b.total));
@@ -932,14 +950,21 @@ export function ProjectDialog({ data, project, range, onRange, onPick }: {
   onRange: (i: number) => void;
   onPick: (p: UsageProject | null) => void;
 }) {
+  const manager = useShownManager();
   const r = data.ranges[range] ?? data.ranges[data.ranges.length - 1];
   const order = useMemo(() => {
     const g = projectGroups(r);
     return [...g.development, ...g.other, ...g.unknown];
   }, [r]);
-  // what it showed while open: the dialog keeps drawing it as it leaves
+  // what it showed while open: the dialog keeps drawing it as it leaves, but never across assistant switches
+  const prevManager = useRef(manager);
   const kept = useRef(project);
-  if (project) kept.current = project;
+  if (prevManager.current !== manager) {
+    prevManager.current = manager;
+    kept.current = project;
+  } else if (project) {
+    kept.current = project;
+  }
   const shown = project ?? kept.current;
   const at = shown ? order.findIndex((p) => p.key === shown.key) : -1;
   const prev = at > 0 ? order[at - 1] : undefined;
@@ -959,7 +984,7 @@ export function ProjectDialog({ data, project, range, onRange, onPick }: {
   );
   return (
     <Dialog open={!!project} onClose={() => onPick(null)} title={title} width={760} closeOnBack>
-      {shown && <ProjectDetail key={shown.key} project={shown} range={range} onRange={onRange} />}
+      {shown && <ProjectDetail key={`${manager}:${shown.key}`} project={shown} range={range} onRange={onRange} />}
     </Dialog>
   );
 }

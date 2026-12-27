@@ -8,9 +8,10 @@
 // weekday named when the rows have room, the last 7 and 30 days' tokens over them, a day's tokens over the square under
 // the pointer, and the picked day (a click, the arrow keys; the last day until one is) in depth beside them
 // (TokenDayPanel.tsx).
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatDate, t } from "../../i18n";
 import { tRich } from "../../i18n/rich";
+import { useShownManager } from "../../lib/manager-choice";
 import { navigate } from "../../lib/router";
 import { formatTokens } from "../../lib/tokens";
 import { calendarLayout, dayTotal, fetchUsageDays, lastDays, weeksThatFit, type UsageDay, type UsageDays, type UsageHours } from "../../lib/usage-history";
@@ -62,22 +63,40 @@ export function pageCell(width: number, gap = GAP): number {
   return Math.max(PAGE_CELL.min, Math.min(PAGE_CELL.max, Math.floor((width + gap) / YEAR_WEEKS) - gap));
 }
 
-/** The days, read on mount and when the tab comes back to the front. */
+/** The days, read on mount, when the shown assistant changes, and when the tab comes back to the front. */
 export function useUsageDays(enabled = true): UsageDays | null {
-  const [data, setData] = useState<UsageDays | null>(null);
+  const manager = useShownManager();
+  const [loaded, setLoaded] = useState<{ manager: string; data: UsageDays } | null>(null);
+  const generation = useRef(0);
   useEffect(() => {
     if (!enabled) return;
     let live = true;
-    const read = () => fetchUsageDays(READ_DAYS).then((u) => live && setData(u), () => {}); // an older hub: no card
+    let activeController: AbortController | null = null;
+    setLoaded((cur) => (cur?.manager === manager ? cur : null));
+    const read = () => {
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+      const req = ++generation.current;
+      fetchUsageDays(READ_DAYS, controller.signal).then(
+        (u) => {
+          if (live && !controller.signal.aborted && req === generation.current) {
+            setLoaded({ manager, data: u });
+          }
+        },
+        () => {}, // an older hub: no card
+      );
+    };
     read();
     const onVisible = () => document.visibilityState === "visible" && read();
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       live = false;
+      activeController?.abort();
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [enabled]);
-  return data;
+  }, [enabled, manager]);
+  return loaded?.manager === manager ? loaded.data : null;
 }
 
 /** page: the Resources page's calendar (its squares sized to the card, the totals over them and the picked day's panel

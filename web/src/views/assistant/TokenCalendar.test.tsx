@@ -28,6 +28,7 @@ vi.mock("../../lib/api", async (orig) => {
   };
 });
 
+import { chooseManager, resetManagerChoice } from "../../lib/manager-choice";
 import TokenCalendar from "./TokenCalendar";
 
 let root: Root;
@@ -61,6 +62,7 @@ afterEach(async () => {
   act(() => root.unmount());
   host.remove();
   globalThis.ResizeObserver = origResizeObserver;
+  resetManagerChoice();
   await initI18n("zh-Hans");
 });
 
@@ -92,6 +94,14 @@ describe("TokenCalendar", () => {
     Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
     await act(async () => document.dispatchEvent(new Event("visibilitychange")));
     expect(hub.calls).toHaveLength(2);
+  });
+
+  it("refetches when switching the shown assistant", async () => {
+    await show();
+    expect(hub.calls).toHaveLength(1);
+    await act(async () => chooseManager("m-1"));
+    await act(async () => {});
+    expect(hub.calls).toEqual(["/usage/days?days=280", "/usage/days?days=280"]);
   });
 
   it("shows nothing without usage or on an older hub", async () => {

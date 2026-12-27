@@ -8,7 +8,7 @@ import type { Machine, MachineMetrics } from "../../lib/types";
 import type { UsageHours } from "../../lib/usage-history";
 import type { UsageAccount } from "../../lib/usage-windows";
 
-const hub = vi.hoisted(() => ({ hours: null as unknown, accounts: [] as unknown[], features: [] as string[], liveRate: null as unknown }));
+const hub = vi.hoisted(() => ({ hours: null as unknown, hoursCalls: 0, accounts: [] as unknown[], features: [] as string[], liveRate: null as unknown }));
 vi.mock("../../lib/api", async (orig) => {
   const real = await orig<typeof import("../../lib/api")>();
   return {
@@ -27,12 +27,16 @@ vi.mock("../../lib/store", async (orig) => {
 });
 vi.mock("../../lib/usage-history", async (orig) => ({
   ...(await orig<typeof import("../../lib/usage-history")>()),
-  fetchUsageHours: () => (hub.hours ? Promise.resolve(hub.hours) : Promise.reject(new Error("an older hub"))),
+  fetchUsageHours: () => {
+    hub.hoursCalls += 1;
+    return hub.hours ? Promise.resolve(hub.hours) : Promise.reject(new Error("an older hub"));
+  },
 }));
 vi.mock("../../lib/usage-windows", async (orig) => ({
   ...(await orig<typeof import("../../lib/usage-windows")>()),
   useUsageWindows: () => hub.accounts,
 }));
+import { chooseManager, resetManagerChoice } from "../../lib/manager-choice";
 import { fleetOf, ResourcesSummary, windowName, type ResourcesSection } from "./ResourcesSummary";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -46,13 +50,16 @@ beforeEach(() => {
   document.body.append(host);
   root = createRoot(host);
   hub.hours = null;
+  hub.hoursCalls = 0;
   hub.accounts = [];
   hub.features = [];
   hub.liveRate = null;
+  resetManagerChoice();
 });
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  resetManagerChoice();
 });
 
 const machine = (id: string, online = true, cores = 8): Machine => ({ id, name: id, online, system: { cores, memory: 16 * GB } }) as Machine;
@@ -315,5 +322,13 @@ describe("subscription quotas", () => {
     expect(windowName({ label: "7d", window_minutes: 10080, used_percent: 0 })).toBe("7 天");
     expect(windowName({ label: "7d", window_minutes: 10080, used_percent: 0, model: "opus" })).toBe("7 天 · opus");
     expect(windowName({ label: "x", window_minutes: 0, used_percent: 0, title: "Daily" })).toBe("Daily");
+  });
+
+  it("refetches hourly usage when switching the shown assistant", async () => {
+    await show([machine("a")], [metric("a", 10, 2 * GB, 16 * GB, 100)]);
+    expect(hub.hoursCalls).toBe(1);
+    await act(async () => chooseManager("m-1"));
+    await act(async () => {});
+    expect(hub.hoursCalls).toBe(2);
   });
 });

@@ -6,13 +6,25 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const hub = vi.hoisted(() => ({ calls: [] as string[], agents: true, projects: true, models: true, down: false, idle: false, dayParts: true, rangeParts: false }));
+const hub = vi.hoisted(() => ({
+  calls: [] as string[],
+  agents: true,
+  projects: true,
+  models: true,
+  down: false,
+  idle: false,
+  dayParts: true,
+  rangeParts: false,
+  respond: null as ((path: string) => Promise<unknown> | undefined) | null,
+}));
 vi.mock("../../lib/api", async (orig) => {
   const real = await orig<typeof import("../../lib/api")>();
   return {
     ...real,
     api: (path: string) => {
       hub.calls.push(path);
+      const custom = hub.respond?.(path);
+      if (custom) return custom;
       if (hub.down) return Promise.reject(new Error("hub unreachable"));
       if (path === "/usage/projects") {
         if (!hub.projects) return Promise.reject(new real.ApiError(404, "not found", {}));
@@ -75,8 +87,11 @@ vi.mock("../../lib/api", async (orig) => {
   };
 });
 
+import { chooseManager, resetManagerChoice, shownManager } from "../../lib/manager-choice";
 import TokenUsage from "./TokenUsagePage";
 import TokenCalendar, { pageCell } from "./TokenCalendar";
+import { resetDayPartsCache, TokenDayPanel } from "./TokenDayPanel";
+import { ProjectDetail } from "./TokenProjects";
 import TokenSection from "../machines/TokenSection";
 
 // Today's, the last 3 and the last 7 days' projects (#16530): one repository on two computers, one without a remote,
@@ -158,6 +173,9 @@ beforeEach(() => {
   hub.idle = false;
   hub.dayParts = true;
   hub.rangeParts = false;
+  hub.respond = null;
+  resetManagerChoice();
+  resetDayPartsCache();
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -171,6 +189,9 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  hub.respond = null;
+  resetManagerChoice();
+  resetDayPartsCache();
 });
 
 async function show(node: React.ReactNode) {
@@ -547,5 +568,263 @@ describe("a project on the Resources page", () => {
     await act(async () => new Promise((r) => setTimeout(r, 400)));
     expect(dialog()).toBeNull();
     expect(section().textContent).toContain("按项目");
+  });
+});
+
+interface Deferred<T = unknown> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (err: unknown) => void;
+}
+
+function deferred<T = unknown>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (err: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe("manager switching and rollover isolation", () => {
+  it("refetches TokenUsagePage on assistant switch and ignores stale out-of-order responses", async () => {
+    const pending = new Map<string, Deferred>();
+    hub.respond = (path) => {
+      const key = `${shownManager()}:${path}`;
+      const gate = deferred();
+      pending.set(key, gate);
+      return gate.promise;
+    };
+
+    await act(async () => root.render(<TokenUsage onProject={() => {}} />));
+    await act(async () => {});
+    expect(pending.has("assistant:/usage/days?days=371")).toBe(true);
+    expect(pending.has("assistant:/usage/hours?days=7")).toBe(true);
+    expect(pending.has("assistant:/usage/projects")).toBe(true);
+
+    // Switch assistant before the first assistant's responses arrive.
+    await act(async () => chooseManager("m-1"));
+    await act(async () => {});
+    expect(pending.has("m-1:/usage/days?days=371")).toBe(true);
+    expect(pending.has("m-1:/usage/hours?days=7")).toBe(true);
+    expect(pending.has("m-1:/usage/projects")).toBe(true);
+
+    // Resolve the newer assistant first.
+    await act(async () => {
+      pending.get("m-1:/usage/days?days=371")!.resolve({
+        usage: { zone: "UTC", stored: true, days: [{ date: "2026-11-17", cache_read: 420_000_000 }] },
+      });
+      pending.get("m-1:/usage/hours?days=7")!.resolve({
+        usage: {
+          zone: "UTC",
+          stored: true,
+          hours: [{ t: 3600, date: "2026-11-17", hour: 1, cache_read: 420_000_000 }],
+          machines: [{ id: "w1", name: "WorkBox", cache_read: 420_000_000 }],
+          total: { cache_read: 420_000_000 },
+        },
+      });
+      pending.get("m-1:/usage/projects")!.resolve({
+        usage: {
+          zone: "UTC",
+          stored: true,
+          ranges: [1, 3, 7].map((days) => ({
+            days,
+            total: { cache_read: 420 },
+            not_split: {},
+            projects: [{ key: "git:github.com/work/repo", kind: "repo", group: "development", name: "work/repo", host: "github.com", machines: 1, share: 1, tokens: { cache_read: 420 } }],
+          })),
+        },
+      });
+    });
+    await act(async () => {});
+    expect(host.textContent).toContain("WorkBox");
+    expect(host.textContent).toContain("work/repo");
+
+    // Late stale responses from the previous assistant must not overwrite the active assistant.
+    await act(async () => {
+      pending.get("assistant:/usage/days?days=371")!.resolve({
+        usage: { zone: "UTC", stored: true, days: [{ date: "2026-11-17", cache_read: 999_000_000 }] },
+      });
+      pending.get("assistant:/usage/hours?days=7")!.resolve({
+        usage: {
+          zone: "UTC",
+          stored: true,
+          hours: [{ t: 3600, date: "2026-11-17", hour: 2, cache_read: 999_000_000 }],
+          machines: [{ id: "h1", name: "HomeBox", cache_read: 999_000_000 }],
+          total: { cache_read: 999_000_000 },
+        },
+      });
+      pending.get("assistant:/usage/projects")!.resolve({
+        usage: {
+          zone: "UTC",
+          stored: true,
+          ranges: [1, 3, 7].map((days) => ({
+            days,
+            total: { cache_read: 999 },
+            not_split: {},
+            projects: [{ key: "git:github.com/home/repo", kind: "repo", group: "development", name: "home/repo", host: "github.com", machines: 1, share: 1, tokens: { cache_read: 999 } }],
+          })),
+        },
+      });
+    });
+    await act(async () => {});
+    expect(host.textContent).toContain("WorkBox");
+    expect(host.textContent).toContain("work/repo");
+    expect(host.textContent).not.toContain("HomeBox");
+    expect(host.textContent).not.toContain("home/repo");
+
+    // Switching to another assistant immediately clears the prior assistant's rendered data while loading.
+    await act(async () => chooseManager("m-2"));
+    expect(host.textContent).not.toContain("WorkBox");
+    expect(host.textContent).not.toContain("work/repo");
+    expect(host.querySelector("[data-token-skeleton]")).not.toBeNull();
+  });
+
+  it("refetches TokenUsagePage automatically on local day rollover without intraday polling", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(2026, 10, 17, 23, 59, 50));
+      await show(<TokenUsage />);
+      const countDaysCalls = () => hub.calls.filter((p) => p === "/usage/days?days=371").length;
+      expect(countDaysCalls()).toBe(1);
+
+      // Still on 2026-11-17: no intraday polling.
+      await act(async () => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(countDaysCalls()).toBe(1);
+
+      // Cross local midnight into 2026-11-18: triggers a single refresh.
+      await act(async () => {
+        vi.advanceTimersByTime(10_000);
+      });
+      await act(async () => {});
+      expect(countDaysCalls()).toBe(2);
+
+      // Focusing on the same day does not trigger redundant requests; focusing on a new day does.
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      expect(countDaysCalls()).toBe(2);
+
+      vi.setSystemTime(new Date(2026, 10, 19, 8, 0, 0));
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      await act(async () => {});
+      expect(countDaysCalls()).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("isolates TokenDayPanel partsCache per manager on the same date and blocks stale responses", async () => {
+    const dayCalls: string[] = [];
+    const pending = new Map<string, Deferred>();
+    hub.respond = (path) => {
+      if (!path.startsWith("/usage/day?")) return undefined;
+      const key = `${shownManager()}:${path}`;
+      dayCalls.push(key);
+      const gate = deferred();
+      pending.set(key, gate);
+      return gate.promise;
+    };
+
+    const day = { date: "2026-11-16", cache_read: 500_000_000 };
+    await act(async () => root.render(<TokenDayPanel date="2026-11-16" day={day} today={false} />));
+    await act(async () => {
+      pending.get("assistant:/usage/day?date=2026-11-16")!.resolve({
+        usage: { date: "2026-11-16", total: { cache_read: 500 }, machines: [{ key: "a", name: "DefaultMac", tokens: { cache_read: 500 } }], models: [] },
+      });
+    });
+    await act(async () => {});
+    expect(host.textContent).toContain("DefaultMac");
+
+    // Switch manager on the exact same past date: must not read assistant's cached entry.
+    await act(async () => chooseManager("m-1"));
+    expect(host.textContent).not.toContain("DefaultMac");
+    expect(dayCalls).toEqual([
+      "assistant:/usage/day?date=2026-11-16",
+      "m-1:/usage/day?date=2026-11-16",
+    ]);
+
+    await act(async () => {
+      pending.get("m-1:/usage/day?date=2026-11-16")!.resolve({
+        usage: { date: "2026-11-16", total: { cache_read: 500 }, machines: [{ key: "b", name: "WorkMac", tokens: { cache_read: 500 } }], models: [] },
+      });
+    });
+    await act(async () => {});
+    expect(host.textContent).toContain("WorkMac");
+    expect(host.textContent).not.toContain("DefaultMac");
+
+    // Switching back to default manager hits its isolated cache without refetching or leaking WorkMac.
+    await act(async () => chooseManager("assistant"));
+    expect(host.textContent).toContain("DefaultMac");
+    expect(host.textContent).not.toContain("WorkMac");
+    expect(dayCalls).toHaveLength(2);
+
+    // Out-of-order response from an abandoned manager must not overwrite active manager state or cache.
+    await act(async () => chooseManager("m-2"));
+    await act(async () => chooseManager("m-3"));
+    await act(async () => {
+      pending.get("m-3:/usage/day?date=2026-11-16")!.resolve({
+        usage: { date: "2026-11-16", total: { cache_read: 500 }, machines: [{ key: "c", name: "ThirdMac", tokens: { cache_read: 500 } }], models: [] },
+      });
+    });
+    await act(async () => {});
+    expect(host.textContent).toContain("ThirdMac");
+
+    await act(async () => {
+      pending.get("m-2:/usage/day?date=2026-11-16")!.resolve({
+        usage: { date: "2026-11-16", total: { cache_read: 500 }, machines: [{ key: "d", name: "StaleMac", tokens: { cache_read: 500 } }], models: [] },
+      });
+    });
+    await act(async () => {});
+    expect(host.textContent).toContain("ThirdMac");
+    expect(host.textContent).not.toContain("StaleMac");
+  });
+
+  it("refetches ProjectDetail on assistant switch, blocks stale responses, and closes TokenSection dialog", async () => {
+    const pending = new Map<string, Deferred>();
+    hub.respond = (path) => {
+      if (!path.startsWith("/usage/projects/detail")) return undefined;
+      const key = `${shownManager()}:${path}`;
+      const gate = deferred();
+      pending.set(key, gate);
+      return gate.promise;
+    };
+
+    await act(async () => root.render(<ProjectDetail project={repo(500, 0.5) as never} range={2} onRange={() => {}} />));
+    const detailPath = "/usage/projects/detail?key=git%3Agithub.com%2Facme%2Fapp";
+    expect(pending.has(`assistant:${detailPath}`)).toBe(true);
+
+    await act(async () => chooseManager("m-1"));
+    expect(pending.has(`m-1:${detailPath}`)).toBe(true);
+
+    const detailWithMachine = (machineName: string) => ({
+      usage: {
+        ...PROJECT_DETAIL_FIXTURE,
+        ranges: PROJECT_DETAIL_FIXTURE.ranges.map((r) => ({
+          ...r,
+          machines: [{ key: machineName, name: machineName, tokens: { cache_read: 500 } }],
+        })),
+      },
+    });
+    await act(async () => pending.get(`m-1:${detailPath}`)!.resolve(detailWithMachine("WorkDetailMac")));
+    await act(async () => {});
+    expect(host.textContent).toContain("WorkDetailMac");
+
+    await act(async () => pending.get(`assistant:${detailPath}`)!.resolve(detailWithMachine("StaleDetailMac")));
+    await act(async () => {});
+    expect(host.textContent).toContain("WorkDetailMac");
+    expect(host.textContent).not.toContain("StaleDetailMac");
+
+    // TokenSection closes any open project dialog when switching assistants.
+    hub.respond = null;
+    await show(<TokenSection />);
+    const row = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("acme/app"))!;
+    await act(async () => row.click());
+    await act(async () => {});
+    expect(document.querySelector("[role=dialog] [data-token-project]")).not.toBeNull();
+    await act(async () => chooseManager("m-2"));
+    await act(async () => new Promise((r) => setTimeout(r, 400)));
+    expect(document.querySelector("[role=dialog]")).toBeNull();
   });
 });

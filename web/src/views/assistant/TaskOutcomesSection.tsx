@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { formatNumber } from "../../i18n";
 import { isAbort } from "../../lib/api";
+import { useShownManager } from "../../lib/manager-choice";
 import { useStore } from "../../lib/store";
 import { formatTokens } from "../../lib/tokens";
 import {
@@ -75,7 +76,7 @@ const TASK_LIST_PREVIEW = 10;
 // The header row and every OutcomeRow share this exact template so columns stay aligned.
 const DESKTOP_ROW_GRID = "grid grid-cols-[minmax(0,1.5fr)_minmax(0,1.2fr)_minmax(0,1fr)_72px_90px_14px] items-center gap-x-3";
 
-function useOutcomes(days: number, active: boolean) {
+function useOutcomes(days: number, active: boolean, manager: string) {
   const [data, setData] = useState<TaskOutcomesResponse | null>(null);
   const [gaps, setGaps] = useState<CoverageGapsResponse | null>(null);
   const [failed, setFailed] = useState(false);
@@ -84,13 +85,13 @@ function useOutcomes(days: number, active: boolean) {
   const [unavailable, setUnavailable] = useState(false);
   const [loading, setLoading] = useState(false);
   const [tick, setTick] = useState(0);
-  // Monotonic request generation: a late response from an older window/retry must never fill the current view.
+  // Monotonic request generation: a late response from an older window/assistant/retry must never fill the current view.
   const generation = useRef(0);
   useEffect(() => {
     if (!active) return;
     const gen = ++generation.current;
     const c = new AbortController();
-    // A new window/retry starts from an empty view: stale tasks, metrics and gaps must not linger behind a failure.
+    // A new window/assistant/retry starts from an empty view: stale tasks, metrics and gaps must not linger behind a failure.
     setData(null);
     setGaps(null);
     setFailed(false);
@@ -114,7 +115,7 @@ function useOutcomes(days: number, active: boolean) {
       () => {}, // coverage is supplementary; its absence must not break the section
     );
     return () => c.abort();
-  }, [days, active, tick]);
+  }, [days, active, manager, tick]);
   const retry = useCallback(() => setTick((n) => n + 1), []);
   return { data, gaps, failed, unavailable, loading, retry };
 }
@@ -475,12 +476,13 @@ function projectId(task: OutcomeTask) {
 }
 
 export function TaskOutcomesSection({ range }: { range: number }) {
+  const manager = useShownManager();
   const enabled = useStore((s) => s.assistant?.usage_task_outcomes === true);
   const phone = useMedia(SHEET_QUERY);
   const publicPlacements = usePublicUIPlacements();
   const projected = projectTaskOutcomes(publicPlacements, phone ? "compact" : "regular");
   const days = useMemo(() => ([1, 3, 7] as const)[range] ?? 7, [range]);
-  const { data, gaps, failed, unavailable, retry } = useOutcomes(days, enabled);
+  const { data, gaps, failed, unavailable, retry } = useOutcomes(days, enabled, manager);
   // The hub currently labels every task "unknown" until the drill classifier ships
   // (#33504 wire gap); default to all so the list is never empty on a real window.
   const [nature, setNature] = useState<NatureFilter>("all");
@@ -498,8 +500,8 @@ export function TaskOutcomesSection({ range }: { range: number }) {
     setOpenTitle(null);
   }, []);
 
-  // Switching window invalidates the open detail: its evidence belongs to the previous slice.
-  useEffect(() => { setOpenId(null); setOpenTitle(null); }, [days]);
+  // Switching window or assistant invalidates the open detail: its evidence belongs to the previous slice.
+  useEffect(() => { setOpenId(null); setOpenTitle(null); }, [days, manager]);
   useEffect(() => { if (!data) closeDetail(); }, [data, closeDetail]);
   const [project, setProject] = useState("");
   const [pending, setPending] = useState(false);
@@ -539,7 +541,7 @@ export function TaskOutcomesSection({ range }: { range: number }) {
     setTypeFilter("all");
     setNature("all");
     setPending(false);
-  }, [days, clearFilters]);
+  }, [days, manager, clearFilters]);
   useEffect(() => setLimit(TASK_LIST_PREVIEW), [filter, search, order]);
   const all = useMemo(() => data ? [...data.tasks, ...data.openTasks] : [], [data]);
   const projects = useMemo(() => {

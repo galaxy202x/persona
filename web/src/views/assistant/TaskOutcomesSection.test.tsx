@@ -134,6 +134,7 @@ vi.mock("../../lib/ui-placements-client", () => ({
   usePublicUIPlacements: () => placement.snapshot,
 }));
 
+import { chooseManager, resetManagerChoice } from "../../lib/manager-choice";
 import { TaskOutcomesSection } from "./TaskOutcomesSection";
 
 const OUTCOMES_FIXTURE = {
@@ -229,6 +230,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  resetManagerChoice();
 });
 
 async function show(node: React.ReactNode) {
@@ -1103,5 +1105,56 @@ describe("TaskOutcomesSection primary-model comparison", () => {
       else delete (globalThis as Partial<typeof globalThis>).matchMedia;
       await initI18n("zh-Hans");
     }
+  });
+});
+
+describe("TaskOutcomesSection manager switching", () => {
+  it("clears stale data, closes the open detail dialog, refetches on assistant switch, and ignores stale responses", async () => {
+    hub.armed = true;
+    await act(async () => root.render(<TaskOutcomesSection range={2} />));
+    expect(hub.gates).toHaveLength(1);
+    const firstGate = hub.gates[0];
+
+    await act(async () => chooseManager("m-1"));
+    expect(hub.gates).toHaveLength(2);
+    const secondGate = hub.gates[1];
+
+    // Resolve the active manager first with a distinct task.
+    await act(async () => {
+      secondGate.resolve({
+        usage: {
+          ...OUTCOMES_FIXTURE,
+          tasks: [{ ...OUTCOMES_FIXTURE.tasks[0], todo_id: "t_m1", title: "Work assistant task" }],
+          open_tasks: [],
+        },
+      });
+    });
+    await act(async () => {});
+    expect(host.querySelector("[data-task-row=t_m1]")?.textContent).toContain("Work assistant task");
+
+    // Late response from the previous manager must be ignored.
+    await act(async () => {
+      firstGate.resolve({
+        usage: {
+          ...OUTCOMES_FIXTURE,
+          tasks: [{ ...OUTCOMES_FIXTURE.tasks[0], todo_id: "t_stale", title: "Stale default task" }],
+          open_tasks: [],
+        },
+      });
+    });
+    await act(async () => {});
+    expect(host.querySelector("[data-task-row=t_m1]")).not.toBeNull();
+    expect(host.querySelector("[data-task-row=t_stale]")).toBeNull();
+
+    // Open task detail, then switch assistant: detail closes and previous tasks clear immediately.
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-task-row=t_m1]")!.click());
+    await act(async () => {});
+    expect(document.querySelector("[role=dialog]")).not.toBeNull();
+
+    await act(async () => chooseManager("m-2"));
+    expect(hub.gates).toHaveLength(3);
+    expect(host.querySelector("[data-task-row=t_m1]")).toBeNull();
+    await act(async () => new Promise((r) => setTimeout(r, 400)));
+    expect(document.querySelector("[role=dialog]")).toBeNull();
   });
 });

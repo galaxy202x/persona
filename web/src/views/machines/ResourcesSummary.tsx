@@ -6,10 +6,11 @@
 // offline; a press opens that computer). Subscription quotas: each account's windows left, in their tones, a reset time
 // only on the ones running low (below the alert level). Each card's title goes to its section below. In the Machines page's chunk; its styles are
 // in ResourcesSummary.css (utility classes new to the app would land on every first screen).
-import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { formatNumber, t } from "../../i18n";
 import { formatRpm, formatTps, useLiveRate } from "../../lib/live-rate";
 import { level, memPercent, usedOfTotal, type Level } from "../../lib/machine-detail";
+import { useShownManager } from "../../lib/manager-choice";
 import { useUsageAlertAt } from "../../lib/sidebar-usage";
 import { addTokens, formatTokens, hitRate, totalTokens, type UsageTokens } from "../../lib/tokens";
 import type { Machine, MachineMetrics } from "../../lib/types";
@@ -75,16 +76,34 @@ function CardTitle({ title, section, onSection, end }: { title: string; section:
 /** The last week by the hour with today's pace, read when the page opens, when it comes back to the front and each
  *  minute while it is in front (the hub's sums move as the computers report). */
 function useHours(): UsageHours | null {
-  const [hours, setHours] = useState<UsageHours | null>(null);
+  const manager = useShownManager();
+  const [loaded, setLoaded] = useState<{ manager: string; hours: UsageHours } | null>(null);
+  const generation = useRef(0);
   useEffect(() => {
     let live = true;
-    const stop = visiblePoll(() => fetchUsageHours(7).then((h) => live && setHours(h), () => {}), 60_000, documentPage);
+    let activeController: AbortController | null = null;
+    setLoaded((cur) => (cur?.manager === manager ? cur : null));
+    const stop = visiblePoll(() => {
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+      const req = ++generation.current;
+      return fetchUsageHours(7, controller.signal).then(
+        (h) => {
+          if (live && !controller.signal.aborted && req === generation.current) {
+            setLoaded({ manager, hours: h });
+          }
+        },
+        () => {},
+      );
+    }, 60_000, documentPage);
     return () => {
       live = false;
+      activeController?.abort();
       stop();
     };
-  }, []);
-  return hours;
+  }, [manager]);
+  return loaded?.manager === manager ? loaded.hours : null;
 }
 
 /** Today's tokens on each computer's card, added up: the count before the hours come (and from a hub without them). */

@@ -33,9 +33,11 @@ export function lastDays(days: UsageDay[], n: number): number {
 
 /** The last `days` days (1–371), oldest first, the last today. An answer without the days fails like a failed request,
  *  so each caller's failure path runs instead of a read of `undefined` (#20663). */
-export async function fetchUsageDays(days: number): Promise<UsageDays> {
+export async function fetchUsageDays(days: number, signal?: AbortSignal): Promise<UsageDays> {
   await ensureBrowserTimezoneSynced(); // order the profile zone write before the first day read (review findings 3/r2-1)
-  const res = await api<{ usage?: UsageDays }>(`/usage/days?days=${days}`);
+  if (signal?.aborted) throw new DOMException("aborted", "AbortError");
+  const path = `/usage/days?days=${days}`;
+  const res = await (signal ? api<{ usage?: UsageDays }>(path, { signal }) : api<{ usage?: UsageDays }>(path));
   if (!Array.isArray(res?.usage?.days)) throw new Error("usage/days: the answer has no days");
   return res.usage;
 }
@@ -57,8 +59,9 @@ export interface UsageDayParts {
 }
 
 /** One calendar day by computer and model; fails like a failed request when the answer has no day. */
-export async function fetchUsageDay(date: string): Promise<UsageDayParts> {
-  const res = await api<{ usage?: UsageDayParts }>(`/usage/day?date=${encodeURIComponent(date)}`);
+export async function fetchUsageDay(date: string, signal?: AbortSignal): Promise<UsageDayParts> {
+  const path = `/usage/day?date=${encodeURIComponent(date)}`;
+  const res = await (signal ? api<{ usage?: UsageDayParts }>(path, { signal }) : api<{ usage?: UsageDayParts }>(path));
   if (!res?.usage?.date) throw new Error("usage/day: the answer has no day");
   return res.usage;
 }
@@ -212,9 +215,11 @@ export interface UsagePace {
 }
 
 /** The last `days` days (1–7) by the hour, oldest first, the last the hour under way. */
-export async function fetchUsageHours(days = 7): Promise<UsageHours> {
+export async function fetchUsageHours(days = 7, signal?: AbortSignal): Promise<UsageHours> {
   await ensureBrowserTimezoneSynced(); // order the profile zone write before the first hour read (review findings 3/r2-1)
-  const res = await api<{ usage: UsageHours }>(`/usage/hours?days=${days}`);
+  if (signal?.aborted) throw new DOMException("aborted", "AbortError");
+  const path = `/usage/hours?days=${days}`;
+  const res = await (signal ? api<{ usage: UsageHours }>(path, { signal }) : api<{ usage: UsageHours }>(path));
   return res.usage;
 }
 
