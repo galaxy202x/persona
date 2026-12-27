@@ -88,4 +88,7 @@ func TestNoticeOnlyRejectsChoicesAboveAStatusRow(t *testing.T) {
 	if NoticeOnly("────────\n Old notice\n Enter to continue · Esc to cancel\n Enter to confirm · Esc to cancel\n" + status) {
 		t.Fatal("a confirmation footer below an old notice footer taken for a notice")
 	}
+	if NoticeOnly("────────\n Old notice\n Enter to continue · Esc to cancel\n Enter to continue · Tab to amend\n" + status) {
+		t.Fatal("a richer footer below an old notice footer taken for a notice")
+	}
 }

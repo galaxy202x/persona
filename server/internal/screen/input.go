@@ -678,7 +678,7 @@ func NoticeOnly(plain string) bool {
 	}
 	// Rows below the notice are new to this reader: reject any option or another dialog's key hints there too.
 	for _, line := range lines[foot+1:] {
-		if choice(line) || footerRE.MatchString(line) {
+		if choice(line) || footerRE.MatchString(line) || angleNumberedFooterRE.MatchString(line) {
 			return false
 		}
 	}
