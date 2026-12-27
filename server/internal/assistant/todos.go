@@ -1133,6 +1133,11 @@ func formatTodoWithSupervision(t Todo, supervision *Supervision) Todo {
 	out.Agents = todolist.OrderAgents(t.Agents, func(a TodoAgent) bool { return a.DismissedAt != nil },
 		func(a TodoAgent) time.Time { return a.LinkedAt }, func(a TodoAgent) *time.Time { return a.ReleasedAt })
 	out.Supervision = supervision
+	if out.Supervision != nil && out.Supervision.Progress != nil && !out.Supervision.Progress.activeForAgents(out.Agents) {
+		v := *out.Supervision
+		v.Progress = nil
+		out.Supervision = &v
+	}
 	if out.Supervision != nil && out.Supervision.State == reviewNeedsUser && triageReviewState(out) != reviewNeedsUser {
 		out.Supervision.State = "" // its old review stays in history; only a fresh review may ask the owner again
 	}
@@ -1998,6 +2003,11 @@ func (s *Service) todoRoutes() {
 						break
 					}
 				}
+				if target.Supervision != nil && target.Supervision.Progress.fromSession(mid, sid) {
+					v := target.Supervision.clone()
+					v.Progress = nil
+					target.Supervision = v
+				}
 				target.UpdatedAt = now
 			}
 			if s.todos.activeBySession[key] == todoID {
@@ -2622,6 +2632,11 @@ func (s *Service) writeTodoAgentMembership(ctx context.Context, todoID, mid, sid
 			for i := range other.Agents {
 				if other.Agents[i].MachineID == mid && other.Agents[i].SessionID == sid && other.Agents[i].ReleasedAt == nil {
 					other.Agents[i].ReleasedAt = &linkedAt
+					if other.DoneAt == nil && other.Supervision != nil && other.Supervision.Progress.fromSession(mid, sid) {
+						v := other.Supervision.clone()
+						v.Progress = nil
+						other.Supervision = v
+					}
 					other.UpdatedAt = now
 					s.todos.cutoffs.Touch(oid)
 				}
@@ -2672,11 +2687,15 @@ func (s *Service) writeTodoAgentMembership(ctx context.Context, todoID, mid, sid
 		if leavesSomeday {
 			target.SomedayUntil = nil
 		}
-		if target.Supervision != nil && target.Supervision.Progress != nil && target.Supervision.Progress.Kind == upReportDone &&
-			(target.Supervision.Progress.machine != mid || target.Supervision.Progress.session != sid) {
-			v := target.Supervision.clone()
-			v.Progress = nil
-			target.Supervision = v
+		if target.Supervision != nil && target.Supervision.Progress != nil {
+			p := target.Supervision.Progress
+			if p.machine != mid || p.session != sid {
+				if source != sourceSpawned || p.Kind == upReportDone || !p.activeForAgents(target.Agents) {
+					v := target.Supervision.clone()
+					v.Progress = nil
+					target.Supervision = v
+				}
+			}
 		}
 		if target.DoneAt == nil { // as loadTodosLocked has it: only an open todo's agents work for it
 			s.todos.activeBySession[[2]string{mid, sid}] = todoID

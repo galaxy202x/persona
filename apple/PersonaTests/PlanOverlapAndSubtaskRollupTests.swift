@@ -407,6 +407,36 @@ struct PlanOverlapAndSubtaskRollupTests {
         #expect(!TodoDetailView.completionProminent(open: true, state: .followup, canRetry: false, hasActiveSubtasks: true))
     }
 
+    @Test func askRunSessionKeyResolvesOnlyRunAsksWithValidSessionRef() {
+        let runAsk = OwnerAsk(
+            id: "run:mac/s1@2026-12-28T00:00:00Z",
+            kind: OwnerAskKind.question,
+            home: OwnerAskHome.run,
+            text: "Approve terminal dialog",
+            run: TodoRunRef(machineId: MachineID("mac"), sessionId: SessionID("s1"), title: "Worker"),
+            interaction: InteractionID("scr_123")
+        )
+        #expect(TodoDetailView.askRunSessionKey(runAsk, group: "work") == SessionKey(group: "work", machineID: "mac", sessionID: "s1"))
+        #expect(TodoDetailView.askRunSessionKey(runAsk, group: "") == SessionKey(group: "", machineID: "mac", sessionID: "s1"))
+
+        let todoAsk = OwnerAsk(
+            id: "todo:decision@2026-12-28T00:00:00Z",
+            kind: OwnerAskKind.decision,
+            home: OwnerAskHome.todo,
+            text: "Pick an option",
+            run: TodoRunRef(machineId: MachineID("mac"), sessionId: SessionID("s1"))
+        )
+        #expect(TodoDetailView.askRunSessionKey(todoAsk, group: "work") == nil)
+
+        let missingRun = OwnerAsk(
+            id: "run:missing@2026-12-28T00:00:00Z",
+            kind: OwnerAskKind.tool,
+            home: OwnerAskHome.run,
+            run: TodoRunRef(machineId: MachineID("mac"), sessionId: SessionID(""))
+        )
+        #expect(TodoDetailView.askRunSessionKey(missingRun, group: "work") == nil)
+    }
+
     // MARK: - Settled plan coverage & superseded failed starts (#21809)
 
     @Test func settledPlanCardExcludesSkippedCoveredAndSupersededFromFailuresAndCounts() {

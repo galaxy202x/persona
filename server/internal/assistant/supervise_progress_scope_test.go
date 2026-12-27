@@ -1,0 +1,200 @@
+//go:build !assistant_shard || assistant_supervise
+
+package assistant
+
+import (
+	"context"
+	"net/http"
+	"testing"
+	"time"
+)
+
+func TestSupervisionProgressClearedOnSessionSwitch(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+
+	for _, kind := range []string{upReportProgress, upReportBlocked, upReportQuestion, upReportDone} {
+		t.Run("switch_clears_"+kind, func(t *testing.T) {
+			e := newTodoEnv(t, nil)
+			td := e.create("Fix task modal lag")
+			if err := e.s.superviseTodo(ctx, td.ID, "conv1", []string{"tests pass"}, 30); err != nil {
+				t.Fatalf("superviseTodo: %v", err)
+			}
+			if err := e.s.linkTodoAgent(ctx, td.ID, "box", "s1", "First worker", "/code", "claude"); err != nil {
+				t.Fatalf("link s1: %v", err)
+			}
+			if !e.s.noteProgress(ctx, td.ID, TaskProgress{Kind: kind, Text: "Old session report", At: now, machine: "box", session: "s1"}) {
+				t.Fatal("noteProgress returned false")
+			}
+
+			// Re-linking the same session preserves its live report.
+			if err := e.s.linkTodoAgent(ctx, td.ID, "box", "s1", "First worker", "/code", "claude"); err != nil {
+				t.Fatalf("relink s1: %v", err)
+			}
+			if got := e.get(td.ID); got == nil || got.Supervision == nil || got.Supervision.Progress == nil || got.Supervision.Progress.Text != "Old session report" {
+				t.Fatalf("relinking same session dropped progress: %+v", got)
+			}
+
+			// Linking a new session clears the previous session's report regardless of kind.
+			if err := e.s.linkTodoAgent(ctx, td.ID, "box", "s2", "Second worker", "/code", "claude"); err != nil {
+				t.Fatalf("link s2: %v", err)
+			}
+			if got := e.get(td.ID); got == nil || got.Supervision == nil || got.Supervision.Progress != nil {
+				t.Fatalf("linking new session kept stale %q progress: %+v", kind, got)
+			}
+		})
+	}
+
+	t.Run("spawned_subagent_keeps_active_primary_progress", func(t *testing.T) {
+		e := newTodoEnv(t, nil)
+		td := e.create("Parent task")
+		if err := e.s.superviseTodo(ctx, td.ID, "conv1", []string{"tests pass"}, 30); err != nil {
+			t.Fatalf("superviseTodo: %v", err)
+		}
+		if err := e.s.linkTodoAgent(ctx, td.ID, "box", "primary", "Primary", "/code", "claude"); err != nil {
+			t.Fatalf("link primary: %v", err)
+		}
+		if !e.s.noteProgress(ctx, td.ID, TaskProgress{Kind: upReportProgress, Text: "Primary working", At: now, machine: "box", session: "primary"}) {
+			t.Fatal("noteProgress returned false")
+		}
+		if err := e.s.linkTodoAgentWithSource(ctx, td.ID, "box", "sub1", "Subagent", "/code", "claude", "", sourceSpawned, "box/primary"); err != nil {
+			t.Fatalf("link subagent: %v", err)
+		}
+		if got := e.get(td.ID); got == nil || got.Supervision == nil || got.Supervision.Progress == nil || got.Supervision.Progress.Text != "Primary working" {
+			t.Fatalf("linking spawned subagent cleared active primary progress: %+v", got)
+		}
+	})
+}
+
+func TestSupervisionProgressClearedOnStartSupervisionRound(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	e := newTodoEnv(t, nil)
+	td := e.create("Continuation task")
+	if err := e.s.superviseTodo(ctx, td.ID, "conv1", []string{"tests pass"}, 30); err != nil {
+		t.Fatalf("superviseTodo: %v", err)
+	}
+	if err := e.s.linkTodoAgent(ctx, td.ID, "box", "s1", "First worker", "/code", "claude"); err != nil {
+		t.Fatalf("link s1: %v", err)
+	}
+	if !e.s.noteProgress(ctx, td.ID, TaskProgress{Kind: upReportProgress, Text: "Prior round report", At: now, machine: "box", session: "s1"}) {
+		t.Fatal("noteProgress returned false")
+	}
+
+	// Taking over an open in-progress to-do for a new round must drop the previous round's progress immediately.
+	e.s.startSupervisionRound(ctx, td.ID)
+	if got := e.get(td.ID); got == nil || got.Supervision == nil || got.Supervision.Progress != nil {
+		t.Fatalf("startSupervisionRound kept prior round progress: %+v", got)
+	}
+}
+
+func TestSupervisionProgressClearedOnUnlinkReleaseAndMove(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+
+	t.Run("unlink_clears_matching_session_progress", func(t *testing.T) {
+		e := newTodoEnv(t, nil)
+		td := e.create("Unlink task")
+		if err := e.s.superviseTodo(ctx, td.ID, "conv1", []string{"tests pass"}, 30); err != nil {
+			t.Fatalf("superviseTodo: %v", err)
+		}
+		if err := e.s.linkTodoAgent(ctx, td.ID, "box", "s1", "Worker", "/code", "claude"); err != nil {
+			t.Fatalf("link s1: %v", err)
+		}
+		if !e.s.noteProgress(ctx, td.ID, TaskProgress{Kind: upReportProgress, Text: "Working on s1", At: now, machine: "box", session: "s1"}) {
+			t.Fatal("noteProgress returned false")
+		}
+		if w := e.do("DELETE", "/api/v1/todos/"+td.ID+"/agents/box/s1", ""); w.Code != http.StatusOK {
+			t.Fatalf("DELETE agent: %d %s", w.Code, w.Body)
+		}
+		if got := e.get(td.ID); got == nil || got.Supervision == nil || got.Supervision.Progress != nil {
+			t.Fatalf("unlinking session kept its progress: %+v", got)
+		}
+	})
+
+	t.Run("release_stopped_agent_clears_matching_progress", func(t *testing.T) {
+		e := newTodoEnv(t, nil)
+		td := e.create("Release task")
+		if err := e.s.superviseTodo(ctx, td.ID, "conv1", []string{"tests pass"}, 30); err != nil {
+			t.Fatalf("superviseTodo: %v", err)
+		}
+		if err := e.s.linkTodoAgent(ctx, td.ID, "box", "s1", "Worker", "/code", "claude"); err != nil {
+			t.Fatalf("link s1: %v", err)
+		}
+		if !e.s.noteProgress(ctx, td.ID, TaskProgress{Kind: upReportBlocked, Text: "Blocked on s1", At: now, machine: "box", session: "s1"}) {
+			t.Fatal("noteProgress returned false")
+		}
+		cur, ok := e.s.todoNow(td.ID)
+		if !ok {
+			t.Fatal("todoNow missing")
+		}
+		if err := e.s.releaseStoppedAgents(ctx, td.ID, cur.Agents); err != nil {
+			t.Fatalf("releaseStoppedAgents: %v", err)
+		}
+		if got := e.get(td.ID); got == nil || got.Supervision == nil || got.Supervision.Progress != nil {
+			t.Fatalf("releasing stopped session kept its progress: %+v", got)
+		}
+	})
+
+	t.Run("moving_session_to_another_todo_clears_old_todo_progress", func(t *testing.T) {
+		e := newTodoEnv(t, nil)
+		t1 := e.create("Old task")
+		t2 := e.create("New task")
+		if err := e.s.superviseTodo(ctx, t1.ID, "conv1", []string{"tests pass"}, 30); err != nil {
+			t.Fatalf("superviseTodo t1: %v", err)
+		}
+		if err := e.s.linkTodoAgent(ctx, t1.ID, "box", "s1", "Worker", "/code", "claude"); err != nil {
+			t.Fatalf("link s1 to t1: %v", err)
+		}
+		if !e.s.noteProgress(ctx, t1.ID, TaskProgress{Kind: upReportProgress, Text: "Working on t1", At: now, machine: "box", session: "s1"}) {
+			t.Fatal("noteProgress returned false")
+		}
+		if err := e.s.linkTodoAgent(ctx, t2.ID, "box", "s1", "Worker", "/code", "claude"); err != nil {
+			t.Fatalf("link s1 to t2: %v", err)
+		}
+		if got := e.get(t1.ID); got == nil || got.Supervision == nil || got.Supervision.Progress != nil {
+			t.Fatalf("moving session off open todo kept stale progress: %+v", got)
+		}
+	})
+}
+
+func TestSupervisionProgressActiveSessionIsolation(t *testing.T) {
+	now := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	released := now.Add(-time.Minute)
+	base := Todo{
+		ID:    "todo_iso",
+		Title: "Isolation test",
+		Agents: []TodoAgent{
+			{MachineID: "box", SessionID: "s1", LinkedAt: now.Add(-10 * time.Minute), ReleasedAt: &released},
+			{MachineID: "box", SessionID: "s2", LinkedAt: now},
+		},
+		Supervision: &Supervision{
+			Supervisor: "conv1",
+			Progress:   &TaskProgress{Kind: upReportProgress, Text: "Stale s1 progress", At: now.Add(-2 * time.Minute), machine: "box", session: "s1"},
+		},
+	}
+
+	if got := formatTodo(base); got.Supervision.Progress != nil {
+		t.Fatalf("formatTodo exposed released session progress while s2 is active: %+v", got.Supervision.Progress)
+	}
+
+	// Progress from the active session s2 is preserved.
+	active := base
+	active.Supervision = &Supervision{
+		Supervisor: "conv1",
+		Progress:   &TaskProgress{Kind: upReportProgress, Text: "Live s2 progress", At: now, machine: "box", session: "s2"},
+	}
+	if got := formatTodo(active); got.Supervision.Progress == nil || got.Supervision.Progress.Text != "Live s2 progress" {
+		t.Fatalf("formatTodo dropped active session progress: %+v", got.Supervision)
+	}
+
+	// Post-completion progress with no active agents remains visible.
+	closed := base
+	closed.DoneAt = &now
+	closed.Agents = []TodoAgent{
+		{MachineID: "box", SessionID: "s1", LinkedAt: now.Add(-10 * time.Minute), ReleasedAt: &released},
+	}
+	if got := formatTodo(closed); got.Supervision.Progress == nil || got.Supervision.Progress.Text != "Stale s1 progress" {
+		t.Fatalf("formatTodo dropped completed task progress when no active agent remains: %+v", got.Supervision)
+	}
+}

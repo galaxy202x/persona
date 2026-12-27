@@ -139,10 +139,35 @@ type TaskProgress struct {
 	// is Text (one line of at most 200 characters).
 	Detail string    `json:"detail,omitempty"`
 	At     time.Time `json:"at"`
-	// machine and session name the Agent that sent this report (in memory only, never on the wire), so a done report
-	// only settles left-over shells of the Agent that wrote it (#16418).
+	// machine and session name the Agent that sent this report (in memory only, never on the wire), so done
+	// settlement (#16418) and wire/projection views scope progress to the active Agent session rather than leaking
+	// stale reports across session switches or continuations.
 	machine string
 	session string
+}
+
+// fromSession reports whether p was reported by (machine, session).
+func (p *TaskProgress) fromSession(machine, session string) bool {
+	return p != nil && p.machine != "" && p.session != "" && p.machine == machine && p.session == session
+}
+
+// activeForAgents reports whether p belongs to an active session in agents. Untagged progress (no machine/session)
+// and progress on a to-do with no active agents stay visible so system notices and post-completion summaries remain intact.
+func (p *TaskProgress) activeForAgents(agents []TodoAgent) bool {
+	if p == nil || p.machine == "" || p.session == "" {
+		return true
+	}
+	hasActive := false
+	for _, a := range agents {
+		if !a.active() {
+			continue
+		}
+		hasActive = true
+		if a.MachineID == p.machine && a.SessionID == p.session {
+			return true
+		}
+	}
+	return !hasActive
 }
 
 // TaskReview is one review: the assistant's verdict, with each criterion's evidence or gap.
@@ -714,6 +739,7 @@ func (s *Service) startSupervisionRound(ctx context.Context, id string) {
 		s.logf("task %s: new supervision round: %v", id, err)
 		return
 	}
+	s.clearProgress(ctx, id)
 	if wasParked {
 		s.dropPendingSignals(id, sigParkedDue)
 	}
@@ -1047,6 +1073,24 @@ func (s *Service) noteProgress(ctx context.Context, id string, p TaskProgress) b
 		s.todosChanged(ctx)
 	}
 	return ok
+}
+
+// clearProgress drops any in-memory progress report on supervised task id, e.g. when a new supervision round takes
+// over for a replacement or continuation Agent so prior-session reports cannot linger across rounds.
+func (s *Service) clearProgress(ctx context.Context, id string) {
+	s.todos.mu.Lock()
+	cur := s.todos.todos[id]
+	cleared := false
+	if cur != nil && cur.Supervision != nil && cur.Supervision.Progress != nil {
+		v := cur.Supervision.clone()
+		v.Progress = nil
+		cur.Supervision = v
+		cleared = true
+	}
+	s.todos.mu.Unlock()
+	if cleared {
+		s.todosChanged(ctx)
+	}
 }
 
 // clearDoneProgress drops a prior turn's in-memory done report when a new turn begins on supervised task id, so an

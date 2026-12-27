@@ -260,9 +260,13 @@ type Review struct {
 }
 
 // Progress is the moment of the task's Agent's latest report and its kind (progress, question, blocked, done).
+// MachineID and SessionID carry optional in-process provenance so the projection ignores stale reports from
+// superseded sessions when another Agent is active on the to-do.
 type Progress struct {
-	Kind string    `json:"kind,omitempty"`
-	At   time.Time `json:"at"`
+	Kind      string    `json:"kind,omitempty"`
+	At        time.Time `json:"at"`
+	MachineID string    `json:"-"`
+	SessionID string    `json:"-"`
 }
 
 // Delivery is how far the finished work went out (live: deployed) and when that was judged.

@@ -497,6 +497,32 @@ func earliest(a, b time.Time) time.Time {
 	return a
 }
 
+// activeProgress returns f.Supervision.Progress when it is untagged, when f has no active agents,
+// or when it belongs to an active (non-released, non-dismissed) agent on f.
+func activeProgress(f *Facts) *Progress {
+	if f.Supervision == nil || f.Supervision.Progress == nil {
+		return nil
+	}
+	p := f.Supervision.Progress
+	if p.MachineID == "" || p.SessionID == "" {
+		return p
+	}
+	hasActive := false
+	for _, a := range f.Agents {
+		if a.ReleasedAt != nil || a.DismissedAt != nil {
+			continue
+		}
+		hasActive = true
+		if a.MachineID == p.MachineID && a.SessionID == p.SessionID {
+			return p
+		}
+	}
+	if !hasActive {
+		return p
+	}
+	return nil
+}
+
 // lastActivity is the last moment at now that the to-do or any of its active runs moved: its own times, its ledger's,
 // its delivery's and ask's, the owner's restore, its return from Someday once that passed, and each active run's
 // session (docs/assistant/todo-status-sop.md "Principle: real signals only").
@@ -507,8 +533,8 @@ func lastActivity(f *Facts, now time.Time) time.Time {
 	last = later(last, f.DoneAt)
 	if v := f.Supervision; v != nil {
 		last = later(last, &v.UpdatedAt)
-		if v.Progress != nil {
-			last = later(last, &v.Progress.At)
+		if p := activeProgress(f); p != nil {
+			last = later(last, &p.At)
 		}
 		if r := latestReview(v); r != nil {
 			last = later(last, &r.At)

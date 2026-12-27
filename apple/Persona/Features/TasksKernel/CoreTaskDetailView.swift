@@ -445,11 +445,22 @@ struct CoreTaskDetailView: View {
 
             // What it waits on you for (D1, #24893): the hub's own ask on the to-do with the task's id, answered with the
             // to-dos page's card (`AskCard`, `AskCardModel`: the same route and receipt as a task's answer)
-            if let ask = TodoStore.shared.views[address.id.rawValue]?.asks?.first, let todo = TodoStore.shared.todo(id: address.id.rawValue) {
+            if let asks = TodoStore.shared.views[address.id.rawValue]?.asks, !asks.isEmpty,
+               let todo = TodoStore.shared.todo(id: address.id.rawValue) {
                 Section(String(localized: "Waiting on You [Tasks Kernel]")) {
-                    AskCard(ask: ask, todo: todo, model: .shared)
-                        .themedRow()
-                        .accessibilityIdentifier("tasksKernel.core.detail.ask")
+                    ForEach(asks, id: \.id) { ask in
+                        AskCard(ask: ask, todo: todo, model: .shared,
+                                review: TodoDetailView.askRunSessionKey(ask, group: model.hub?.group ?? "").map { key in
+                                    {
+                                        Haptics.tap()
+                                        model.open(key)
+                                    }
+                                })
+                            .themedRow()
+                            .accessibilityIdentifier(ask.id == asks.first?.id
+                                                     ? "tasksKernel.core.detail.ask"
+                                                     : "tasksKernel.core.detail.ask.\(ask.id)")
+                    }
                 }
             }
 

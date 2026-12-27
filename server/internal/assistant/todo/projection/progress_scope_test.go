@@ -1,0 +1,70 @@
+package projection
+
+import (
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+func TestActiveProgressScopesLastActivityAndCanonicalDone(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	created := now.Add(-30 * time.Minute)
+	released := now.Add(-10 * time.Minute)
+	staleProgressAt := now.Add(-2 * time.Minute)
+	activeLinkedAt := now.Add(-5 * time.Minute)
+
+	stale := Facts{
+		ID:        "todo_prog_scope",
+		Title:     "Progress scope",
+		CreatedAt: created,
+		UpdatedAt: activeLinkedAt,
+		Agents: []Agent{
+			{MachineID: "box", SessionID: "s1", LinkedAt: &created, ReleasedAt: &released},
+			{MachineID: "box", SessionID: "s2", LinkedAt: &activeLinkedAt},
+		},
+		Supervision: &Supervision{
+			Supervisor: "conv1",
+			UpdatedAt:  created,
+			Progress:   &Progress{Kind: progressKindDone, At: staleProgressAt, MachineID: "box", SessionID: "s1"},
+		},
+		Sessions: []proto.Session{
+			{MachineID: "box", SessionID: "s2", Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: activeLinkedAt, StateSince: activeLinkedAt},
+		},
+	}
+
+	if got := lastActivity(&stale, now); !got.Equal(activeLinkedAt) {
+		t.Fatalf("lastActivity with stale s1 progress = %v, want %v", got, activeLinkedAt)
+	}
+	if got := activeProgress(&stale); got != nil {
+		t.Fatalf("activeProgress with released s1 while s2 active = %+v, want nil", got)
+	}
+
+	// Canonical settled finish must not treat a superseded session's done progress as current-session completion.
+	stale.Canonical = &assistantwire.TodoDisplayState{Section: "todo", Lifecycle: "open", ExecutionState: "idle"}
+	if _, _, ok := read(&stale, now).settledSupervisedFinish(); ok {
+		t.Fatal("settledSupervisedFinish accepted stale done progress from released session s1")
+	}
+
+	// Progress reported by active session s2 advances lastActivity and counts for settledSupervisedFinish.
+	live := stale
+	live.Supervision = &Supervision{
+		Supervisor: "conv1",
+		UpdatedAt:  created,
+		Progress:   &Progress{Kind: progressKindDone, At: staleProgressAt, MachineID: "box", SessionID: "s2"},
+	}
+	if got := lastActivity(&live, now); !got.Equal(staleProgressAt) {
+		t.Fatalf("lastActivity with active s2 progress = %v, want %v", got, staleProgressAt)
+	}
+	if at, _, ok := read(&live, now).settledSupervisedFinish(); !ok || !at.Equal(staleProgressAt) {
+		t.Fatalf("settledSupervisedFinish with active s2 done progress = (%v, %v), want (%v, true)", at, ok, staleProgressAt)
+	}
+
+	// When no active agents remain (e.g. post-release summary), tagged progress stays visible.
+	noActive := stale
+	noActive.Agents = []Agent{{MachineID: "box", SessionID: "s1", LinkedAt: &created, ReleasedAt: &released}}
+	if got := activeProgress(&noActive); got == nil || !got.At.Equal(staleProgressAt) {
+		t.Fatalf("activeProgress with no active agents = %+v, want preserved progress", got)
+	}
+}

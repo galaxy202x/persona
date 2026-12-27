@@ -350,6 +350,19 @@ struct TodoDetailView: View {
                 .padding(.vertical, Theme.Space.xs)
             }
 
+            if let asks = view?.asks, !asks.isEmpty {
+                Section(String(localized: "Waiting on You [Tasks Kernel]")) {
+                    ForEach(asks, id: \.id) { ask in
+                        AskCard(ask: ask, todo: todo, model: .shared,
+                                review: Self.askRunSessionKey(ask, group: model.hub?.group ?? "").map { key in
+                                    { openAgent(key) }
+                                })
+                            .padding(.vertical, Theme.Space.xs)
+                            .accessibilityIdentifier("todo.detail.ask.\(ask.id)")
+                    }
+                }
+            }
+
             if let wait = todo.wait {
                 TodoWaitSection(wait: wait, openDetail: openDetail) { url in
                     link = LinkTarget(url: url)
@@ -745,6 +758,16 @@ struct TodoDetailView: View {
         .frame(maxWidth: .infinity)
         .padding(.horizontal, Theme.Space.page)
         .padding(.vertical, Theme.Space.s)
+    }
+
+    /// The session a run's ask (`OwnerAskHome.run`, including `scr_` and pending permission/plan cards) lives in,
+    /// so `AskCard`'s Review button opens that terminal/session directly.
+    nonisolated static func askRunSessionKey(_ ask: OwnerAsk, group: String) -> SessionKey? {
+        guard ask.home == OwnerAskHome.run,
+              let run = ask.run,
+              !run.machineId.rawValue.isEmpty,
+              !run.sessionId.rawValue.isEmpty else { return nil }
+        return SessionKey(group: group, machineID: run.machineId.rawValue, sessionID: run.sessionId.rawValue)
     }
 
     /// Whether "Hand to Agent" takes primary accent styling: demoted to secondary when a retry, active subtasks, or a

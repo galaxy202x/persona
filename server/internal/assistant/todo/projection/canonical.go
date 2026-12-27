@@ -166,7 +166,7 @@ func (r *reading) settledSupervisedFinish() (at time.Time, title string, ok bool
 			at = c.At
 		}
 	}
-	if p := f.Supervision.Progress; p != nil && p.Kind == progressKindDone && fresh(p.At) && p.At.After(at) {
+	if p := activeProgress(f); p != nil && p.Kind == progressKindDone && fresh(p.At) && p.At.After(at) {
 		at = p.At
 	}
 	if at.IsZero() {
